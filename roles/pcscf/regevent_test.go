@@ -2,6 +2,7 @@ package pcscf
 
 import (
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -257,7 +258,7 @@ func FuzzReginfo(f *testing.F) {
 			return
 		}
 		u, _ := sip.ParseURI(contactURI)
-		p := &PCSCF{store: newStore()}
+		p := &PCSCF{store: newStore(slog.New(slog.DiscardHandler))}
 		reg := &registration{contact: u}
 		p.apply(&subscription{reg: reg}, d)
 		for _, id := range reg.identities {

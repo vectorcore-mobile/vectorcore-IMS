@@ -1,6 +1,7 @@
 package pcscf
 
 import (
+	"log/slog"
 	"net/netip"
 	"sync"
 	"time"
@@ -38,10 +39,11 @@ type store struct {
 	bySource map[netip.AddrPort]*registration
 	dialogs  map[string]*dialog
 	subs     map[string]*subscription
+	log      *slog.Logger
 }
 
-func newStore() *store {
-	return &store{byToken: map[string]*registration{}, bySource: map[netip.AddrPort]*registration{}, dialogs: map[string]*dialog{}, subs: map[string]*subscription{}}
+func newStore(log *slog.Logger) *store {
+	return &store{byToken: map[string]*registration{}, bySource: map[netip.AddrPort]*registration{}, dialogs: map[string]*dialog{}, subs: map[string]*subscription{}, log: log}
 }
 
 func (s *store) source(a netip.AddrPort) *registration {
@@ -77,7 +79,7 @@ func (s *store) save(r *registration, serviceRoute []string, ids []sip.NameAddr,
 	} else {
 		if old != nil {
 			// TS 24.229 §5.2.2.3 — another user at the same address replaces it.
-			s.remove(old)
+			s.remove(old, "replaced by another user")
 		}
 		r.dialogs = map[string]*dialog{}
 		s.byToken[r.token], s.bySource[r.source] = r, r
@@ -85,6 +87,7 @@ func (s *store) save(r *registration, serviceRoute []string, ids []sip.NameAddr,
 	}
 	r.serviceRoute, r.identities, r.signedOff = serviceRoute, ids, false
 	r.until = time.Now().Add(life)
+	s.log.Info("registered", "new", added != nil, "reg", short(r.token), "remote", r.source, "network", r.network, "seconds", int(life.Seconds()), "identities", len(ids))
 	s.expire(r, life)
 	return added
 }
@@ -94,12 +97,16 @@ func (s *store) expire(r *registration, life time.Duration) {
 	if r.expiry != nil {
 		r.expiry.Stop()
 	}
+	why := "expired"
+	if r.signedOff {
+		why = "signed off"
+	}
 	var t *time.Timer
 	t = time.AfterFunc(life, func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if r.expiry == t { // not refreshed in the meantime
-			s.remove(r)
+			s.remove(r, why)
 		}
 	})
 	r.expiry = t
@@ -112,14 +119,15 @@ func (s *store) signOff(r *registration, wait time.Duration) {
 	defer s.mu.Unlock()
 	if !r.removed {
 		r.signedOff = true
+		s.log.Info("phone signed off", "reg", short(r.token), "remote", r.source)
 		s.expire(r, wait)
 	}
 }
 
 // end removes a registration.
-func (s *store) end(r *registration) {
+func (s *store) end(r *registration, why string) {
 	s.mu.Lock()
-	s.remove(r)
+	s.remove(r, why)
 	s.mu.Unlock()
 }
 
@@ -127,11 +135,12 @@ func (s *store) end(r *registration) {
 //
 // OPEN: TS 24.229 §5.2.8.1.4 — the P-CSCF must also send BYE for calls still
 // up. That comes with call release (Milestone 3).
-func (s *store) remove(r *registration) {
+func (s *store) remove(r *registration, why string) {
 	if r.removed {
 		return
 	}
 	r.removed = true
+	s.log.Info("registration ended", "reg", short(r.token), "remote", r.source, "why", why)
 	if r.expiry != nil {
 		r.expiry.Stop()
 	}
@@ -139,7 +148,7 @@ func (s *store) remove(r *registration) {
 		s.removeSub(r.sub)
 	}
 	for _, d := range r.dialogs {
-		s.removeDialog(d)
+		s.removeDialog(d, "registration ended")
 	}
 	if s.byToken[r.token] == r {
 		delete(s.byToken, r.token)
@@ -189,22 +198,24 @@ func (s *store) addDialog(d *dialog) bool {
 	if d.reg.removed {
 		return false
 	}
+	s.log.Info("dialog started", "dialog", short(d.token), "kind", kind(d), "reg", short(d.reg.token), "call_id", d.callID)
 	s.dialogs[d.token], d.reg.dialogs[d.token] = d, d
 	return true
 }
 
-func (s *store) endDialog(d *dialog) {
+func (s *store) endDialog(d *dialog, why string) {
 	s.mu.Lock()
-	s.removeDialog(d)
+	s.removeDialog(d, why)
 	s.mu.Unlock()
 }
 
 // removeDialog is the only way a dialog ends. Caller holds mu.
-func (s *store) removeDialog(d *dialog) {
+func (s *store) removeDialog(d *dialog, why string) {
 	if d.removed {
 		return
 	}
 	d.removed = true
+	s.log.Info("dialog ended", "dialog", short(d.token), "kind", kind(d), "call_id", d.callID, "why", why)
 	if d.expiry != nil {
 		d.expiry.Stop()
 	}
@@ -233,7 +244,7 @@ func (s *store) expireDialog(d *dialog, life time.Duration) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if d.expiry == t {
-			s.removeDialog(d)
+			s.removeDialog(d, "subscription expired")
 		}
 	})
 	d.expiry = t
@@ -251,6 +262,7 @@ func (s *store) setLeg(d *dialog, tag string, routes []string, confirmed bool) {
 	// RFC 3261 §13.2.2.4 — the 2xx sets the final route set.
 	if confirmed && !l.confirmed {
 		l.routes, l.confirmed, d.answers = routes, true, true
+		s.log.Info("dialog answered", "dialog", short(d.token), "call_id", d.callID)
 	}
 }
 
@@ -275,5 +287,5 @@ func (s *store) endLeg(d *dialog, tag string) {
 			return
 		}
 	}
-	s.removeDialog(d)
+	s.removeDialog(d, "finished")
 }

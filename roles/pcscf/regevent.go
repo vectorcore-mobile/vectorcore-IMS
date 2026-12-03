@@ -178,6 +178,7 @@ func (p *PCSCF) subscribeAnswer(s *subscription, first bool, r *sip.Message) {
 		contact, _ := sip.ParseNameAddr(r.Get("Contact"))
 		p.store.mu.Lock()
 		defer p.store.mu.Unlock()
+		p.log.Info("reg-event SUBSCRIBE accepted", "reg", short(s.reg.token), "expires", r.Get("Expires"))
 		if secs, err := strconv.ParseUint(r.Get("Expires"), 10, 32); err == nil {
 			s.granted = time.Duration(secs) * time.Second
 		}
@@ -193,7 +194,7 @@ func (p *PCSCF) subscribeAnswer(s *subscription, first bool, r *sip.Message) {
 	if r != nil {
 		code = r.StatusCode
 	}
-	p.log.Warn("reg-event SUBSCRIBE failed", "code", code, "first", first)
+	p.log.Warn("reg-event SUBSCRIBE failed", "reg", short(s.reg.token), "code", code, "first", first)
 	if first {
 		p.endSub(s)
 		return
@@ -307,6 +308,7 @@ func (p *PCSCF) notify(tx *txn.Server) {
 	}
 	p.store.mu.Unlock()
 
+	p.log.Info("reg-event NOTIFY", "reg", short(reg.token), "state", strings.TrimSpace(state), "reason", param("reason"), "document", doc != nil)
 	r := sip.NewResponse(m, 200, tx.Tag)
 	p.chargeResponse(r, icid, chargingParam(m, "orig-ioi"))
 	tx.Respond(r)
@@ -401,6 +403,7 @@ func (p *PCSCF) apply(s *subscription, d *reginfo) (refresh bool) {
 	if ended && len(reg.identities) == 0 && !reg.removed {
 		// §5.2.5.2 NOTE 2 — kept just long enough for the phone's own NOTIFY.
 		reg.signedOff = true
+		p.log.Info("network signed the phone off", "reg", short(reg.token), "remote", reg.source)
 		p.store.expire(reg, 64*p.set.Timers.T1)
 	}
 	return refresh

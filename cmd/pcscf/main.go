@@ -16,7 +16,6 @@ import (
 	"vectorcore-ims/internal/config"
 	"vectorcore-ims/internal/mgmt"
 	"vectorcore-ims/internal/proxy"
-	"vectorcore-ims/internal/sip"
 	"vectorcore-ims/internal/transport"
 	"vectorcore-ims/internal/txn"
 	"vectorcore-ims/roles/pcscf"
@@ -86,15 +85,17 @@ func run(path string) error {
 		closeSIP()
 		return err
 	}
+	wire := &pcscf.SIPLog{Log: log, Trace: *cfg.SIP.Trace, Out: sipServer}
 	layer, err := txn.New(txn.Config{SentBy: sipServer.Addr(), MaxTransactions: cfg.Transactions.Max,
-		ServerTimers: func(transport.Source) txn.Timers { return set.Timers }}, sipServer, core, log)
+		ServerTimers: func(transport.Source) txn.Timers { return set.Timers }}, wire, core, log)
 	if err != nil {
 		closeSIP()
 		return err
 	}
-	px.Attach(layer, sipServer)
+	px.Attach(layer, wire)
 	core.Attach(layer, px)
-	sipServer.Start(sipLogger{log, core})
+	wire.Next = core
+	sipServer.Start(wire)
 	stopAll := func(s *mgmt.Server) {
 		c, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.ShutdownTimeout))
 		defer cancel()
@@ -116,20 +117,4 @@ func run(path string) error {
 	log.Info("pcscf stopping")
 	stopAll(srv)
 	return nil
-}
-
-// sipLogger logs messages and passes them on. Only fields without subscriber identities are used.
-type sipLogger struct {
-	log  *slog.Logger
-	next transport.Handler
-}
-
-func (l sipLogger) HandleSIP(src transport.Source, m *sip.Message) {
-	l.log.Info("sip message", "network", src.Network, "remote", src.Remote, "method", m.Method,
-		"status", m.StatusCode, "cseq", m.Get("CSeq"), "headers", len(m.Headers), "body_bytes", len(m.Body))
-	l.next.HandleSIP(src, m)
-}
-
-func (l sipLogger) HandleTruncated(src transport.Source, m *sip.Message) {
-	l.next.HandleTruncated(src, m)
 }

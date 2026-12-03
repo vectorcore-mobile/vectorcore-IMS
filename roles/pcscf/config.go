@@ -29,6 +29,7 @@ type Config struct {
 		TCPConnectTimeout config.Duration `yaml:"tcp_connect_timeout"`
 		TCPWriteTimeout   config.Duration `yaml:"tcp_write_timeout"`
 		TCPQueue          int             `yaml:"tcp_queue"`
+		Trace             *bool           `yaml:"trace"`
 	} `yaml:"sip"`
 	Transactions struct {
 		Max    int             `yaml:"max"`
@@ -131,6 +132,9 @@ func (c *Config) Validate() error {
 	}
 	if _, err := netip.ParseAddrPort(c.SIP.Listen); err != nil {
 		errs = append(errs, fmt.Errorf("sip.listen: %w", err))
+	}
+	if c.SIP.Trace == nil {
+		errs = append(errs, errors.New("sip.trace must be true or false"))
 	}
 	if err := c.SIPLimits().Validate(); err != nil {
 		errs = append(errs, fmt.Errorf("sip: %w", err))

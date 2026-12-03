@@ -37,6 +37,7 @@ type Request struct {
 // Decision says what to do with a request.
 type Decision struct {
 	Reject      int    // answer with this code instead of forwarding
+	Why         string // reason for Reject, for the log only
 	Hops        []Hop  // addresses to try, in order
 	RecordRoute string // full value to add, or ""
 	// OnResponse may change a response before it is sent. local is true for one

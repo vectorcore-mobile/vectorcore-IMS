@@ -93,7 +93,7 @@ func New(set Settings, dns resolve.DNS, log *slog.Logger) (*PCSCF, error) {
 	if err := set.Validate(); err != nil {
 		return nil, err
 	}
-	p := &PCSCF{set: set, dns: dns, log: log, store: newStore(), key: make([]byte, 32), core: map[netip.Addr]bool{}}
+	p := &PCSCF{set: set, dns: dns, log: log, store: newStore(log), key: make([]byte, 32), core: map[netip.Addr]bool{}}
 	_, _ = rand.Read(p.key)
 	for _, a := range set.Core {
 		p.core[a.Unmap()] = true
@@ -119,7 +119,7 @@ func (p *PCSCF) fromCore(src transport.Source) bool { return p.core[src.Remote.A
 func (p *PCSCF) HandleSIP(src transport.Source, m *sip.Message) {
 	if m.IsRequest() && m.Method != "REGISTER" && !p.fromCore(src) && p.store.source(src.Remote) == nil {
 		p.Discarded.Add(1)
-		p.log.Debug("request from an unregistered source discarded", "method", m.Method, "remote", src.Remote)
+		p.log.Info("request from an unregistered source discarded", "method", m.Method, "remote", src.Remote)
 		return
 	}
 	p.layer.HandleSIP(src, m)
@@ -145,6 +145,14 @@ func (p *PCSCF) Local(u sip.URI) bool {
 
 // Route implements proxy.Router.
 func (p *PCSCF) Route(req *proxy.Request) proxy.Decision {
+	d := p.route(req)
+	if d.Reject != 0 {
+		p.log.Warn("request rejected", "code", d.Reject, "why", d.Why, "method", req.Msg.Method, "remote", req.Src.Remote, "call_id", req.Msg.Get("Call-ID"))
+	}
+	return d
+}
+
+func (p *PCSCF) route(req *proxy.Request) proxy.Decision {
 	m := req.Msg
 	core := p.fromCore(req.Src)
 	if !core {
@@ -154,7 +162,7 @@ func (p *PCSCF) Route(req *proxy.Request) proxy.Decision {
 	}
 	if m.Method == "REGISTER" {
 		if core {
-			return proxy.Decision{Reject: 403}
+			return proxy.Decision{Reject: 403, Why: "REGISTER from a core server"}
 		}
 		return p.register(req)
 	}
@@ -165,12 +173,12 @@ func (p *PCSCF) Route(req *proxy.Request) proxy.Decision {
 	var reg *registration
 	if !core {
 		if reg = p.store.source(req.Src.Remote); reg == nil {
-			return proxy.Decision{Reject: 403} // ended while the request was on its way
+			return proxy.Decision{Reject: 403, Why: "phone is not registered any more"} // ended while the request was on its way
 		}
 	}
 	to, err := sip.ParseNameAddr(m.Get("To"))
 	if err != nil {
-		return proxy.Decision{Reject: 400}
+		return proxy.Decision{Reject: 400, Why: "To is not readable"}
 	}
 	switch {
 	case to.Tag() != "" && core:
@@ -181,7 +189,7 @@ func (p *PCSCF) Route(req *proxy.Request) proxy.Decision {
 		return p.initialToUE(m, token)
 	case m.Method == "ACK" || m.Method == "CANCEL":
 		// Nothing matched it, so it belongs to no request of this phone.
-		return proxy.Decision{Reject: 481}
+		return proxy.Decision{Reject: 481, Why: "ACK or CANCEL belongs to nothing"}
 	}
 	return p.initialFromUE(m, reg)
 }
@@ -239,17 +247,17 @@ func (p *PCSCF) register(req *proxy.Request) proxy.Decision {
 	// REGISTER? One phone has one contact here, so more are refused.
 	to, terr := sip.ParseNameAddr(m.Get("To"))
 	if err != nil || terr != nil || len(contacts) > 1 {
-		return proxy.Decision{Reject: 400}
+		return proxy.Decision{Reject: 400, Why: "To or Contact is not usable"}
 	}
 	var contact sip.URI
 	all := len(contacts) == 1 && contacts[0] == "*" // RFC 3261 §10.2.2
 	if len(contacts) == 1 && !all {
 		n, err := sip.ParseNameAddr(contacts[0])
 		if err != nil {
-			return proxy.Decision{Reject: 400}
+			return proxy.Decision{Reject: 400, Why: "Contact is not readable"}
 		}
 		if contact, err = sip.ParseURI(n.URI); err != nil || !contact.IsSIP() {
-			return proxy.Decision{Reject: 400}
+			return proxy.Decision{Reject: 400, Why: "Contact is not a SIP URI"}
 		}
 	}
 	auth := m.Get("Authorization")
@@ -258,7 +266,7 @@ func (p *PCSCF) register(req *proxy.Request) proxy.Decision {
 		// TS 24.229 §5.2.10.1 NOTE 4 — derived from the public identity.
 		u, err := sip.ParseURI(to.URI)
 		if err != nil || !u.IsSIP() {
-			return proxy.Decision{Reject: 400}
+			return proxy.Decision{Reject: 400, Why: "no private identity"}
 		}
 		privateID = u.User + "@" + u.Host
 	}
@@ -270,7 +278,7 @@ func (p *PCSCF) register(req *proxy.Request) proxy.Decision {
 		// TS 24.229 §5.2.2.1 4B), §5.2.2.3 1)
 		v := digestWithout(auth, "integrity-protected")
 		if v == "" {
-			return proxy.Decision{Reject: 400}
+			return proxy.Decision{Reject: 400, Why: "Authorization is not readable"}
 		}
 		switch {
 		case existing != nil:
@@ -298,6 +306,7 @@ func (p *PCSCF) register(req *proxy.Request) proxy.Decision {
 	}
 	return proxy.Decision{
 		Reject:   reject,
+		Why:      "no I-CSCF found",
 		Hops:     hops,
 		NoAnswer: 504, // TS 24.229 §5.2.2.1 7)
 		TryNext:  func(code int) bool { return code >= 300 && code < 400 || code == 480 },
@@ -305,11 +314,12 @@ func (p *PCSCF) register(req *proxy.Request) proxy.Decision {
 			toUE(r)
 			// TS 24.229 §5.2.2.2 2), TS 33.203 §6.1 — keys never reach the phone.
 			mapHeader(r, "WWW-Authenticate", func(v string) string { return digestWithout(v, "ck", "ik") })
+			p.log.Info("register answered", "status", r.StatusCode, "by_us", local, "remote", req.Src.Remote)
 			switch {
 			case r.StatusCode == 200 && !local:
 				p.registered(reg, r, all)
 			case (r.StatusCode == 500 || r.StatusCode == 504) && existing != nil:
-				p.store.end(existing) // §5.2.2.3
+				p.store.end(existing, "500 or 504 to REGISTER") // §5.2.2.3
 			}
 		},
 	}
@@ -367,10 +377,10 @@ func (p *PCSCF) initialFromUE(m *sip.Message, reg *registration) proxy.Decision 
 	serviceRoute, ids, off := reg.serviceRoute, reg.identities, reg.signedOff
 	p.store.mu.Unlock()
 	if off || len(ids) == 0 {
-		return proxy.Decision{Reject: 403} // signed off
+		return proxy.Decision{Reject: 403, Why: "phone is signed off"} // signed off
 	}
 	if !p.checkRoute(m, serviceRoute) {
-		return proxy.Decision{Reject: 400}
+		return proxy.Decision{Reject: 400, Why: "Route does not match Service-Route"}
 	}
 	p.assert(m, ids)
 	icid := newICID()
@@ -380,7 +390,7 @@ func (p *PCSCF) initialFromUE(m *sip.Message, reg *registration) proxy.Decision 
 	if createsDialog(m.Method) {
 		from, err := sip.ParseNameAddr(m.Get("From"))
 		if err != nil {
-			return proxy.Decision{Reject: 400}
+			return proxy.Decision{Reject: 400, Why: "From is not readable"}
 		}
 		d := &dialog{token: "d" + sip.NewTag(), reg: reg, callID: m.Get("Call-ID"), localTag: from.Tag(), originated: true,
 			icid: icid, legs: map[string]*leg{}}
@@ -434,6 +444,7 @@ func (p *PCSCF) checkRoute(m *sip.Message, want []string) bool {
 func (p *PCSCF) startDialog(d *dialog, dec *proxy.Decision, routes func(*sip.Message) []string, farTag func(*sip.Message) string) {
 	if !p.store.addDialog(d) {
 		dec.Reject = 403
+		dec.Why = "registration ended"
 		return
 	}
 	// TS 24.229 §5.2.6.3.3 5), §5.2.6.4.3 5) — our address with its port.
@@ -447,7 +458,7 @@ func (p *PCSCF) startDialog(d *dialog, dec *proxy.Decision, routes func(*sip.Mes
 				p.subscribed(d, r)
 			}
 		case r.StatusCode >= 300:
-			p.store.endDialog(d)
+			p.store.endDialog(d, "refused")
 		}
 		before(r, local)
 	}
@@ -457,7 +468,7 @@ func (p *PCSCF) startDialog(d *dialog, dec *proxy.Decision, routes func(*sip.Mes
 		answered := d.answers
 		p.store.mu.Unlock()
 		if !answered {
-			p.store.endDialog(d)
+			p.store.endDialog(d, "not answered")
 		}
 	}
 }
@@ -502,14 +513,14 @@ func (p *PCSCF) subsequentFromUE(m *sip.Message, token string, reg *registration
 	d := p.store.dialog(token)
 	far := tagOf(m, "To")
 	if d == nil || d.reg != reg || d.callID != m.Get("Call-ID") || d.localTag != tagOf(m, "From") {
-		return proxy.Decision{Reject: 403}
+		return proxy.Decision{Reject: 403, Why: "not in a dialog of this phone"}
 	}
 	routes, ok := p.store.routes(d, far)
 	if !ok {
-		return proxy.Decision{Reject: 403}
+		return proxy.Decision{Reject: 403, Why: "unknown far side"}
 	}
 	if !p.checkRoute(m, routes) {
-		return proxy.Decision{Reject: 400}
+		return proxy.Decision{Reject: 400, Why: "Route does not match the dialog"}
 	}
 	m.Del("P-Preferred-Identity")
 	m.Del("P-Asserted-Identity") // not a trusted sender (RFC 3325 §5)
@@ -544,13 +555,13 @@ func (p *PCSCF) initialToUE(m *sip.Message, token string) proxy.Decision {
 	if reg == nil {
 		// OPEN: TS 24.229 §5.2.6.4.1 asks for 404 when HSS based P-CSCF
 		// restoration is supported. It gives no code for other networks.
-		return proxy.Decision{Reject: 404}
+		return proxy.Decision{Reject: 404, Why: "no phone for this Path"}
 	}
 	icid, ioi := chargingParam(m, "icid-value"), chargingParam(m, "orig-ioi")
 	called := m.Get("P-Called-Party-ID")
 	vias, err := m.List("Via")
 	if err != nil {
-		return proxy.Decision{Reject: 400}
+		return proxy.Decision{Reject: 400, Why: "Via is not readable"}
 	}
 	toUE(m)
 	newDialog := createsDialog(m.Method)
@@ -576,7 +587,7 @@ func (p *PCSCF) initialToUE(m *sip.Message, token string) proxy.Decision {
 		sent, err := uris(m, "Record-Route")
 		from := tagOf(m, "From")
 		if err != nil || from == "" {
-			return proxy.Decision{Reject: 400}
+			return proxy.Decision{Reject: 400, Why: "Record-Route or From is not usable"}
 		}
 		d := &dialog{token: "d" + sip.NewTag(), reg: reg, callID: m.Get("Call-ID"), icid: icid, legs: map[string]*leg{}}
 		dec.OnResponse = func(r *sip.Message, local bool) {
@@ -637,12 +648,12 @@ func (p *PCSCF) calledIdentity(reg *registration, called string) string {
 func (p *PCSCF) subsequentToUE(m *sip.Message, token string) proxy.Decision {
 	d := p.store.dialog(token)
 	if d == nil || d.callID != m.Get("Call-ID") {
-		return proxy.Decision{Reject: 481}
+		return proxy.Decision{Reject: 481, Why: "no such dialog"}
 	}
 	ioi := chargingParam(m, "orig-ioi")
 	vias, err := m.List("Via")
 	if err != nil {
-		return proxy.Decision{Reject: 400}
+		return proxy.Decision{Reject: 400, Why: "Via is not readable"}
 	}
 	toUE(m)
 	far := tagOf(m, "From")
@@ -707,6 +718,7 @@ func (p *PCSCF) toCore(m *sip.Message, dec proxy.Decision) proxy.Decision {
 	u, err := sip.ParseURI(target)
 	if err != nil {
 		dec.Reject = 400
+		dec.Why = "next hop is not a URI"
 		return dec
 	}
 	dec.Hops = p.resolve(u) // with none the proxy answers 500

@@ -11,6 +11,7 @@ sip:
   tcp_connect_timeout: 3s
   tcp_write_timeout: 5s
   tcp_queue: 100           # messages waiting on one connection
+  trace: false             # true logs whole messages: they hold phone numbers and IMSIs
 
 transactions:
   max: 100000
