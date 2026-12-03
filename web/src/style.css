@@ -1,0 +1,7 @@
+:root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+body { margin: 0; }
+header { display: flex; gap: 2rem; padding: 1rem; border-bottom: 1px solid GrayText; }
+main { padding: 1rem; max-width: 40rem; }
+dl > div { display: flex; justify-content: space-between; padding: 0.4rem 0; }
+dd { margin: 0; font-variant-numeric: tabular-nums; }
+[role="alert"] { border: 1px solid; padding: 0.5rem; }

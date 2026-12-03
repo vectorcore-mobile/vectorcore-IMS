@@ -1,0 +1,15 @@
+# P-CSCF example. Every field is required; there are no hidden defaults.
+# Limits and timeouts here are local choices, not values from a 3GPP spec.
+log_level: info          # debug, info, warn, error
+shutdown_timeout: 5s
+
+sip:
+  listen: 127.0.0.1:5060   # UDP and TCP
+  max_message_bytes: 65535 # 1-65535
+  max_tcp_connections: 1000
+  tcp_idle_timeout: 300s
+
+api:
+  listen: 127.0.0.1:8080   # this machine only, until login exists
+  read_timeout: 10s
+  idle_timeout: 60s

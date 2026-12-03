@@ -1,0 +1,7 @@
+temp/
+bin/
+node_modules/
+*.pcap.tmp
+.env
+CLAUDE.md
+HANDOFF.md

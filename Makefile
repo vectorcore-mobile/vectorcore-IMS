@@ -1,0 +1,28 @@
+VERSION ?= 0.1.0
+BUILD_DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+LDFLAGS = -X main.version=$(VERSION) -X main.buildDate=$(BUILD_DATE)
+
+.PHONY: build web test fuzz check
+
+build: web
+	go build -ldflags "$(LDFLAGS)" -o bin/pcscf ./cmd/pcscf
+
+# Go types -> OpenAPI -> TypeScript types -> web/dist (committed).
+web:
+	go run ./cmd/pcscf -openapi > web/openapi.json
+	cd web && npm install --no-fund --no-audit && npm run types && npm run build
+
+test:
+	test -z "$$(gofmt -l api cmd internal roles web/embed.go)"
+	go vet ./...
+	go test -race ./...
+
+fuzz:
+	go test -run xxx -fuzz FuzzParse -fuzztime 30s ./internal/sip
+	go test -run xxx -fuzz FuzzDecodeAVPs -fuzztime 30s ./internal/diameter/codec
+	go test -run xxx -fuzz FuzzDecodeMessage -fuzztime 30s ./internal/diameter/codec
+
+# For CI: fails if the committed UI does not match its source.
+check: web test
+	git diff --exit-code -- web/dist web/openapi.json web/src/api.gen.ts
+	test -z "$$(git ls-files --others --exclude-standard web/dist)"
