@@ -220,13 +220,10 @@ func (c *Config) Validate() error {
 	if err := c.SIPLimits().Validate(); err != nil {
 		errs = append(errs, fmt.Errorf("sip: %w", err))
 	}
-	api, err := netip.ParseAddrPort(c.API.Listen)
-	if err != nil {
+	// OPEN: HANDOFF §8 — how do web UI users log in? Until that is decided the
+	// API has no login. It may listen on any address (lab decision 2026-12-03).
+	if _, err := netip.ParseAddrPort(c.API.Listen); err != nil {
 		errs = append(errs, fmt.Errorf("api.listen: %w", err))
-	} else if !api.Addr().IsLoopback() {
-		// OPEN: HANDOFF §8 — how do web UI users log in? Until that is decided
-		// the API has no login, so it may only listen on this machine.
-		errs = append(errs, errors.New("api.listen must be a loopback address until login is implemented"))
 	}
 	if _, err := c.Settings(); err != nil {
 		errs = append(errs, err)

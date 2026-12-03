@@ -106,7 +106,7 @@ func (p *PCSCF) authorize(d *dialog, tag string, final bool) error {
 	} else if len(c.answers) > 1 {
 		c.several = true // A.3.1
 	}
-	r := rx.Request{UE: d.reg.source.Addr().Unmap(), AppID: c.appID, Media: list, Several: c.several}
+	r := rx.Request{UE: d.reg.addr, AppID: c.appID, Media: list, Several: c.several}
 	c.mu.Unlock()
 	if len(list) == 0 {
 		return nil

@@ -56,6 +56,6 @@ diameter:
   queue_length: 1000
 
 api:
-  listen: 127.0.0.1:8080   # this machine only, until login exists
+  listen: 127.0.0.1:8080   # there is no login; 0.0.0.0:8080 lets anyone on the network read it
   read_timeout: 10s
   idle_timeout: 60s

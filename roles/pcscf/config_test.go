@@ -30,10 +30,13 @@ func TestExampleConfig(t *testing.T) {
 	if err := load(off); err != nil {
 		t.Errorf("without Rx: %v", err)
 	}
+	if err := load(strings.Replace(s, "127.0.0.1:8080", "0.0.0.0:8080", 1)); err != nil {
+		t.Errorf("API on every address: %v", err)
+	}
 	for name, bad := range map[string]string{
 		"empty":         "",
 		"unknown field": s + "\nextra: 1\n",
-		"public API":    strings.Replace(s, "127.0.0.1:8080", "0.0.0.0:8080", 1),
+		"bad API":       strings.Replace(s, "127.0.0.1:8080", "nowhere", 1),
 		"bad duration":  strings.Replace(s, "shutdown_timeout: 5s", "shutdown_timeout: 5", 1),
 		"no rx":         strings.Replace(s, "  enabled: true", "", 1),
 		"no policy":     strings.Replace(s, "policy: backup", "policy: x", 1),

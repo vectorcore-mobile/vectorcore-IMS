@@ -251,7 +251,7 @@ func (p *PCSCF) chargeResponse(m *sip.Message, icid, origIOI string) {
 // allowed? The clause does not say what counts as a new registration.
 func (p *PCSCF) pathToken(privateID string, src netip.AddrPort) string {
 	h := hmac.New(sha256.New, p.key)
-	h.Write([]byte(privateID + "|" + src.String()))
+	h.Write([]byte(privateID + "|" + src.Addr().Unmap().String()))
 	return "r" + hex.EncodeToString(h.Sum(nil)[:16])
 }
 
@@ -309,7 +309,7 @@ func (p *PCSCF) register(req *proxy.Request) proxy.Decision {
 	p.charge(m, newICID())                                                                             // 3)
 	m.Set("P-Visited-Network-ID", p.set.VisitedNetwork)                                                // 4)
 
-	reg := &registration{token: token, source: req.Src.Remote, privateID: privateID, contact: contact,
+	reg := &registration{token: token, addr: req.Src.Remote.Addr().Unmap(), source: req.Src.Remote, privateID: privateID, contact: contact,
 		network: req.Src.Network, conn: req.Src.Conn}
 	if v, err := m.TopVia(); err == nil {
 		reg.sentBy = v.SentBy()

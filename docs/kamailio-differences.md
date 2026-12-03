@@ -16,3 +16,4 @@
 | No Authorization-Lifetime, Session-Timeout, Reservation-Priority | Sends them | TS 29.214 §5.6.1: not in the AA-Request or optional |
 | Bandwidth only from b=AS | Fixed values when absent | TS 29.213 table 6.2.1 |
 | Asks for no Specific-Action | Asks for seven | TS 29.214 §4.4.1: optional |
+| Know a phone by its IP address only | - (not compared) | TS 33.203 §N.2.1.1 NOTE 5 |

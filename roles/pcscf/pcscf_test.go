@@ -542,3 +542,37 @@ func TestOneWayToFindICSCF(t *testing.T) {
 		}
 	}
 }
+
+// A Nokia 225 registers over UDP port 5060 and then calls over TCP from another
+// port. TS 33.203 §N.2.1.1 NOTE 5, §N.2.1.2.
+func TestOtherPort(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, nil)
+		r.register()
+		other := netip.AddrPortFrom(phone.Addr(), 1025)
+		msgs, _, _ := load(t, "volte-iphone-mo-remote-bye.pcap")
+		inv := r.to(r.in(other, "tcp", msgs[19]), sAddr)
+		r.to(r.in(sAddr, "tcp", answer(inv, 180)), phone) // no TCP connection in this rig: sent to the Via (RFC 3261 §18.2.2)
+		// A renewal from that port belongs to the same registration.
+		reg := r.p.store.source(phone)
+		again := msgs[6].Clone()
+		again.Set("CSeq", "9 REGISTER")
+		again.Set("Via", "SIP/2.0/UDP "+other.String()+";rport;branch="+sip.NewBranch())
+		out := r.to(r.in(other, "udp", again), icscf1)
+		if digestGet(out.Get("Authorization"), "integrity-protected") != "ip-assoc-yes" || !strings.Contains(out.Get("Path"), reg.token) {
+			t.Errorf("not seen as a renewal: %s", out.Bytes())
+		}
+		ok := msgs[10].Clone()
+		vias, _ := out.List("Via")
+		ok.SetList("Via", vias)
+		ok.Set("CSeq", "9 REGISTER")
+		r.to(r.in(icscf1, "tcp", ok), other)
+		if n, d := r.p.Counts(); n != 1 || d != 1 || r.p.store.source(phone) != reg {
+			t.Errorf("%d registrations, %d dialogs", n, d)
+		}
+		// Another phone's address is still unknown.
+		if out := r.in(netip.MustParseAddrPort("198.18.3.51:5060"), "udp", request("INVITE", "198.18.3.51:5060")); len(out) != 0 {
+			t.Error("stranger answered")
+		}
+	})
+}

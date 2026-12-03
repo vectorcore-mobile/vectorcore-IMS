@@ -13,15 +13,16 @@ import (
 // registration is one phone registered through this P-CSCF. Everything that
 // belongs to it lives here and goes away with it.
 type registration struct {
-	token     string         // user part of our Path URI
-	source    netip.AddrPort // where the phone's REGISTER came from
-	sentBy    string
+	token     string     // user part of our Path URI
+	addr      netip.Addr // the phone's address; never changes
 	privateID string
-	contact   sip.URI
-	network   string
-	conn      *transport.Conn
 
 	// Guarded by store.mu.
+	source       netip.AddrPort // where the last REGISTER came from
+	sentBy       string
+	contact      sip.URI
+	network      string
+	conn         *transport.Conn
 	serviceRoute []string // URIs, in order
 	identities   []sip.NameAddr
 	expiry       *time.Timer
@@ -34,22 +35,28 @@ type registration struct {
 
 // store holds all registrations and the calls that belong to them.
 type store struct {
-	mu       sync.Mutex
-	byToken  map[string]*registration
-	bySource map[netip.AddrPort]*registration
-	dialogs  map[string]*dialog
-	subs     map[string]*subscription
-	log      *slog.Logger
+	mu      sync.Mutex
+	byToken map[string]*registration
+	// byAddr is the IP address check table (TS 33.203 §N.2.1.1). RFC 5626 is not
+	// used here, so the port is not part of it: NOTE 5 says that a phone must
+	// be able to open new connections.
+	//
+	// OPEN: TS 33.203 §Q — phones behind one NAT address cannot be told apart.
+	// Must a REGISTER from behind a NAT be refused here?
+	byAddr  map[netip.Addr]*registration
+	dialogs map[string]*dialog
+	subs    map[string]*subscription
+	log     *slog.Logger
 }
 
 func newStore(log *slog.Logger) *store {
-	return &store{byToken: map[string]*registration{}, bySource: map[netip.AddrPort]*registration{}, dialogs: map[string]*dialog{}, subs: map[string]*subscription{}, log: log}
+	return &store{byToken: map[string]*registration{}, byAddr: map[netip.Addr]*registration{}, dialogs: map[string]*dialog{}, subs: map[string]*subscription{}, log: log}
 }
 
 func (s *store) source(a netip.AddrPort) *registration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.bySource[a]
+	return s.byAddr[a.Addr().Unmap()]
 }
 
 func (s *store) token(t string) *registration {
@@ -72,17 +79,17 @@ func (s *store) counts() (regs, dialogs int) {
 func (s *store) save(r *registration, serviceRoute []string, ids []sip.NameAddr, life time.Duration) (added *registration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	old := s.bySource[r.source]
+	old := s.byAddr[r.addr]
 	if old != nil && old.token == r.token {
-		old.sentBy, old.contact, old.network, old.conn = r.sentBy, r.contact, r.network, r.conn
+		old.source, old.sentBy, old.contact, old.network, old.conn = r.source, r.sentBy, r.contact, r.network, r.conn
 		r = old
 	} else {
 		if old != nil {
-			// TS 24.229 §5.2.2.3 — another user at the same address replaces it.
+			// TS 33.203 §N.2.1.1 — another user at the same address replaces it.
 			s.remove(old, "replaced by another user")
 		}
 		r.dialogs = map[string]*dialog{}
-		s.byToken[r.token], s.bySource[r.source] = r, r
+		s.byToken[r.token], s.byAddr[r.addr] = r, r
 		added = r
 	}
 	r.serviceRoute, r.identities, r.signedOff = serviceRoute, ids, false
@@ -153,8 +160,8 @@ func (s *store) remove(r *registration, why string) {
 	if s.byToken[r.token] == r {
 		delete(s.byToken, r.token)
 	}
-	if s.bySource[r.source] == r {
-		delete(s.bySource, r.source)
+	if s.byAddr[r.addr] == r {
+		delete(s.byAddr, r.addr)
 	}
 }
 

@@ -16,6 +16,8 @@
 Implemented for Rx: TS 29.214 §4.4.1, §4.4.2, §4.4.4, §4.4.6.1, §4.4.6.2, §5.3, §5.5, §5.6 and Annex A.1, A.2.0, A.3;
 TS 29.213 §6.2 (UDP media); TS 24.229 §5.2.7.2, §5.2.8.1 (release by the P-CSCF).
 
+Implemented without IPsec: TS 33.203 Annex N.2.1 (IP address check table).
+
 Also used: TS 32.260 V17.5.0 (charging ID).
 
 Implemented from 3GPP so far: TS 24.229 §7.7 timers, and parts of §5.2.1, §5.2.2.1, §5.2.2.3, §5.2.3, §5.2.4,
