@@ -26,6 +26,8 @@ type registration struct {
 	expiry       *time.Timer
 	dialogs      map[string]*dialog
 	removed      bool
+	until        time.Time // end of the registration
+	sub          *subscription
 	signedOff    bool // deregistered; kept until the last transaction is over
 }
 
@@ -35,10 +37,11 @@ type store struct {
 	byToken  map[string]*registration
 	bySource map[netip.AddrPort]*registration
 	dialogs  map[string]*dialog
+	subs     map[string]*subscription
 }
 
 func newStore() *store {
-	return &store{byToken: map[string]*registration{}, bySource: map[netip.AddrPort]*registration{}, dialogs: map[string]*dialog{}}
+	return &store{byToken: map[string]*registration{}, bySource: map[netip.AddrPort]*registration{}, dialogs: map[string]*dialog{}, subs: map[string]*subscription{}}
 }
 
 func (s *store) source(a netip.AddrPort) *registration {
@@ -62,8 +65,9 @@ func (s *store) counts() (regs, dialogs int) {
 	return len(s.byToken), len(s.dialogs)
 }
 
-// save adds or refreshes a registration after a 200 to REGISTER.
-func (s *store) save(r *registration, serviceRoute []string, ids []sip.NameAddr, life time.Duration) {
+// save adds or refreshes a registration after a 200 to REGISTER. It returns a
+// registration that is new, or nil.
+func (s *store) save(r *registration, serviceRoute []string, ids []sip.NameAddr, life time.Duration) (added *registration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	old := s.bySource[r.source]
@@ -77,9 +81,12 @@ func (s *store) save(r *registration, serviceRoute []string, ids []sip.NameAddr,
 		}
 		r.dialogs = map[string]*dialog{}
 		s.byToken[r.token], s.bySource[r.source] = r, r
+		added = r
 	}
 	r.serviceRoute, r.identities, r.signedOff = serviceRoute, ids, false
+	r.until = time.Now().Add(life)
 	s.expire(r, life)
+	return added
 }
 
 // expire ends r after life. Caller holds mu.
@@ -128,6 +135,9 @@ func (s *store) remove(r *registration) {
 	if r.expiry != nil {
 		r.expiry.Stop()
 	}
+	if r.sub != nil {
+		s.removeSub(r.sub)
+	}
 	for _, d := range r.dialogs {
 		s.removeDialog(d)
 	}
@@ -136,6 +146,18 @@ func (s *store) remove(r *registration) {
 	}
 	if s.bySource[r.source] == r {
 		delete(s.bySource, r.source)
+	}
+}
+
+// removeSub is the only way a subscription of ours ends. Caller holds mu.
+func (s *store) removeSub(x *subscription) {
+	x.removed = true
+	if x.timer != nil {
+		x.timer.Stop()
+	}
+	delete(s.subs, x.token)
+	if x.reg.sub == x {
+		x.reg.sub = nil
 	}
 }
 

@@ -308,7 +308,7 @@ func (m *Message) Bytes() []byte {
 // Reason phrases used by this program (RFC 3261 §21).
 var reasons = map[int]string{
 	100: "Trying", 200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 408: "Request Timeout",
-	416: "Unsupported URI Scheme", 420: "Bad Extension", 481: "Call/Transaction Does Not Exist", 483: "Too Many Hops",
+	416: "Unsupported URI Scheme", 420: "Bad Extension", 481: "Call/Transaction Does Not Exist", 489: "Bad Event", 483: "Too Many Hops",
 	487: "Request Terminated", 500: "Server Internal Error", 503: "Service Unavailable", 504: "Server Time-out",
 }
 

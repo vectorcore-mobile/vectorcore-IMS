@@ -108,11 +108,11 @@ func newRig(t *testing.T, change func(*Settings)) *rig {
 		t.Fatal(err)
 	}
 	if r.l, err = txn.New(txn.Config{SentBy: self, MaxTransactions: 1000,
-		ServerTimers: func(transport.Source) txn.Timers { return timers }}, r, px, log); err != nil {
+		ServerTimers: func(transport.Source) txn.Timers { return timers }}, r, r.p, log); err != nil {
 		t.Fatal(err)
 	}
 	px.Attach(r.l, r)
-	r.p.Attach(r.l)
+	r.p.Attach(r.l, px)
 	return r
 }
 

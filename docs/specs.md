@@ -15,7 +15,7 @@
 
 Also used: TS 32.260 V17.5.0 (charging ID).
 
-Implemented from 3GPP so far: TS 24.229 §7.7 timers, and parts of §5.2.1, §5.2.2.1, §5.2.2.3,
+Implemented from 3GPP so far: TS 24.229 §7.7 timers, and parts of §5.2.1, §5.2.2.1, §5.2.2.3, §5.2.3, §5.2.4,
 §5.2.5.1 and §5.2.6 (P-CSCF without IPsec). `OPEN:` comments mark what is missing.
 
 IETF documents used so far:
@@ -27,7 +27,8 @@ IETF documents used so far:
 | RFC 3403 | NAPTR order |
 | RFC 3325 | Asserted identity |
 | RFC 3327 | Path |
-| RFC 6665 | Subscription lifetime |
+| RFC 3680 | Reg-event documents |
+| RFC 6665 | Subscriptions |
 | RFC 7315 | P-Charging-Vector |
 | RFC 3581 | rport |
 | RFC 4320 | Non-INVITE responses |

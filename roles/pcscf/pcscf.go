@@ -72,12 +72,8 @@ func (s Settings) Validate() error {
 //
 // Not here yet: IPsec, media, Rx.
 //
-// OPEN: TS 24.229 §5.2.3 — the P-CSCF subscribes to the reg event. Without it a
-// registration the network ends stays here until it expires.
 // OPEN: TS 24.229 §5.2.10 — emergency requests must be found first. They are
 // handled like any other request until the operator's numbers are known.
-// OPEN: TS 24.229 §5.2.6.4.1 — P-Early-Media from a phone must be removed or
-// set to inactive unless allowed. Which one does the operator want?
 type PCSCF struct {
 	// Discarded counts requests from phones that are not registered.
 	Discarded atomic.Uint64
@@ -88,7 +84,8 @@ type PCSCF struct {
 	store *store
 	key   []byte // for Path tokens
 	core  map[netip.Addr]bool
-	next  transport.Handler
+	layer *txn.Layer
+	proxy txn.Core
 }
 
 // New creates a PCSCF.
@@ -110,8 +107,9 @@ func New(set Settings, dns resolve.DNS, log *slog.Logger) (*PCSCF, error) {
 // Counts returns how many registrations and dialogs exist.
 func (p *PCSCF) Counts() (registrations, dialogs int) { return p.store.counts() }
 
-// Attach sets the layer that gets accepted messages.
-func (p *PCSCF) Attach(next transport.Handler) { p.next = next }
+// Attach sets the layer that gets accepted messages, and the proxy that gets
+// the requests not meant for the P-CSCF itself.
+func (p *PCSCF) Attach(l *txn.Layer, px txn.Core) { p.layer, p.proxy = l, px }
 
 func (p *PCSCF) fromCore(src transport.Source) bool { return p.core[src.Remote.Addr().Unmap()] }
 
@@ -124,13 +122,13 @@ func (p *PCSCF) HandleSIP(src transport.Source, m *sip.Message) {
 		p.log.Debug("request from an unregistered source discarded", "method", m.Method, "remote", src.Remote)
 		return
 	}
-	p.next.HandleSIP(src, m)
+	p.layer.HandleSIP(src, m)
 }
 
 // HandleTruncated implements transport.Handler.
 func (p *PCSCF) HandleTruncated(src transport.Source, m *sip.Message) {
 	if m.Method == "REGISTER" || p.fromCore(src) || p.store.source(src.Remote) != nil {
-		p.next.HandleTruncated(src, m)
+		p.layer.HandleTruncated(src, m)
 	}
 }
 
@@ -355,14 +353,22 @@ func (p *PCSCF) registered(reg *registration, r *sip.Message, all bool) {
 		p.log.Warn("200 to REGISTER without a usable Service-Route or P-Associated-URI")
 		return
 	}
-	p.store.save(reg, serviceRoute, ids, life)
+	// §5.2.3 — once, after the first 200. Not for emergency registrations.
+	if added := p.store.save(reg, serviceRoute, ids, life); added != nil {
+		if _, sos := reg.contact.Params.Get("sos"); !sos {
+			go p.subscribe(added)
+		}
+	}
 }
 
 // initialFromUE is TS 24.229 §5.2.6.3.3 and §5.2.6.3.7.
 func (p *PCSCF) initialFromUE(m *sip.Message, reg *registration) proxy.Decision {
 	p.store.mu.Lock()
-	serviceRoute, ids := reg.serviceRoute, reg.identities
+	serviceRoute, ids, off := reg.serviceRoute, reg.identities, reg.signedOff
 	p.store.mu.Unlock()
+	if off || len(ids) == 0 {
+		return proxy.Decision{Reject: 403} // signed off
+	}
 	if !p.checkRoute(m, serviceRoute) {
 		return proxy.Decision{Reject: 400}
 	}
@@ -507,6 +513,9 @@ func (p *PCSCF) subsequentFromUE(m *sip.Message, token string, reg *registration
 	}
 	m.Del("P-Preferred-Identity")
 	m.Del("P-Asserted-Identity") // not a trusted sender (RFC 3325 §5)
+	if !d.originated {
+		noEarlyMedia(m)
+	}
 	p.charge(m, d.icid)
 	dec := proxy.Decision{OnDone: p.after(m, d, far), OnResponse: func(r *sip.Message, _ bool) {
 		toUE(r)
@@ -550,6 +559,7 @@ func (p *PCSCF) initialToUE(m *sip.Message, token string) proxy.Decision {
 			return
 		}
 		fromUE(r)
+		noEarlyMedia(r)
 		r.SetList("Via", vias) // 2) b)
 		if !newDialog || r.StatusCode < 300 {
 			r.Del("P-Preferred-Identity")
@@ -649,6 +659,9 @@ func (p *PCSCF) subsequentToUE(m *sip.Message, token string) proxy.Decision {
 				return
 			}
 			fromUE(r)
+			if !d.originated {
+				noEarlyMedia(r)
+			}
 			r.SetList("Via", vias)
 			p.subscribed(d, r)
 			p.chargeResponse(r, d.icid, ioi)

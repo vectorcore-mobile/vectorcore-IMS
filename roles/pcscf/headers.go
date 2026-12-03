@@ -93,6 +93,13 @@ func fromUE(m *sip.Message) {
 	m.Del("P-Media-Authorization")
 }
 
+// noEarlyMedia is TS 24.229 §5.2.6.4.1 and §5.2.6.4.2. The operator chose
+// removing P-Early-Media over "inactive" (2026-12-03). No phone is authorized.
+//
+// OPEN: the same clauses ask for closed media until the 200; that needs media
+// control (Milestone 3).
+func noEarlyMedia(m *sip.Message) { m.Del("P-Early-Media") }
+
 // toUE cleans a request or response for a phone (TS 24.229 §5.2.1).
 func toUE(m *sip.Message) {
 	m.Del("P-Charging-Function-Addresses")

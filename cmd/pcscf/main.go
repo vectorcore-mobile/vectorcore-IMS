@@ -87,13 +87,13 @@ func run(path string) error {
 		return err
 	}
 	layer, err := txn.New(txn.Config{SentBy: sipServer.Addr(), MaxTransactions: cfg.Transactions.Max,
-		ServerTimers: func(transport.Source) txn.Timers { return set.Timers }}, sipServer, px, log)
+		ServerTimers: func(transport.Source) txn.Timers { return set.Timers }}, sipServer, core, log)
 	if err != nil {
 		closeSIP()
 		return err
 	}
 	px.Attach(layer, sipServer)
-	core.Attach(layer)
+	core.Attach(layer, px)
 	sipServer.Start(sipLogger{log, core})
 	stopAll := func(s *mgmt.Server) {
 		c, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.ShutdownTimeout))

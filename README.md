@@ -3,8 +3,7 @@
 A Go IMS core, starting with the P-CSCF.
 
 Status: Milestone 2 in progress. Registration and call routing without IPsec are built and tested
-with replayed captures, not yet with a live network. Missing: reg-event subscription, emergency
-calls, media, Rx, IPsec.
+with replayed captures, not yet with a live network. Missing: emergency calls, media, Rx, IPsec.
 
 `testdata/pcaps` holds anonymised captures made with `tools/anonymize_pcap.py`.
 
