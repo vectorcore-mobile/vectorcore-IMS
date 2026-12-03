@@ -28,6 +28,11 @@ type respContext struct {
 	lastErr     error
 	timerC      *time.Timer
 	giveUp      *time.Timer
+	answered    bool           // a 2xx is being passed on
+	aborted     bool           // given up by the role
+	held        []*sip.Message // responses waiting for Hold
+	heldFor     []int          // and the hop each belongs to
+	holding     bool
 }
 
 func (c *respContext) run(m *sip.Message, d Decision) {
@@ -47,7 +52,31 @@ func (c *respContext) run(m *sip.Message, d Decision) {
 		c.mu.Lock()
 		c.msg = m
 		c.mu.Unlock()
+		if d.Started != nil {
+			d.Started(c.abort)
+		}
 		c.tryNext(nil, false)
+	}
+}
+
+// abort gives the request up (Decision.Started, Decision.Hold).
+func (c *respContext) abort(code int) {
+	c.mu.Lock()
+	if c.done || c.answered {
+		c.mu.Unlock()
+		return
+	}
+	c.aborted, c.wantCancel = true, true
+	cl := c.client
+	if c.invite && c.provisional {
+		c.sendCancel() // RFC 3261 §9.1
+	}
+	t := c.timers.T1
+	c.mu.Unlock()
+	c.finish(sip.NewResponse(c.tx.Req, code, c.tx.Tag), true)
+	if cl != nil {
+		// §9.1 — after 64*T1 without a final response the request is cancelled.
+		time.AfterFunc(64*t, cl.Destroy)
 	}
 }
 
@@ -182,8 +211,54 @@ func (c *respContext) failed(n int, err error) {
 	c.tryNext(nil, false)
 }
 
-// response is RFC 3261 §16.7.
+// response passes a response on, after Decision.Hold has seen it.
 func (c *respContext) response(n int, r *sip.Message) {
+	c.mu.Lock()
+	if c.d.Hold == nil {
+		c.mu.Unlock()
+		c.handle(n, r)
+		return
+	}
+	if r.StatusCode > 100 && r.StatusCode < 200 {
+		c.provisional = true
+	}
+	c.held, c.heldFor = append(c.held, r), append(c.heldFor, n)
+	start := !c.holding
+	c.holding = true
+	c.mu.Unlock()
+	if start {
+		go c.drain()
+	}
+}
+
+func (c *respContext) drain() {
+	for {
+		c.mu.Lock()
+		if len(c.held) == 0 {
+			c.holding = false
+			c.mu.Unlock()
+			return
+		}
+		r, n := c.held[0], c.heldFor[0]
+		c.held, c.heldFor = c.held[1:], c.heldFor[1:]
+		ask := n == c.next && !c.aborted && r.StatusCode > 100 && r.StatusCode < 300
+		c.mu.Unlock()
+		if ask {
+			if code := c.d.Hold(r); code != 0 {
+				if r.StatusCode >= 200 {
+					c.mu.Lock()
+					c.cancelSent = true // too late to cancel
+					c.mu.Unlock()
+				}
+				c.abort(code)
+			}
+		}
+		c.handle(n, r)
+	}
+}
+
+// handle is RFC 3261 §16.7.
+func (c *respContext) handle(n int, r *sip.Message) {
 	code := r.StatusCode
 	c.mu.Lock()
 	if n != c.next {
@@ -195,7 +270,7 @@ func (c *respContext) response(n int, r *sip.Message) {
 		if c.invite && code > 100 && !c.done {
 			c.resetTimerC() // item 2
 		}
-		if c.wantCancel && !c.done {
+		if c.wantCancel && (!c.done || c.aborted) {
 			c.sendCancel()
 		}
 		forward := code > 100 && !c.done
@@ -241,6 +316,15 @@ func (c *respContext) finish2xx(out *sip.Message) {
 	c.mu.Lock()
 	onResponse := c.d.OnResponse
 	first := !c.done
+	if c.aborted {
+		abandoned := c.d.Abandoned
+		c.mu.Unlock()
+		if c.invite && abandoned != nil {
+			abandoned(out)
+		}
+		return
+	}
+	c.answered = true
 	c.mu.Unlock()
 	if !first && !c.invite {
 		return

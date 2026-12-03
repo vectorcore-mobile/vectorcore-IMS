@@ -10,3 +10,9 @@
 | Remove P-Preferred-Identity from in-dialog requests | Passes it on | TS 24.229 §5.2.6.3 |
 | No answer, not even 100, to unregistered phones | - (not compared) | TS 24.229 §5.2.6.3.2A |
 | Only listed core servers are trusted or reached | - (not compared) | local policy |
+| Rx filters carry no source port; RTCP is its own Media-Sub-Component | Source ports; RTP and RTCP in one | TS 29.213 table 6.2.2 |
+| A cancelled or failed call closes its Rx session | Not seen | TS 29.214 §4.4.4 |
+| No Rx session for a registration | Opens one (two for one phone) | TS 29.214 A.4, A.8: optional |
+| No Authorization-Lifetime, Session-Timeout, Reservation-Priority | Sends them | TS 29.214 §5.6.1: not in the AA-Request or optional |
+| Bandwidth only from b=AS | Fixed values when absent | TS 29.213 table 6.2.1 |
+| Asks for no Specific-Action | Asks for seven | TS 29.214 §4.4.1: optional |

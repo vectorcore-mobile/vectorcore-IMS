@@ -20,7 +20,9 @@ test:
 fuzz:
 	for f in FuzzParse FuzzURI FuzzVia FuzzNameAddr; do go test -run xxx -fuzz "^$$f$$" -fuzztime 30s ./internal/sip || exit 1; done
 	go test -run xxx -fuzz FuzzHeaders -fuzztime 30s ./roles/pcscf
+	go test -run xxx -fuzz FuzzMedia -fuzztime 30s ./roles/pcscf
 	go test -run xxx -fuzz FuzzReginfo -fuzztime 30s ./roles/pcscf
+	go test -run xxx -fuzz FuzzParse -fuzztime 30s ./internal/sdp
 	go test -run xxx -fuzz FuzzDecodeAVPs -fuzztime 30s ./internal/diameter/codec
 	go test -run xxx -fuzz FuzzDecodeMessage -fuzztime 30s ./internal/diameter/codec
 

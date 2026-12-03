@@ -25,11 +25,22 @@ func TestExampleConfig(t *testing.T) {
 	if err := load(s); err != nil {
 		t.Fatalf("example config: %v", err)
 	}
+	off, _, _ := strings.Cut(s, "diameter:")
+	off = strings.Replace(off, "enabled: true", "enabled: false", 1) + s[strings.Index(s, "\napi:"):]
+	if err := load(off); err != nil {
+		t.Errorf("without Rx: %v", err)
+	}
 	for name, bad := range map[string]string{
 		"empty":         "",
 		"unknown field": s + "\nextra: 1\n",
 		"public API":    strings.Replace(s, "127.0.0.1:8080", "0.0.0.0:8080", 1),
 		"bad duration":  strings.Replace(s, "shutdown_timeout: 5s", "shutdown_timeout: 5", 1),
+		"no rx":         strings.Replace(s, "  enabled: true", "", 1),
+		"no policy":     strings.Replace(s, "policy: backup", "policy: x", 1),
+		"long wait":     strings.Replace(s, "answer_timeout: 3s", "answer_timeout: 32s", 1),
+		"no transport":  strings.Replace(s, "transport: tcp", "transport: udp", 1),
+		"no answer":     strings.Replace(s, "no_answer: reject", "no_answer: maybe", 1),
+		"no wait":       strings.Replace(s, "  release_wait: 0s", "", 1),
 	} {
 		if load(bad) == nil {
 			t.Errorf("%s: accepted", name)

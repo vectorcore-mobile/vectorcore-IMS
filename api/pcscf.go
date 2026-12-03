@@ -9,7 +9,9 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"vectorcore-ims/internal/diameter"
 	"vectorcore-ims/internal/mgmt"
+	"vectorcore-ims/internal/rx"
 	"vectorcore-ims/internal/transport"
 	"vectorcore-ims/roles/pcscf"
 )
@@ -28,6 +30,25 @@ type SIPCounters struct {
 	TCPOpen     int64  `json:"tcp_open"`
 }
 
+// DiameterPeer is one Diameter connection.
+type DiameterPeer struct {
+	Name      string `json:"name"`
+	Transport string `json:"transport"`
+	State     string `json:"state"`
+	Remote    string `json:"remote"`
+}
+
+// RxStatus is the Rx interface. Counters are totals since start.
+type RxStatus struct {
+	Enabled         bool   `json:"enabled"`
+	Sessions        int    `json:"sessions"`
+	Requests        uint64 `json:"requests"`
+	Refused         uint64 `json:"refused"`
+	NoAnswer        uint64 `json:"no_answer"`
+	Aborts          uint64 `json:"aborts"`
+	TerminateFailed uint64 `json:"terminate_failed"`
+}
+
 // Status describes the running process. Role tells the web UI which pages to show.
 type Status struct {
 	Role          string      `json:"role" enum:"pcscf,icscf,scscf,ecscf"`
@@ -39,23 +60,37 @@ type Status struct {
 	Registrations int         `json:"registrations"`
 	Dialogs       int         `json:"dialogs"`
 	Discarded     uint64      `json:"discarded"`
+
+	Rx       RxStatus       `json:"rx"`
+	Diameter []DiameterPeer `json:"diameter" nullable:"false"`
 }
 
 // PCSCF serves the P-CSCF's data. SIP and Core may be nil when only the API
-// description is needed.
+// description is needed, Rx and Diameter also when Rx is off.
 type PCSCF struct {
 	Version, BuildDate string
 	StartedAt          time.Time
 	SIP                *transport.Server
 	Core               *pcscf.PCSCF
+	Rx                 *rx.Client
+	Diameter           *diameter.Pool
 }
 
 func (p PCSCF) status() Status {
-	s := Status{Role: "pcscf", Version: p.Version, BuildDate: p.BuildDate, StartedAt: p.StartedAt}
+	s := Status{Role: "pcscf", Diameter: []DiameterPeer{}, Version: p.Version, BuildDate: p.BuildDate, StartedAt: p.StartedAt}
 	if p.SIP != nil {
 		c := &p.SIP.Counters
 		s.SIPListen = p.SIP.Addr().String()
 		s.SIP = SIPCounters{c.UDPMessages.Load(), c.TCPMessages.Load(), c.ParseErrors.Load(), c.TCPRefused.Load(), c.TCPOpen.Load()}
+	}
+	if p.Rx != nil {
+		c := &p.Rx.Counters
+		s.Rx = RxStatus{true, p.Rx.Open(), c.Requests.Load(), c.Refused.Load(), c.NoAnswer.Load(), c.Aborts.Load(), c.TerminateFailed.Load()}
+	}
+	if p.Diameter != nil {
+		for _, d := range p.Diameter.Status() {
+			s.Diameter = append(s.Diameter, DiameterPeer{d.Name, d.Transport, d.State, d.RemoteFQDN})
+		}
 	}
 	if p.Core != nil {
 		s.Registrations, s.Dialogs = p.Core.Counts()
@@ -88,5 +123,21 @@ func (p PCSCF) Metrics(w io.Writer) {
 	one("pcscf_registrations", "gauge", "Registered phones.", "", s.Registrations)
 	one("pcscf_dialogs", "gauge", "Calls and subscriptions.", "", s.Dialogs)
 	one("pcscf_discarded_total", "counter", "Requests from unregistered sources.", "", s.Discarded)
+	one("pcscf_rx_sessions", "gauge", "Rx sessions open.", "", s.Rx.Sessions)
+	one("pcscf_rx_requests_total", "counter", "AA-Requests sent.", "", s.Rx.Requests)
+	one("pcscf_rx_refused_total", "counter", "AA-Requests refused.", "", s.Rx.Refused)
+	one("pcscf_rx_no_answer_total", "counter", "AA-Requests without a decision.", "", s.Rx.NoAnswer)
+	one("pcscf_rx_aborts_total", "counter", "Sessions aborted by the PCRF.", "", s.Rx.Aborts)
+	one("pcscf_rx_terminate_failed_total", "counter", "Sessions not closed at the PCRF.", "", s.Rx.TerminateFailed)
+	if len(s.Diameter) > 0 {
+		fmt.Fprintf(w, "# HELP pcscf_diameter_peer_open Whether the connection is open.\n# TYPE pcscf_diameter_peer_open gauge\n")
+		for _, d := range s.Diameter {
+			open := 0
+			if d.State == diameter.StateOpen.String() {
+				open = 1
+			}
+			fmt.Fprintf(w, "pcscf_diameter_peer_open{peer=%q} %d\n", d.Name, open)
+		}
+	}
 	one("pcscf_sip_tcp_open", "gauge", "Open SIP TCP connections.", "", s.SIP.TCPOpen)
 }

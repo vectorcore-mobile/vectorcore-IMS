@@ -1,6 +1,30 @@
 {
   "components": {
     "schemas": {
+      "DiameterPeer": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "remote": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "transport": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "transport",
+          "state",
+          "remote"
+        ],
+        "type": "object"
+      },
       "ErrorDetail": {
         "additionalProperties": false,
         "properties": {
@@ -106,6 +130,53 @@
         ],
         "type": "object"
       },
+      "RxStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "aborts": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "no_answer": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "refused": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requests": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sessions": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "terminate_failed": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enabled",
+          "sessions",
+          "requests",
+          "refused",
+          "no_answer",
+          "aborts",
+          "terminate_failed"
+        ],
+        "type": "object"
+      },
       "SIPCounters": {
         "additionalProperties": false,
         "properties": {
@@ -162,6 +233,12 @@
             "format": "int64",
             "type": "integer"
           },
+          "diameter": {
+            "items": {
+              "$ref": "#/components/schemas/DiameterPeer"
+            },
+            "type": "array"
+          },
           "discarded": {
             "format": "int64",
             "minimum": 0,
@@ -179,6 +256,9 @@
               "ecscf"
             ],
             "type": "string"
+          },
+          "rx": {
+            "$ref": "#/components/schemas/RxStatus"
           },
           "sip": {
             "$ref": "#/components/schemas/SIPCounters"
@@ -203,7 +283,9 @@
           "sip",
           "registrations",
           "dialogs",
-          "discarded"
+          "discarded",
+          "rx",
+          "diameter"
         ],
         "type": "object"
       }

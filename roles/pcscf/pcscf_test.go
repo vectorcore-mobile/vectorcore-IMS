@@ -112,7 +112,7 @@ func newRig(t *testing.T, change func(*Settings)) *rig {
 		t.Fatal(err)
 	}
 	px.Attach(r.l, r)
-	r.p.Attach(r.l, px)
+	r.p.Attach(r.l, px, r)
 	return r
 }
 

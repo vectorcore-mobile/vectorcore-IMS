@@ -403,7 +403,7 @@ func (p *PCSCF) apply(s *subscription, d *reginfo) (refresh bool) {
 	if ended && len(reg.identities) == 0 && !reg.removed {
 		// §5.2.5.2 NOTE 2 — kept just long enough for the phone's own NOTIFY.
 		reg.signedOff = true
-		p.log.Info("network signed the phone off", "reg", short(reg.token), "remote", reg.source)
+		p.log.Info("S-CSCF reports the registration over", "reg", short(reg.token), "remote", reg.source)
 		p.store.expire(reg, 64*p.set.Timers.T1)
 	}
 	return refresh

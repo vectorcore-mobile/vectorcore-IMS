@@ -14,8 +14,10 @@ import (
 
 	"vectorcore-ims/api"
 	"vectorcore-ims/internal/config"
+	"vectorcore-ims/internal/diameter"
 	"vectorcore-ims/internal/mgmt"
 	"vectorcore-ims/internal/proxy"
+	"vectorcore-ims/internal/rx"
 	"vectorcore-ims/internal/transport"
 	"vectorcore-ims/internal/txn"
 	"vectorcore-ims/roles/pcscf"
@@ -80,6 +82,20 @@ func run(path string) error {
 		closeSIP()
 		return err
 	}
+	diaCtx, diaStop := context.WithCancel(context.Background())
+	defer diaStop()
+	var rxClient *rx.Client
+	var pool *diameter.Pool
+	diaDone := make(chan struct{})
+	if cfg.RxEnabled() {
+		if rxClient, pool, err = cfg.NewDiameter(log); err == nil {
+			err = core.UseRx(rxClient)
+		}
+		if err != nil {
+			closeSIP()
+			return err
+		}
+	}
 	px, err := proxy.New(cfg.ProxyConfig(), core, log)
 	if err != nil {
 		closeSIP()
@@ -93,8 +109,11 @@ func run(path string) error {
 		return err
 	}
 	px.Attach(layer, wire)
-	core.Attach(layer, px)
+	core.Attach(layer, px, wire)
 	wire.Next = core
+	if pool != nil {
+		go func() { pool.Start(diaCtx); close(diaDone) }()
+	}
 	sipServer.Start(wire)
 	stopAll := func(s *mgmt.Server) {
 		c, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.ShutdownTimeout))
@@ -103,8 +122,18 @@ func run(path string) error {
 			_ = s.Stop(c)
 		}
 		_ = sipServer.Close(c)
+		core.Close()
+		if pool != nil {
+			// The PCRF hears about every call that ends with us.
+			rxClient.Wait(c)
+			diaStop()
+			select {
+			case <-diaDone:
+			case <-c.Done():
+			}
+		}
 	}
-	role := api.PCSCF{Version: version, BuildDate: buildDate, StartedAt: time.Now(), SIP: sipServer, Core: core}
+	role := api.PCSCF{Version: version, BuildDate: buildDate, StartedAt: time.Now(), SIP: sipServer, Core: core, Rx: rxClient, Diameter: pool}
 	h, _ := mgmt.New(mgmt.Options{Title: "VectorCore P-CSCF", Version: version, UI: web.Files(),
 		Metrics: role.Metrics, Register: role.Register})
 	srv, err := mgmt.Start(cfg.API.Listen, h, cfg.APILimits(), log)

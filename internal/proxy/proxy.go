@@ -43,6 +43,16 @@ type Decision struct {
 	// OnResponse may change a response before it is sent. local is true for one
 	// made here. A repeated 2xx to INVITE reaches it again, even after OnDone.
 	OnResponse func(m *sip.Message, local bool)
+	// Hold, if set, sees each 101-299 response before OnResponse. It may block:
+	// later responses wait, in order. Another value than 0 means: do not pass
+	// this response on; cancel, and answer the request with that code instead.
+	Hold func(m *sip.Message) (code int)
+	// Abandoned gets every 2xx to an INVITE that is not passed on because the
+	// request was given up. It must acknowledge and end that dialog.
+	Abandoned func(m *sip.Message)
+	// Started gets a function that gives the request up with a code. It does
+	// nothing once the request has finished.
+	Started func(abort func(code int))
 	// TryNext reports whether a final response means: try the next hop.
 	// A 503 always does.
 	TryNext func(code int) bool

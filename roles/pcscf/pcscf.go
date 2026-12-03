@@ -16,6 +16,7 @@ import (
 
 	"vectorcore-ims/internal/proxy"
 	"vectorcore-ims/internal/resolve"
+	"vectorcore-ims/internal/rx"
 	"vectorcore-ims/internal/sip"
 	"vectorcore-ims/internal/transport"
 	"vectorcore-ims/internal/txn"
@@ -42,6 +43,9 @@ type Settings struct {
 	RouteMismatch string
 	Timers        txn.Timers
 	DNSTimeout    time.Duration
+	// With Rx only.
+	RxNoAnswer    string
+	RxReleaseWait time.Duration
 }
 
 // Validate reports every problem at once.
@@ -70,7 +74,7 @@ func (s Settings) Validate() error {
 // PCSCF is the home-network P-CSCF without IPsec. It implements proxy.Router
 // and filters messages before the transaction layer.
 //
-// Not here yet: IPsec, media, Rx.
+// Not here yet: IPsec, rtpengine.
 //
 // OPEN: TS 24.229 §5.2.10 — emergency requests must be found first. They are
 // handled like any other request until the operator's numbers are known.
@@ -86,6 +90,8 @@ type PCSCF struct {
 	core  map[netip.Addr]bool
 	layer *txn.Layer
 	proxy txn.Core
+	wire  txn.Sender
+	rx    *rx.Client // nil: no Rx
 }
 
 // New creates a PCSCF.
@@ -107,9 +113,18 @@ func New(set Settings, dns resolve.DNS, log *slog.Logger) (*PCSCF, error) {
 // Counts returns how many registrations and dialogs exist.
 func (p *PCSCF) Counts() (registrations, dialogs int) { return p.store.counts() }
 
-// Attach sets the layer that gets accepted messages, and the proxy that gets
-// the requests not meant for the P-CSCF itself.
-func (p *PCSCF) Attach(l *txn.Layer, px txn.Core) { p.layer, p.proxy = l, px }
+// Attach sets the layer that gets accepted messages, the proxy that gets the
+// requests not meant for the P-CSCF itself, and the way out.
+func (p *PCSCF) Attach(l *txn.Layer, px txn.Core, w txn.Sender) { p.layer, p.proxy, p.wire = l, px, w }
+
+// UseRx turns Rx on. It must be called before the first message.
+func (p *PCSCF) UseRx(c *rx.Client) error {
+	if p.set.RxNoAnswer != rxContinue && p.set.RxNoAnswer != rxReject || p.set.RxReleaseWait < 0 {
+		return errors.New("rx.no_answer must be continue or reject, rx.release_wait must not be negative")
+	}
+	p.rx = c
+	return nil
+}
 
 func (p *PCSCF) fromCore(src transport.Source) bool { return p.core[src.Remote.Addr().Unmap()] }
 
@@ -394,12 +409,23 @@ func (p *PCSCF) initialFromUE(m *sip.Message, reg *registration) proxy.Decision 
 		}
 		d := &dialog{token: "d" + sip.NewTag(), reg: reg, callID: m.Get("Call-ID"), localTag: from.Tag(), originated: true,
 			icid: icid, legs: map[string]*leg{}}
+		p.store.sentCSeq(d, m)
+		if m.Method == "INVITE" {
+			p.startMedia(d)
+		}
 		p.startDialog(d, &dec, func(r *sip.Message) []string {
 			// The phone builds its Route list from the reversed Record-Route
 			// list (RFC 3261 §12.1.2); we are removed from it.
 			list, _ := uris(r, "Record-Route")
 			return p.reversed(list, d.token)
 		}, func(r *sip.Message) string { return tagOf(r, "To") })
+		if m.Method == "INVITE" && dec.Reject == 0 && d.media != nil {
+			dec.Hold = p.holdInitial(d, p.body(m), func(r *sip.Message) string { return tagOf(r, "To") })
+			dec.Abandoned = p.abandoned(func(r *sip.Message) []string {
+				list, _ := uris(r, "Record-Route")
+				return p.reversed(list, d.token)
+			}, func(m *sip.Message) []proxy.Hop { return p.toCore(m, proxy.Decision{}).Hops })
+		}
 		inner := dec.OnResponse
 		dec.OnResponse = func(r *sip.Message, local bool) { inner(r, local); toUE(r) }
 	}
@@ -449,12 +475,24 @@ func (p *PCSCF) startDialog(d *dialog, dec *proxy.Decision, routes func(*sip.Mes
 	}
 	// TS 24.229 §5.2.6.3.3 5), §5.2.6.4.3 5) — our address with its port.
 	dec.RecordRoute = "<sip:" + d.token + "@" + p.set.Addr.String() + ";lr>"
+	if d.media != nil {
+		dec.Started = func(abort func(int)) {
+			p.store.mu.Lock()
+			d.abort = abort
+			p.store.mu.Unlock()
+		}
+	}
 	before := dec.OnResponse
 	dec.OnResponse = func(r *sip.Message, local bool) {
 		switch {
 		case r.StatusCode > 100 && r.StatusCode < 300 && !local:
 			if tag := farTag(r); tag != "" {
 				p.store.setLeg(d, tag, routes(r), r.StatusCode >= 200)
+				if d.originated {
+					p.store.names(d, tag, r.Get("From"), r.Get("To"), r.Get("Contact"))
+				} else {
+					p.store.names(d, tag, r.Get("To"), r.Get("From"), "")
+				}
 				p.subscribed(d, r)
 			}
 		case r.StatusCode >= 300:
@@ -515,6 +553,10 @@ func (p *PCSCF) subsequentFromUE(m *sip.Message, token string, reg *registration
 	if d == nil || d.reg != reg || d.callID != m.Get("Call-ID") || d.localTag != tagOf(m, "From") {
 		return proxy.Decision{Reject: 403, Why: "not in a dialog of this phone"}
 	}
+	if p.store.isReleasing(d) {
+		return proxy.Decision{Reject: 481, Why: "call released by us"} // TS 24.229 §5.2.8.1.3
+	}
+	p.store.sentCSeq(d, m)
 	routes, ok := p.store.routes(d, far)
 	if !ok {
 		return proxy.Decision{Reject: 403, Why: "unknown far side"}
@@ -528,13 +570,18 @@ func (p *PCSCF) subsequentFromUE(m *sip.Message, token string, reg *registration
 		noEarlyMedia(m)
 	}
 	p.charge(m, d.icid)
+	refresh := m.Method == "INVITE" || m.Method == "UPDATE" // RFC 3261 §12.2, RFC 3311 §5.1
 	dec := proxy.Decision{OnDone: p.after(m, d, far), OnResponse: func(r *sip.Message, _ bool) {
+		if refresh && r.StatusCode >= 200 && r.StatusCode < 300 {
+			p.store.names(d, far, "", "", r.Get("Contact"))
+		}
 		toUE(r)
 		p.subscribed(d, r)
 	}}
 	if m.Method == "INVITE" {
 		dec.RecordRoute = "<sip:" + d.token + "@" + p.set.Addr.String() + ";lr>"
 	}
+	p.subsequentMedia(m, d, far, true, &dec)
 	return p.toCore(m, dec)
 }
 
@@ -558,7 +605,7 @@ func (p *PCSCF) initialToUE(m *sip.Message, token string) proxy.Decision {
 		return proxy.Decision{Reject: 404, Why: "no phone for this Path"}
 	}
 	icid, ioi := chargingParam(m, "icid-value"), chargingParam(m, "orig-ioi")
-	called := m.Get("P-Called-Party-ID")
+	called, service, contact := m.Get("P-Called-Party-ID"), m.Get("P-Asserted-Service"), m.Get("Contact")
 	vias, err := m.List("Via")
 	if err != nil {
 		return proxy.Decision{Reject: 400, Why: "Via is not readable"}
@@ -590,6 +637,9 @@ func (p *PCSCF) initialToUE(m *sip.Message, token string) proxy.Decision {
 			return proxy.Decision{Reject: 400, Why: "Record-Route or From is not usable"}
 		}
 		d := &dialog{token: "d" + sip.NewTag(), reg: reg, callID: m.Get("Call-ID"), icid: icid, legs: map[string]*leg{}}
+		if m.Method == "INVITE" {
+			p.startMedia(d)
+		}
 		dec.OnResponse = func(r *sip.Message, local bool) {
 			if !local && r.StatusCode > 100 && r.StatusCode < 300 {
 				p.checkRecordRoute(r, d, sent) // 3)
@@ -600,6 +650,17 @@ func (p *PCSCF) initialToUE(m *sip.Message, token string) proxy.Decision {
 			answer(r, local)
 		}
 		p.startDialog(d, &dec, func(*sip.Message) []string { return sent }, func(*sip.Message) string { return from })
+		inner := dec.OnResponse
+		dec.OnResponse = func(r *sip.Message, local bool) {
+			inner(r, local)
+			p.store.names(d, from, "", "", contact)
+		}
+		if d.media != nil {
+			d.media.appID = service // TS 29.214 A.1 NOTE 3
+			dec.Hold = p.holdInitial(d, p.body(m), func(*sip.Message) string { return from })
+			dec.Abandoned = p.abandoned(func(*sip.Message) []string { return nil },
+				func(*sip.Message) []proxy.Hop { return []proxy.Hop{p.ueHop(reg)} })
+		}
 	}
 	dec.Hops = []proxy.Hop{p.ueHop(reg)}
 	return dec
@@ -650,6 +711,9 @@ func (p *PCSCF) subsequentToUE(m *sip.Message, token string) proxy.Decision {
 	if d == nil || d.callID != m.Get("Call-ID") {
 		return proxy.Decision{Reject: 481, Why: "no such dialog"}
 	}
+	if p.store.isReleasing(d) {
+		return proxy.Decision{Reject: 481, Why: "call released by us"} // TS 24.229 §5.2.8.1.3
+	}
 	ioi := chargingParam(m, "orig-ioi")
 	vias, err := m.List("Via")
 	if err != nil {
@@ -657,6 +721,9 @@ func (p *PCSCF) subsequentToUE(m *sip.Message, token string) proxy.Decision {
 	}
 	toUE(m)
 	far := tagOf(m, "From")
+	if m.Method == "INVITE" || m.Method == "UPDATE" {
+		p.store.names(d, far, "", "", m.Get("Contact"))
+	}
 	if d.originated && m.Method == "NOTIFY" {
 		// RFC 6665 §4.4.1 — a NOTIFY can arrive before the 2xx. It also makes a
 		// dialog, with the route set from its own Record-Route.
@@ -680,6 +747,7 @@ func (p *PCSCF) subsequentToUE(m *sip.Message, token string) proxy.Decision {
 	if m.Method == "INVITE" {
 		dec.RecordRoute = "<sip:" + d.token + "@" + p.set.Addr.String() + ";lr>"
 	}
+	p.subsequentMedia(m, d, far, false, &dec)
 	return dec
 }
 

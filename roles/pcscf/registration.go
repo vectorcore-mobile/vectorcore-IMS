@@ -184,11 +184,19 @@ type dialog struct {
 	answers bool            // a 2xx was seen
 	removed bool
 	expiry  *time.Timer // subscriptions only
+	// Calls only.
+	media     *callMedia // set before the dialog is added; nil without Rx
+	cseq      uint32     // last CSeq sent by the phone
+	abort     func(code int)
+	lost      *time.Timer // the PCRF aborted the session
+	releasing bool        // we are ending the call
 }
 
 type leg struct {
-	routes    []string // Route URIs the phone must use, without ours
-	confirmed bool
+	routes []string // Route URIs the phone must use, without ours
+	// For a BYE from here: both sides as name-addr with tag, and the target.
+	local, remote, contact string
+	confirmed              bool
 }
 
 // addDialog reports false if the registration has ended.
@@ -219,8 +227,52 @@ func (s *store) removeDialog(d *dialog, why string) {
 	if d.expiry != nil {
 		d.expiry.Stop()
 	}
+	if d.lost != nil {
+		d.lost.Stop()
+	}
+	if d.media != nil {
+		d.media.session.End() // TS 29.214 §4.4.4
+	}
 	delete(s.dialogs, d.token)
 	delete(d.reg.dialogs, d.token)
+}
+
+func (s *store) isAnswered(d *dialog) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return d.answers
+}
+
+func (s *store) isReleasing(d *dialog) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return d.releasing
+}
+
+// sentCSeq notes the phone's CSeq.
+func (s *store) sentCSeq(d *dialog, m *sip.Message) {
+	if n, _, err := m.CSeq(); err == nil {
+		s.mu.Lock()
+		d.cseq = max(d.cseq, n)
+		s.mu.Unlock()
+	}
+}
+
+// names notes both sides of a confirmed leg. Empty values change nothing.
+func (s *store) names(d *dialog, tag, local, remote, contact string) {
+	n, err := sip.ParseNameAddr(contact)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l := d.legs[tag]
+	if l == nil {
+		return
+	}
+	if local != "" {
+		l.local, l.remote = local, remote
+	}
+	if err == nil {
+		l.contact = n.URI
+	}
 }
 
 func (s *store) dialog(token string) *dialog {

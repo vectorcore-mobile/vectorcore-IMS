@@ -9,15 +9,19 @@ import (
 	"time"
 
 	"vectorcore-ims/internal/config"
+	"vectorcore-ims/internal/diameter"
+	"vectorcore-ims/internal/diameter/codec"
 	"vectorcore-ims/internal/mgmt"
 	"vectorcore-ims/internal/proxy"
 	"vectorcore-ims/internal/resolve"
+	"vectorcore-ims/internal/rx"
 	"vectorcore-ims/internal/transport"
 	"vectorcore-ims/internal/txn"
 )
 
 // Config is the P-CSCF configuration file. Every field is required, except that
-// only one of ims.icscf_uri and ims.icscf is set.
+// only one of ims.icscf_uri and ims.icscf is set, and that diameter and the rest
+// of rx are not read when rx.enabled is false.
 type Config struct {
 	LogLevel        string          `yaml:"log_level"`
 	ShutdownTimeout config.Duration `yaml:"shutdown_timeout"`
@@ -50,11 +54,85 @@ type Config struct {
 		DNSServer      string          `yaml:"dns_server"`
 		DNSTimeout     config.Duration `yaml:"dns_timeout"`
 	} `yaml:"ims"`
+	Rx struct {
+		Enabled       *bool            `yaml:"enabled"`
+		AnswerTimeout config.Duration  `yaml:"answer_timeout"`
+		NoAnswer      string           `yaml:"no_answer"`
+		ReleaseWait   *config.Duration `yaml:"release_wait"`
+	} `yaml:"rx"`
+	Diameter struct {
+		LocalFQDN         string          `yaml:"local_fqdn"`
+		LocalRealm        string          `yaml:"local_realm"`
+		DestinationRealm  string          `yaml:"destination_realm"`
+		Policy            string          `yaml:"policy"`
+		Peers             []DiameterPeer  `yaml:"peers"`
+		DialTimeout       config.Duration `yaml:"dial_timeout"`
+		CapabilityTimeout config.Duration `yaml:"capability_timeout"`
+		DisconnectTimeout config.Duration `yaml:"disconnect_timeout"`
+		ReconnectInterval config.Duration `yaml:"reconnect_interval"`
+		WatchdogInterval  config.Duration `yaml:"watchdog_interval"`
+		MaxMessageBytes   uint32          `yaml:"max_message_bytes"`
+		QueueLength       int             `yaml:"queue_length"`
+	} `yaml:"diameter"`
 	API struct {
 		Listen      string          `yaml:"listen"`
 		ReadTimeout config.Duration `yaml:"read_timeout"`
 		IdleTimeout config.Duration `yaml:"idle_timeout"`
 	} `yaml:"api"`
+}
+
+// DiameterPeer is one DRA or PCRF to connect to.
+type DiameterPeer struct {
+	Name      string `yaml:"name"`
+	FQDN      string `yaml:"fqdn"`
+	Address   string `yaml:"address"`
+	Transport string `yaml:"transport"`
+}
+
+// RxEnabled reports whether Rx is on, for a validated Config.
+func (c *Config) RxEnabled() bool { return c.Rx.Enabled != nil && *c.Rx.Enabled }
+
+// RxConfig returns the Rx settings.
+func (c *Config) RxConfig() rx.Config {
+	d := c.Diameter
+	return rx.Config{LocalFQDN: d.LocalFQDN, LocalRealm: d.LocalRealm, DestinationRealm: d.DestinationRealm,
+		AnswerTimeout: time.Duration(c.Rx.AnswerTimeout)}
+}
+
+// PeerConfigs returns the Diameter peers, in order of preference.
+func (c *Config) PeerConfigs() (out []diameter.Config) {
+	d := c.Diameter
+	for _, p := range d.Peers {
+		out = append(out, diameter.Config{Name: p.Name, Address: p.Address, Transport: p.Transport, PeerFQDN: p.FQDN,
+			LocalFQDN: d.LocalFQDN, LocalRealm: d.LocalRealm, ProductName: "VectorCore P-CSCF",
+			VendorID: codec.Vendor3GPP, AppIDs: []uint32{rx.AppID}, // TS 29.214 §5.2
+			DialTimeout: time.Duration(d.DialTimeout), CapabilityTimeout: time.Duration(d.CapabilityTimeout),
+			DisconnectTimeout: time.Duration(d.DisconnectTimeout), ReconnectInterval: time.Duration(d.ReconnectInterval),
+			WatchdogInterval: time.Duration(d.WatchdogInterval), MaxMessageBytes: d.MaxMessageBytes, QueueLength: d.QueueLength})
+	}
+	return out
+}
+
+// NewDiameter creates the Rx client and its peers. Nothing connects yet.
+func (c *Config) NewDiameter(log *slog.Logger) (*rx.Client, *diameter.Pool, error) {
+	client, err := rx.New(c.RxConfig(), log)
+	if err != nil {
+		return nil, nil, err
+	}
+	var peers []*diameter.Peer
+	for _, pc := range c.PeerConfigs() {
+		p, err := diameter.NewPeer(pc, client.Handle, log)
+		if err != nil {
+			return nil, nil, err
+		}
+		peers = append(peers, p)
+	}
+	pool, err := diameter.NewPool(log, diameter.Policy(c.Diameter.Policy), peers...)
+	if err != nil {
+		return nil, nil, err
+	}
+	client.Attach(pool)
+	return client, pool, nil
 }
 
 // SIPAddr returns the SIP listen address of a validated Config.
@@ -82,7 +160,10 @@ func (c *Config) ProxyConfig() proxy.Config {
 // Settings returns the P-CSCF settings, or an error for a bad value.
 func (c *Config) Settings() (Settings, error) {
 	s := Settings{Host: c.IMS.Host, VisitedNetwork: c.IMS.VisitedNetwork, IOI: c.IMS.IOI, ICSCFURI: c.IMS.ICSCFURI,
-		RouteMismatch: c.IMS.RouteMismatch, Timers: c.Timers(), DNSTimeout: time.Duration(c.IMS.DNSTimeout)}
+		RouteMismatch: c.IMS.RouteMismatch, RxNoAnswer: c.Rx.NoAnswer, Timers: c.Timers(), DNSTimeout: time.Duration(c.IMS.DNSTimeout)}
+	if c.Rx.ReleaseWait != nil {
+		s.RxReleaseWait = time.Duration(*c.Rx.ReleaseWait)
+	}
 	var err error
 	if s.Addr, err = netip.ParseAddrPort(c.SIP.Listen); err != nil {
 		return s, fmt.Errorf("sip.listen: %w", err)
@@ -156,6 +237,11 @@ func (c *Config) Validate() error {
 	if err := c.Timers().Validate(); err != nil {
 		errs = append(errs, fmt.Errorf("transactions: %w", err))
 	}
+	if c.Rx.Enabled == nil {
+		errs = append(errs, errors.New("rx.enabled must be true or false"))
+	} else if *c.Rx.Enabled {
+		errs = append(errs, c.validateRx())
+	}
 	if c.Transactions.Max <= 0 {
 		errs = append(errs, errors.New("transactions.max must be positive"))
 	}
@@ -164,6 +250,26 @@ func (c *Config) Validate() error {
 	}
 	if c.API.ReadTimeout <= 0 || c.API.IdleTimeout <= 0 {
 		errs = append(errs, errors.New("api.read_timeout and api.idle_timeout must be positive"))
+	}
+	return errors.Join(errs...)
+}
+
+func (c *Config) validateRx() error {
+	var errs []error
+	if c.Rx.NoAnswer != rxContinue && c.Rx.NoAnswer != rxReject {
+		errs = append(errs, errors.New("rx.no_answer must be continue or reject"))
+	}
+	if c.Rx.ReleaseWait == nil || *c.Rx.ReleaseWait < 0 {
+		errs = append(errs, errors.New("rx.release_wait must be 0s or more"))
+	}
+	// A response waits for the PCRF; the other side gives up after 64*T1
+	// (RFC 3261 §17.1.2.2 timer F).
+	if c.Rx.AnswerTimeout >= 64*c.Transactions.T1 {
+		errs = append(errs, errors.New("rx.answer_timeout must be less than 64 times transactions.t1"))
+	}
+	// The peers check their own settings.
+	if _, _, err := c.NewDiameter(slog.New(slog.DiscardHandler)); err != nil {
+		errs = append(errs, fmt.Errorf("diameter: %w", err))
 	}
 	return errors.Join(errs...)
 }

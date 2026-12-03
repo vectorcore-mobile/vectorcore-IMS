@@ -37,6 +37,18 @@ function Overview({ s }: { s: Status }) {
     ["Messages refused", s.sip.parse_errors],
     ["TCP connections open", s.sip.tcp_open],
     ["TCP connections refused", s.sip.tcp_refused],
+    ["Rx", s.rx.enabled ? "on" : "off"],
+    ...(s.rx.enabled
+      ? ([
+          ["Rx sessions", s.rx.sessions],
+          ["Rx requests", s.rx.requests],
+          ["Rx refused", s.rx.refused],
+          ["Rx without a decision", s.rx.no_answer],
+          ["Rx aborted by the PCRF", s.rx.aborts],
+          ["Rx not closed at the PCRF", s.rx.terminate_failed],
+        ] as [string, string | number][])
+      : []),
+    ...s.diameter.map((d): [string, string] => [`Diameter ${d.name} (${d.transport})`, d.state]),
   ];
   return (
     <dl>

@@ -1,4 +1,5 @@
 # P-CSCF example. Every field is required (one of icscf_uri and icscf); there are no hidden defaults.
+# With rx.enabled false, the rest of rx and all of diameter may be left out.
 # Limits and timeouts here are local choices, not values from a 3GPP spec.
 log_level: info          # debug, info, warn, error
 shutdown_timeout: 5s
@@ -32,6 +33,27 @@ ims:
   route_mismatch: reject            # reject (400) or replace: a phone's wrong Route list
   dns_server: 192.0.2.53:53
   dns_timeout: 2s
+
+rx:                        # tells the PCRF about calls, so that they get a voice bearer
+  enabled: true
+  answer_timeout: 3s       # a call waits this long for the PCRF
+  no_answer: reject        # reject or continue the call when no PCRF gives a decision
+  release_wait: 0s         # after the PCRF aborts a call, wait this long before hanging up
+
+diameter:
+  local_fqdn: pcscf.ims.example.net
+  local_realm: ims.example.net
+  destination_realm: epc.example.net  # where the PCRF is
+  policy: backup           # backup: first peer that works; round_robin: share
+  peers:                   # the P-CSCF connects out to each
+    - {name: dra01, fqdn: dra01.epc.example.net, address: "192.0.2.35:3868", transport: tcp}  # tcp or sctp
+  dial_timeout: 5s
+  capability_timeout: 10s
+  disconnect_timeout: 2s
+  reconnect_interval: 30s  # RFC 6733 12 recommends 30s
+  watchdog_interval: 30s   # RFC 3539 3.4.1: 30s, at least 6s
+  max_message_bytes: 65536
+  queue_length: 1000
 
 api:
   listen: 127.0.0.1:8080   # this machine only, until login exists

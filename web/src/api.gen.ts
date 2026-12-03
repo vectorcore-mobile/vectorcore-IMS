@@ -42,6 +42,12 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        DiameterPeer: {
+            name: string;
+            remote: string;
+            state: string;
+            transport: string;
+        };
         ErrorDetail: {
             /** @description Where the error occurred, e.g. 'body.items[3].tags' or 'path.thing-id' */
             location?: string;
@@ -99,6 +105,21 @@ export interface components {
             /** @example ok */
             status: string;
         };
+        RxStatus: {
+            /** Format: int64 */
+            aborts: number;
+            enabled: boolean;
+            /** Format: int64 */
+            no_answer: number;
+            /** Format: int64 */
+            refused: number;
+            /** Format: int64 */
+            requests: number;
+            /** Format: int64 */
+            sessions: number;
+            /** Format: int64 */
+            terminate_failed: number;
+        };
         SIPCounters: {
             /** Format: int64 */
             parse_errors: number;
@@ -121,12 +142,14 @@ export interface components {
             build_date: string;
             /** Format: int64 */
             dialogs: number;
+            diameter: components["schemas"]["DiameterPeer"][];
             /** Format: int64 */
             discarded: number;
             /** Format: int64 */
             registrations: number;
             /** @enum {string} */
             role: "pcscf" | "icscf" | "scscf" | "ecscf";
+            rx: components["schemas"]["RxStatus"];
             sip: components["schemas"]["SIPCounters"];
             sip_listen: string;
             /** Format: date-time */
