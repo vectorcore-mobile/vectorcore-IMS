@@ -2,8 +2,9 @@
 
 A Go IMS core, starting with the P-CSCF.
 
-Status: Milestone 1. The SIP engine (parser, transactions, proxy core) is built and tested.
-The program itself still only receives and logs SIP; routing comes with Milestone 2.
+Status: Milestone 2 in progress. Registration and call routing without IPsec are built and tested
+with replayed captures, not yet with a live network. Missing: reg-event subscription, emergency
+calls, media, Rx, IPsec.
 
 `testdata/pcaps` holds anonymised captures made with `tools/anonymize_pcap.py`.
 

@@ -10,10 +10,14 @@ import (
 
 	"vectorcore-ims/internal/config"
 	"vectorcore-ims/internal/mgmt"
+	"vectorcore-ims/internal/proxy"
+	"vectorcore-ims/internal/resolve"
 	"vectorcore-ims/internal/transport"
+	"vectorcore-ims/internal/txn"
 )
 
-// Config is the P-CSCF configuration file. Every field is required.
+// Config is the P-CSCF configuration file. Every field is required, except that
+// only one of ims.icscf_uri and ims.icscf is set.
 type Config struct {
 	LogLevel        string          `yaml:"log_level"`
 	ShutdownTimeout config.Duration `yaml:"shutdown_timeout"`
@@ -26,6 +30,25 @@ type Config struct {
 		TCPWriteTimeout   config.Duration `yaml:"tcp_write_timeout"`
 		TCPQueue          int             `yaml:"tcp_queue"`
 	} `yaml:"sip"`
+	Transactions struct {
+		Max    int             `yaml:"max"`
+		T1     config.Duration `yaml:"t1"`
+		T2     config.Duration `yaml:"t2"`
+		T4     config.Duration `yaml:"t4"`
+		TimerD config.Duration `yaml:"timer_d"`
+		TimerC config.Duration `yaml:"timer_c"`
+	} `yaml:"transactions"`
+	IMS struct {
+		Host           string          `yaml:"host"`
+		VisitedNetwork string          `yaml:"visited_network"`
+		IOI            string          `yaml:"ioi"`
+		ICSCFURI       string          `yaml:"icscf_uri"`
+		ICSCF          []string        `yaml:"icscf"`
+		Core           []string        `yaml:"core"`
+		RouteMismatch  string          `yaml:"route_mismatch"`
+		DNSServer      string          `yaml:"dns_server"`
+		DNSTimeout     config.Duration `yaml:"dns_timeout"`
+	} `yaml:"ims"`
 	API struct {
 		Listen      string          `yaml:"listen"`
 		ReadTimeout config.Duration `yaml:"read_timeout"`
@@ -41,6 +64,48 @@ func (c *Config) SIPLimits() transport.Limits {
 	return transport.Limits{MaxMessageBytes: c.SIP.MaxMessageBytes, MaxTCPConnections: c.SIP.MaxTCPConnections,
 		TCPIdleTimeout: time.Duration(c.SIP.TCPIdleTimeout), TCPConnectTimeout: time.Duration(c.SIP.TCPConnectTimeout),
 		TCPWriteTimeout: time.Duration(c.SIP.TCPWriteTimeout), TCPQueue: c.SIP.TCPQueue}
+}
+
+// Timers returns the transaction timers.
+func (c *Config) Timers() txn.Timers {
+	t := c.Transactions
+	return txn.Timers{T1: time.Duration(t.T1), T2: time.Duration(t.T2), T4: time.Duration(t.T4), D: time.Duration(t.TimerD)}
+}
+
+// ProxyConfig returns the proxy settings. No option tags are supported: without
+// IPsec a phone that demands sec-agree gets 420 (RFC 3261 §16.3 item 5).
+func (c *Config) ProxyConfig() proxy.Config {
+	return proxy.Config{TimerC: time.Duration(c.Transactions.TimerC), Schemes: []string{"sip", "tel"}}
+}
+
+// Settings returns the P-CSCF settings, or an error for a bad value.
+func (c *Config) Settings() (Settings, error) {
+	s := Settings{Host: c.IMS.Host, VisitedNetwork: c.IMS.VisitedNetwork, IOI: c.IMS.IOI, ICSCFURI: c.IMS.ICSCFURI,
+		RouteMismatch: c.IMS.RouteMismatch, Timers: c.Timers(), DNSTimeout: time.Duration(c.IMS.DNSTimeout)}
+	var err error
+	if s.Addr, err = netip.ParseAddrPort(c.SIP.Listen); err != nil {
+		return s, fmt.Errorf("sip.listen: %w", err)
+	}
+	for _, v := range c.IMS.ICSCF {
+		a, err := netip.ParseAddrPort(v)
+		if err != nil {
+			return s, fmt.Errorf("ims.icscf: %w", err)
+		}
+		s.ICSCF = append(s.ICSCF, a)
+	}
+	for _, v := range c.IMS.Core {
+		a, err := netip.ParseAddr(v)
+		if err != nil {
+			return s, fmt.Errorf("ims.core: %w", err)
+		}
+		s.Core = append(s.Core, a)
+	}
+	return s, s.Validate()
+}
+
+// Resolver returns the DNS client.
+func (c *Config) Resolver() resolve.DNS {
+	return resolve.NewClient(c.IMS.DNSServer, time.Duration(c.IMS.DNSTimeout))
 }
 
 // APILimits returns the management API limits.
@@ -77,6 +142,21 @@ func (c *Config) Validate() error {
 		// OPEN: HANDOFF §8 — how do web UI users log in? Until that is decided
 		// the API has no login, so it may only listen on this machine.
 		errs = append(errs, errors.New("api.listen must be a loopback address until login is implemented"))
+	}
+	if _, err := c.Settings(); err != nil {
+		errs = append(errs, err)
+	}
+	if _, err := netip.ParseAddrPort(c.IMS.DNSServer); err != nil {
+		errs = append(errs, fmt.Errorf("ims.dns_server: %w", err))
+	}
+	if err := c.Timers().Validate(); err != nil {
+		errs = append(errs, fmt.Errorf("transactions: %w", err))
+	}
+	if c.Transactions.Max <= 0 {
+		errs = append(errs, errors.New("transactions.max must be positive"))
+	}
+	if c.Transactions.TimerC <= config.Duration(3*time.Minute) {
+		errs = append(errs, errors.New("transactions.timer_c must be more than 3m")) // TS 24.229 table 7.7.1
 	}
 	if c.API.ReadTimeout <= 0 || c.API.IdleTimeout <= 0 {
 		errs = append(errs, errors.New("api.read_timeout and api.idle_timeout must be positive"))

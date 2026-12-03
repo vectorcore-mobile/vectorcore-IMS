@@ -246,3 +246,41 @@ func joinHostPort(host string, port int) string {
 	}
 	return host
 }
+
+// Equal compares two URIs (RFC 3261 §19.1.4). Escaped characters are compared
+// as written. Other schemes are compared as text without letter case.
+func (u URI) Equal(v URI) bool {
+	if u.Scheme != v.Scheme {
+		return false
+	}
+	if !u.IsSIP() {
+		return strings.EqualFold(u.Opaque, v.Opaque)
+	}
+	if u.User != v.User || u.HasUser != v.HasUser || !strings.EqualFold(u.Host, v.Host) || u.Port != v.Port || u.Headers != v.Headers {
+		return false
+	}
+	// A parameter in both must match. These must also not be missing in one.
+	for _, name := range []string{"user", "ttl", "method", "maddr", "transport"} {
+		_, a := u.Params.Get(name)
+		_, b := v.Params.Get(name)
+		if a != b {
+			return false
+		}
+	}
+	for _, p := range u.Params {
+		if w, ok := v.Params.Get(p.Name); ok && !strings.EqualFold(p.Value, w) {
+			return false
+		}
+	}
+	return true
+}
+
+// EqualURIs parses and compares two URIs.
+func EqualURIs(a, b string) bool {
+	u, err := ParseURI(a)
+	if err != nil {
+		return false
+	}
+	v, err := ParseURI(b)
+	return err == nil && u.Equal(v)
+}

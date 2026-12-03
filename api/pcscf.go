@@ -11,6 +11,7 @@ import (
 
 	"vectorcore-ims/internal/mgmt"
 	"vectorcore-ims/internal/transport"
+	"vectorcore-ims/roles/pcscf"
 )
 
 // Health is the liveness answer.
@@ -29,20 +30,24 @@ type SIPCounters struct {
 
 // Status describes the running process. Role tells the web UI which pages to show.
 type Status struct {
-	Role      string      `json:"role" enum:"pcscf,icscf,scscf,ecscf"`
-	Version   string      `json:"version"`
-	BuildDate string      `json:"build_date"`
-	StartedAt time.Time   `json:"started_at"`
-	SIPListen string      `json:"sip_listen"`
-	SIP       SIPCounters `json:"sip"`
+	Role          string      `json:"role" enum:"pcscf,icscf,scscf,ecscf"`
+	Version       string      `json:"version"`
+	BuildDate     string      `json:"build_date"`
+	StartedAt     time.Time   `json:"started_at"`
+	SIPListen     string      `json:"sip_listen"`
+	SIP           SIPCounters `json:"sip"`
+	Registrations int         `json:"registrations"`
+	Dialogs       int         `json:"dialogs"`
+	Discarded     uint64      `json:"discarded"`
 }
 
-// PCSCF serves the P-CSCF's data. SIP may be nil when only the API
+// PCSCF serves the P-CSCF's data. SIP and Core may be nil when only the API
 // description is needed.
 type PCSCF struct {
 	Version, BuildDate string
 	StartedAt          time.Time
 	SIP                *transport.Server
+	Core               *pcscf.PCSCF
 }
 
 func (p PCSCF) status() Status {
@@ -51,6 +56,10 @@ func (p PCSCF) status() Status {
 		c := &p.SIP.Counters
 		s.SIPListen = p.SIP.Addr().String()
 		s.SIP = SIPCounters{c.UDPMessages.Load(), c.TCPMessages.Load(), c.ParseErrors.Load(), c.TCPRefused.Load(), c.TCPOpen.Load()}
+	}
+	if p.Core != nil {
+		s.Registrations, s.Dialogs = p.Core.Counts()
+		s.Discarded = p.Core.Discarded.Load()
 	}
 	return s
 }
@@ -76,5 +85,8 @@ func (p PCSCF) Metrics(w io.Writer) {
 	fmt.Fprintf(w, "pcscf_sip_messages_total{network=\"udp\"} %d\npcscf_sip_messages_total{network=\"tcp\"} %d\n", s.SIP.UDPMessages, s.SIP.TCPMessages)
 	one("pcscf_sip_parse_errors_total", "counter", "SIP messages refused.", "", s.SIP.ParseErrors)
 	one("pcscf_sip_tcp_refused_total", "counter", "TCP connections over the limit.", "", s.SIP.TCPRefused)
+	one("pcscf_registrations", "gauge", "Registered phones.", "", s.Registrations)
+	one("pcscf_dialogs", "gauge", "Calls and subscriptions.", "", s.Dialogs)
+	one("pcscf_discarded_total", "counter", "Requests from unregistered sources.", "", s.Discarded)
 	one("pcscf_sip_tcp_open", "gauge", "Open SIP TCP connections.", "", s.SIP.TCPOpen)
 }

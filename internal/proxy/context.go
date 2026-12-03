@@ -37,23 +37,23 @@ func (c *respContext) run(m *sip.Message, d Decision) {
 	c.mu.Unlock()
 	switch {
 	case early:
-		c.finish(sip.NewResponse(c.tx.Req, 487, c.tx.Tag))
+		c.finish(sip.NewResponse(c.tx.Req, 487, c.tx.Tag), true)
 	case d.Reject != 0:
-		c.finish(sip.NewResponse(c.tx.Req, d.Reject, c.tx.Tag))
+		c.finish(sip.NewResponse(c.tx.Req, d.Reject, c.tx.Tag), true)
 	case len(d.Hops) == 0:
-		c.finish(sip.NewResponse(c.tx.Req, 500, c.tx.Tag))
+		c.finish(sip.NewResponse(c.tx.Req, 500, c.tx.Tag), true)
 	default:
 		prepare(m, d.RecordRoute)
 		c.mu.Lock()
 		c.msg = m
 		c.mu.Unlock()
-		c.tryNext(nil)
+		c.tryNext(nil, false)
 	}
 }
 
 // tryNext sends to the next hop. With none left it answers with last, or with
 // what the last error means.
-func (c *respContext) tryNext(last *sip.Message) {
+func (c *respContext) tryNext(last *sip.Message, lastLocal bool) {
 	c.mu.Lock()
 	if c.done {
 		c.mu.Unlock()
@@ -88,15 +88,17 @@ func (c *respContext) tryNext(last *sip.Message) {
 	c.mu.Unlock()
 	switch {
 	case cancelled:
-		c.finish(sip.NewResponse(c.tx.Req, 487, c.tx.Tag))
+		c.finish(sip.NewResponse(c.tx.Req, 487, c.tx.Tag), true)
 	case last != nil:
-		c.finish(last)
+		c.finish(last, lastLocal)
+	case c.d.NoAnswer != 0:
+		c.finish(sip.NewResponse(c.tx.Req, c.d.NoAnswer, c.tx.Tag), true)
 	case err == txn.ErrTimeout:
 		// §16.6 item 7. For non-INVITE nothing is sent (RFC 4320 §4.2).
-		c.finish(sip.NewResponse(c.tx.Req, 408, c.tx.Tag))
+		c.finish(sip.NewResponse(c.tx.Req, 408, c.tx.Tag), true)
 	default:
 		// §16.9 counts as 503, which §16.7 item 6 turns into 500.
-		c.finish(sip.NewResponse(c.tx.Req, 500, c.tx.Tag))
+		c.finish(sip.NewResponse(c.tx.Req, 500, c.tx.Tag), true)
 	}
 }
 
@@ -122,7 +124,7 @@ func (c *respContext) timerCFired() {
 	}
 	c.client.Destroy()
 	c.mu.Unlock()
-	c.finish(sip.NewResponse(c.tx.Req, 408, c.tx.Tag))
+	c.finish(sip.NewResponse(c.tx.Req, 408, c.tx.Tag), true)
 }
 
 // cancelled handles a CANCEL from the caller.
@@ -164,7 +166,7 @@ func (c *respContext) sendCancel() {
 		}
 		c.mu.Unlock()
 		if !done {
-			c.finish(sip.NewResponse(c.tx.Req, code, c.tx.Tag))
+			c.finish(sip.NewResponse(c.tx.Req, code, c.tx.Tag), true)
 		}
 	})
 }
@@ -177,7 +179,7 @@ func (c *respContext) failed(n int, err error) {
 	}
 	c.lastErr = err
 	c.mu.Unlock()
-	c.tryNext(nil)
+	c.tryNext(nil, false)
 }
 
 // response is RFC 3261 §16.7.
@@ -208,25 +210,29 @@ func (c *respContext) response(n int, r *sip.Message) {
 	if code == 503 {
 		// RFC 3263 §4.3 — 503 means: try the next address.
 		// RFC 3261 §16.7 item 6 — it is not passed on.
-		c.tryNext(sip.NewResponse(c.tx.Req, 500, c.tx.Tag))
+		c.tryNext(sip.NewResponse(c.tx.Req, 500, c.tx.Tag), true)
 		return
 	}
 	// Item 3.
 	out := r.Clone()
 	out.SetTopVia(nil)
+	if c.d.TryNext != nil && code >= 300 && c.d.TryNext(code) {
+		c.tryNext(out, false)
+		return
+	}
 	if code < 300 {
 		// Every 2xx to an INVITE is forwarded, also after the first.
 		c.finish2xx(out)
 		return
 	}
-	c.finish(out)
+	c.finish(out, false)
 }
 
-func (c *respContext) forward(onResponse func(*sip.Message), r *sip.Message) {
+func (c *respContext) forward(onResponse func(*sip.Message, bool), r *sip.Message) {
 	out := r.Clone()
 	out.SetTopVia(nil)
 	if onResponse != nil {
-		onResponse(out)
+		onResponse(out, false)
 	}
 	c.tx.Respond(out)
 }
@@ -240,7 +246,7 @@ func (c *respContext) finish2xx(out *sip.Message) {
 		return
 	}
 	if onResponse != nil {
-		onResponse(out)
+		onResponse(out, false)
 	}
 	c.tx.Respond(out)
 	if first {
@@ -249,7 +255,7 @@ func (c *respContext) finish2xx(out *sip.Message) {
 }
 
 // finish sends a final response that is not a 2xx and ends the context.
-func (c *respContext) finish(out *sip.Message) {
+func (c *respContext) finish(out *sip.Message, local bool) {
 	c.mu.Lock()
 	done, onResponse := c.done, c.d.OnResponse
 	c.mu.Unlock()
@@ -257,7 +263,7 @@ func (c *respContext) finish(out *sip.Message) {
 		return
 	}
 	if onResponse != nil {
-		onResponse(out)
+		onResponse(out, local)
 	}
 	if !c.tx.Respond(out) {
 		// Nothing may be sent (RFC 4320); the transaction must still end.

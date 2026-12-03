@@ -39,9 +39,14 @@ type Decision struct {
 	Reject      int    // answer with this code instead of forwarding
 	Hops        []Hop  // addresses to try, in order
 	RecordRoute string // full value to add, or ""
-	// OnResponse may change a response before it is sent, including one made
-	// here. A repeated 2xx to INVITE reaches it again, even after OnDone.
-	OnResponse func(*sip.Message)
+	// OnResponse may change a response before it is sent. local is true for one
+	// made here. A repeated 2xx to INVITE reaches it again, even after OnDone.
+	OnResponse func(m *sip.Message, local bool)
+	// TryNext reports whether a final response means: try the next hop.
+	// A 503 always does.
+	TryNext func(code int) bool
+	// NoAnswer, if not 0, is sent when no hop answered, instead of 408 or 500.
+	NoAnswer int
 	// OnDone is called once when the request is finished.
 	OnDone func()
 }

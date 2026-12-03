@@ -1,5 +1,4 @@
-// Command pcscf runs the P-CSCF. It receives and logs SIP and never sends any:
-// routing (Milestone 2) is not written, so the proxy core is not started.
+// Command pcscf runs the P-CSCF.
 package main
 
 import (
@@ -16,8 +15,10 @@ import (
 	"vectorcore-ims/api"
 	"vectorcore-ims/internal/config"
 	"vectorcore-ims/internal/mgmt"
+	"vectorcore-ims/internal/proxy"
 	"vectorcore-ims/internal/sip"
 	"vectorcore-ims/internal/transport"
+	"vectorcore-ims/internal/txn"
 	"vectorcore-ims/roles/pcscf"
 	"vectorcore-ims/web"
 )
@@ -64,7 +65,36 @@ func run(path string) error {
 	if err != nil {
 		return err
 	}
-	sipServer.Start(sipLogger{log})
+	// Closing covers every failure until the normal shutdown takes over.
+	closeSIP := func() {
+		c, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.ShutdownTimeout))
+		defer cancel()
+		_ = sipServer.Close(c)
+	}
+	set, err := cfg.Settings()
+	if err != nil {
+		closeSIP()
+		return err
+	}
+	core, err := pcscf.New(set, cfg.Resolver(), log)
+	if err != nil {
+		closeSIP()
+		return err
+	}
+	px, err := proxy.New(cfg.ProxyConfig(), core, log)
+	if err != nil {
+		closeSIP()
+		return err
+	}
+	layer, err := txn.New(txn.Config{SentBy: sipServer.Addr(), MaxTransactions: cfg.Transactions.Max,
+		ServerTimers: func(transport.Source) txn.Timers { return set.Timers }}, sipServer, px, log)
+	if err != nil {
+		closeSIP()
+		return err
+	}
+	px.Attach(layer, sipServer)
+	core.Attach(layer)
+	sipServer.Start(sipLogger{log, core})
 	stopAll := func(s *mgmt.Server) {
 		c, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.ShutdownTimeout))
 		defer cancel()
@@ -73,7 +103,7 @@ func run(path string) error {
 		}
 		_ = sipServer.Close(c)
 	}
-	role := api.PCSCF{Version: version, BuildDate: buildDate, StartedAt: time.Now(), SIP: sipServer}
+	role := api.PCSCF{Version: version, BuildDate: buildDate, StartedAt: time.Now(), SIP: sipServer, Core: core}
 	h, _ := mgmt.New(mgmt.Options{Title: "VectorCore P-CSCF", Version: version, UI: web.Files(),
 		Metrics: role.Metrics, Register: role.Register})
 	srv, err := mgmt.Start(cfg.API.Listen, h, cfg.APILimits(), log)
@@ -88,12 +118,18 @@ func run(path string) error {
 	return nil
 }
 
-// sipLogger logs messages. Only fields without subscriber identities are used.
-type sipLogger struct{ log *slog.Logger }
+// sipLogger logs messages and passes them on. Only fields without subscriber identities are used.
+type sipLogger struct {
+	log  *slog.Logger
+	next transport.Handler
+}
 
 func (l sipLogger) HandleSIP(src transport.Source, m *sip.Message) {
 	l.log.Info("sip message", "network", src.Network, "remote", src.Remote, "method", m.Method,
 		"status", m.StatusCode, "cseq", m.Get("CSeq"), "headers", len(m.Headers), "body_bytes", len(m.Body))
+	l.next.HandleSIP(src, m)
 }
 
-func (l sipLogger) HandleTruncated(transport.Source, *sip.Message) {}
+func (l sipLogger) HandleTruncated(src transport.Source, m *sip.Message) {
+	l.next.HandleTruncated(src, m)
+}

@@ -119,6 +119,12 @@ export interface components {
              */
             readonly $schema?: string;
             build_date: string;
+            /** Format: int64 */
+            dialogs: number;
+            /** Format: int64 */
+            discarded: number;
+            /** Format: int64 */
+            registrations: number;
             /** @enum {string} */
             role: "pcscf" | "icscf" | "scscf" | "ecscf";
             sip: components["schemas"]["SIPCounters"];

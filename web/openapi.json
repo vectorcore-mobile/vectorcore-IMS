@@ -158,6 +158,19 @@
           "build_date": {
             "type": "string"
           },
+          "dialogs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "discarded": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "registrations": {
+            "format": "int64",
+            "type": "integer"
+          },
           "role": {
             "enum": [
               "pcscf",
@@ -187,7 +200,10 @@
           "build_date",
           "started_at",
           "sip_listen",
-          "sip"
+          "sip",
+          "registrations",
+          "dialogs",
+          "discarded"
         ],
         "type": "object"
       }

@@ -1,0 +1,732 @@
+package pcscf
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"log/slog"
+	"net/netip"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"vectorcore-ims/internal/proxy"
+	"vectorcore-ims/internal/resolve"
+	"vectorcore-ims/internal/sip"
+	"vectorcore-ims/internal/transport"
+	"vectorcore-ims/internal/txn"
+)
+
+// What to do when a phone's Route list is wrong (TS 24.229 §5.2.6.3.3 2) and
+// later clauses allow either).
+const (
+	routeReject  = "reject"
+	routeReplace = "replace"
+)
+
+// Settings is what the P-CSCF needs to know. Every field is required.
+type Settings struct {
+	Addr           netip.AddrPort // our SIP address
+	Host           string         // our name, used in Path
+	VisitedNetwork string         // P-Visited-Network-ID
+	IOI            string         // orig-ioi and term-ioi
+	// One of the two: TS 24.229 §5.2.2.1 7) NOTE 15 allows both ways.
+	ICSCFURI string           // looked up in DNS (RFC 3263)
+	ICSCF    []netip.AddrPort // fixed, in order
+	// Core lists the trusted servers. DNS answers outside it are not used.
+	Core          []netip.Addr
+	RouteMismatch string
+	Timers        txn.Timers
+	DNSTimeout    time.Duration
+}
+
+// Validate reports every problem at once.
+func (s Settings) Validate() error {
+	var errs []error
+	bad := func(cond bool, text string) {
+		if cond {
+			errs = append(errs, errors.New(text))
+		}
+	}
+	bad(!s.Addr.IsValid() || s.Addr.Addr().IsUnspecified(), "sip.listen must be one address, not a wildcard: other servers send to it")
+	bad(s.Host == "", "ims.host is required")
+	bad(s.VisitedNetwork == "", "ims.visited_network is required")
+	bad(s.IOI == "", "ims.ioi is required")
+	bad((len(s.ICSCF) == 0) == (s.ICSCFURI == ""), "set either ims.icscf_uri or ims.icscf")
+	if s.ICSCFURI != "" {
+		u, err := sip.ParseURI(s.ICSCFURI)
+		bad(err != nil || u.Scheme != "sip" || u.Host == "", "ims.icscf_uri must be a sip: URI")
+	}
+	bad(len(s.Core) == 0, "ims.core needs at least one address")
+	bad(s.DNSTimeout <= 0, "ims.dns_timeout must be positive")
+	bad(s.RouteMismatch != routeReject && s.RouteMismatch != routeReplace, "ims.route_mismatch must be reject or replace")
+	return errors.Join(errs...)
+}
+
+// PCSCF is the home-network P-CSCF without IPsec. It implements proxy.Router
+// and filters messages before the transaction layer.
+//
+// Not here yet: IPsec, media, Rx.
+//
+// OPEN: TS 24.229 §5.2.3 — the P-CSCF subscribes to the reg event. Without it a
+// registration the network ends stays here until it expires.
+// OPEN: TS 24.229 §5.2.10 — emergency requests must be found first. They are
+// handled like any other request until the operator's numbers are known.
+// OPEN: TS 24.229 §5.2.6.4.1 — P-Early-Media from a phone must be removed or
+// set to inactive unless allowed. Which one does the operator want?
+type PCSCF struct {
+	// Discarded counts requests from phones that are not registered.
+	Discarded atomic.Uint64
+
+	set   Settings
+	dns   resolve.DNS
+	log   *slog.Logger
+	store *store
+	key   []byte // for Path tokens
+	core  map[netip.Addr]bool
+	next  transport.Handler
+}
+
+// New creates a PCSCF.
+func New(set Settings, dns resolve.DNS, log *slog.Logger) (*PCSCF, error) {
+	if err := set.Validate(); err != nil {
+		return nil, err
+	}
+	p := &PCSCF{set: set, dns: dns, log: log, store: newStore(), key: make([]byte, 32), core: map[netip.Addr]bool{}}
+	_, _ = rand.Read(p.key)
+	for _, a := range set.Core {
+		p.core[a.Unmap()] = true
+	}
+	for _, a := range set.ICSCF {
+		p.core[a.Addr().Unmap()] = true
+	}
+	return p, nil
+}
+
+// Counts returns how many registrations and dialogs exist.
+func (p *PCSCF) Counts() (registrations, dialogs int) { return p.store.counts() }
+
+// Attach sets the layer that gets accepted messages.
+func (p *PCSCF) Attach(next transport.Handler) { p.next = next }
+
+func (p *PCSCF) fromCore(src transport.Source) bool { return p.core[src.Remote.Addr().Unmap()] }
+
+// HandleSIP implements transport.Handler.
+// TS 24.229 §5.2.6.3.2A — other requests from a phone that is not registered
+// are thrown away: no answer, not even 100 Trying.
+func (p *PCSCF) HandleSIP(src transport.Source, m *sip.Message) {
+	if m.IsRequest() && m.Method != "REGISTER" && !p.fromCore(src) && p.store.source(src.Remote) == nil {
+		p.Discarded.Add(1)
+		p.log.Debug("request from an unregistered source discarded", "method", m.Method, "remote", src.Remote)
+		return
+	}
+	p.next.HandleSIP(src, m)
+}
+
+// HandleTruncated implements transport.Handler.
+func (p *PCSCF) HandleTruncated(src transport.Source, m *sip.Message) {
+	if m.Method == "REGISTER" || p.fromCore(src) || p.store.source(src.Remote) != nil {
+		p.next.HandleTruncated(src, m)
+	}
+}
+
+// Local implements proxy.Router.
+func (p *PCSCF) Local(u sip.URI) bool {
+	if u.Port != 0 && u.Port != int(p.set.Addr.Port()) {
+		return false
+	}
+	if a, err := netip.ParseAddr(u.Host); err == nil {
+		return a == p.set.Addr.Addr()
+	}
+	return strings.EqualFold(u.Host, p.set.Host)
+}
+
+// Route implements proxy.Router.
+func (p *PCSCF) Route(req *proxy.Request) proxy.Decision {
+	m := req.Msg
+	core := p.fromCore(req.Src)
+	if !core {
+		fromUE(m)
+	} else {
+		m.Del("P-Media-Authorization")
+	}
+	if m.Method == "REGISTER" {
+		if core {
+			return proxy.Decision{Reject: 403}
+		}
+		return p.register(req)
+	}
+	token := ""
+	if u, err := sip.ParseURI(req.OwnRoute); err == nil {
+		token = u.User
+	}
+	var reg *registration
+	if !core {
+		if reg = p.store.source(req.Src.Remote); reg == nil {
+			return proxy.Decision{Reject: 403} // ended while the request was on its way
+		}
+	}
+	to, err := sip.ParseNameAddr(m.Get("To"))
+	if err != nil {
+		return proxy.Decision{Reject: 400}
+	}
+	switch {
+	case to.Tag() != "" && core:
+		return p.subsequentToUE(m, token)
+	case to.Tag() != "":
+		return p.subsequentFromUE(m, token, reg)
+	case core:
+		return p.initialToUE(m, token)
+	case m.Method == "ACK" || m.Method == "CANCEL":
+		// Nothing matched it, so it belongs to no request of this phone.
+		return proxy.Decision{Reject: 481}
+	}
+	return p.initialFromUE(m, reg)
+}
+
+func createsDialog(method string) bool {
+	// RFC 3261 §12, RFC 6665 §4.1, RFC 3515 §2.4.
+	return method == "INVITE" || method == "SUBSCRIBE" || method == "REFER"
+}
+
+// newICID returns a charging ID. TS 32.260 §5.1.2.2 — unique across networks
+// for a month; how is left to us. 128 random bits.
+func newICID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// charge adds P-Charging-Vector to a request (TS 24.229 §5.2.6.3).
+func (p *PCSCF) charge(m *sip.Message, icid string) {
+	m.Set("P-Charging-Vector", "icid-value="+icid+";orig-ioi="+p.set.IOI)
+}
+
+// chargeResponse adds P-Charging-Vector to a phone's response
+// (TS 24.229 §5.2.6.4.4 6)).
+func (p *PCSCF) chargeResponse(m *sip.Message, icid, origIOI string) {
+	v := ""
+	if icid != "" {
+		v = "icid-value=" + icid + ";"
+	}
+	if origIOI != "" {
+		v += "orig-ioi=" + origIOI + ";"
+	}
+	if icid == "" {
+		return // RFC 7315 §5.6: icid-value is mandatory, and we were given none
+	}
+	m.Set("P-Charging-Vector", v+"term-ioi="+p.set.IOI)
+}
+
+// pathToken names one registration in our Path URI.
+//
+// OPEN: TS 24.229 §5.2.2.1 1) asks for a different token for each registration.
+// This one differs between phones and stays the same for refreshes, but a phone
+// that signs off and on again from the same address gets the same one. Is that
+// allowed? The clause does not say what counts as a new registration.
+func (p *PCSCF) pathToken(privateID string, src netip.AddrPort) string {
+	h := hmac.New(sha256.New, p.key)
+	h.Write([]byte(privateID + "|" + src.String()))
+	return "r" + hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+func (p *PCSCF) register(req *proxy.Request) proxy.Decision {
+	m := req.Msg
+	contacts, err := m.List("Contact")
+	// OPEN: TS 24.229 §5.2.2.1 — what must we do with several Contacts in one
+	// REGISTER? One phone has one contact here, so more are refused.
+	to, terr := sip.ParseNameAddr(m.Get("To"))
+	if err != nil || terr != nil || len(contacts) > 1 {
+		return proxy.Decision{Reject: 400}
+	}
+	var contact sip.URI
+	all := len(contacts) == 1 && contacts[0] == "*" // RFC 3261 §10.2.2
+	if len(contacts) == 1 && !all {
+		n, err := sip.ParseNameAddr(contacts[0])
+		if err != nil {
+			return proxy.Decision{Reject: 400}
+		}
+		if contact, err = sip.ParseURI(n.URI); err != nil || !contact.IsSIP() {
+			return proxy.Decision{Reject: 400}
+		}
+	}
+	auth := m.Get("Authorization")
+	privateID := digestGet(auth, "username")
+	if privateID == "" {
+		// TS 24.229 §5.2.10.1 NOTE 4 — derived from the public identity.
+		u, err := sip.ParseURI(to.URI)
+		if err != nil || !u.IsSIP() {
+			return proxy.Decision{Reject: 400}
+		}
+		privateID = u.User + "@" + u.Host
+	}
+	existing := p.store.source(req.Src.Remote)
+	if existing != nil && existing.privateID != privateID {
+		existing = nil
+	}
+	if auth != "" {
+		// TS 24.229 §5.2.2.1 4B), §5.2.2.3 1)
+		v := digestWithout(auth, "integrity-protected")
+		if v == "" {
+			return proxy.Decision{Reject: 400}
+		}
+		switch {
+		case existing != nil:
+			v += `, integrity-protected="ip-assoc-yes"`
+		case digestGet(auth, "response") != "":
+			v += `, integrity-protected="ip-assoc-pending"`
+		}
+		m.Set("Authorization", v)
+	}
+	token := p.pathToken(privateID, req.Src.Remote)
+	m.Prepend("Path", "<sip:"+token+"@"+p.set.Host+":"+strconv.Itoa(int(p.set.Addr.Port()))+";lr;ob>") // 1)
+	m.Add("Require", "path")                                                                           // 2)
+	p.charge(m, newICID())                                                                             // 3)
+	m.Set("P-Visited-Network-ID", p.set.VisitedNetwork)                                                // 4)
+
+	reg := &registration{token: token, source: req.Src.Remote, privateID: privateID, contact: contact,
+		network: req.Src.Network, conn: req.Src.Conn}
+	if v, err := m.TopVia(); err == nil {
+		reg.sentBy = v.SentBy()
+	}
+	hops := p.icscfHops()
+	reject := 0
+	if len(hops) == 0 {
+		reject = 504 // §5.2.2.1 7) — no I-CSCF could be reached
+	}
+	return proxy.Decision{
+		Reject:   reject,
+		Hops:     hops,
+		NoAnswer: 504, // TS 24.229 §5.2.2.1 7)
+		TryNext:  func(code int) bool { return code >= 300 && code < 400 || code == 480 },
+		OnResponse: func(r *sip.Message, local bool) {
+			toUE(r)
+			// TS 24.229 §5.2.2.2 2), TS 33.203 §6.1 — keys never reach the phone.
+			mapHeader(r, "WWW-Authenticate", func(v string) string { return digestWithout(v, "ck", "ik") })
+			switch {
+			case r.StatusCode == 200 && !local:
+				p.registered(reg, r, all)
+			case (r.StatusCode == 500 || r.StatusCode == 504) && existing != nil:
+				p.store.end(existing) // §5.2.2.3
+			}
+		},
+	}
+}
+
+// registered handles a 200 to REGISTER (TS 24.229 §5.2.2.1, §5.2.2.3, §5.2.5.1).
+func (p *PCSCF) registered(reg *registration, r *sip.Message, all bool) {
+	if reg.contact.Host == "" && !all {
+		return // the phone only asked what is registered
+	}
+	life, found := time.Duration(0), false
+	contacts, err := r.List("Contact")
+	for _, c := range contacts {
+		n, perr := sip.ParseNameAddr(c)
+		if perr != nil || !sip.EqualURIs(n.URI, reg.contact.String()) {
+			continue
+		}
+		v, ok := n.Params.Get("expires")
+		if !ok {
+			v = r.Get("Expires")
+		}
+		if secs, perr := strconv.ParseUint(v, 10, 32); perr == nil {
+			life, found = time.Duration(secs)*time.Second, true
+		}
+	}
+	if err != nil || !found || life == 0 {
+		if cur := p.store.source(reg.source); cur != nil && cur.token == reg.token {
+			p.store.signOff(cur, 64*p.set.Timers.T1) // timer J, RFC 3261 §17.2.2
+		}
+		return
+	}
+	serviceRoute, err1 := uris(r, "Service-Route")
+	list, err2 := r.List("P-Associated-URI")
+	var ids []sip.NameAddr
+	for _, v := range list {
+		if n, err := sip.ParseNameAddr(v); err == nil {
+			ids = append(ids, n)
+		}
+	}
+	if err1 != nil || err2 != nil || len(serviceRoute) == 0 || len(ids) == 0 {
+		p.log.Warn("200 to REGISTER without a usable Service-Route or P-Associated-URI")
+		return
+	}
+	p.store.save(reg, serviceRoute, ids, life)
+}
+
+// initialFromUE is TS 24.229 §5.2.6.3.3 and §5.2.6.3.7.
+func (p *PCSCF) initialFromUE(m *sip.Message, reg *registration) proxy.Decision {
+	p.store.mu.Lock()
+	serviceRoute, ids := reg.serviceRoute, reg.identities
+	p.store.mu.Unlock()
+	if !p.checkRoute(m, serviceRoute) {
+		return proxy.Decision{Reject: 400}
+	}
+	p.assert(m, ids)
+	icid := newICID()
+	p.charge(m, icid)
+	m.Set("P-Visited-Network-ID", p.set.VisitedNetwork) // §5.2.1 6)
+	dec := proxy.Decision{OnResponse: func(r *sip.Message, _ bool) { toUE(r) }}
+	if createsDialog(m.Method) {
+		from, err := sip.ParseNameAddr(m.Get("From"))
+		if err != nil {
+			return proxy.Decision{Reject: 400}
+		}
+		d := &dialog{token: "d" + sip.NewTag(), reg: reg, callID: m.Get("Call-ID"), localTag: from.Tag(), originated: true,
+			icid: icid, legs: map[string]*leg{}}
+		p.startDialog(d, &dec, func(r *sip.Message) []string {
+			// The phone builds its Route list from the reversed Record-Route
+			// list (RFC 3261 §12.1.2); we are removed from it.
+			list, _ := uris(r, "Record-Route")
+			return p.reversed(list, d.token)
+		}, func(r *sip.Message) string { return tagOf(r, "To") })
+		inner := dec.OnResponse
+		dec.OnResponse = func(r *sip.Message, local bool) { inner(r, local); toUE(r) }
+	}
+	return p.toCore(m, dec)
+}
+
+// assert is TS 24.229 §5.2.6.3.1 and §5.2.6.3.3 6).
+func (p *PCSCF) assert(m *sip.Message, ids []sip.NameAddr) {
+	chosen := []sip.NameAddr{}
+	preferred, _ := m.List("P-Preferred-Identity")
+	for _, v := range preferred {
+		// RFC 3325 §9.2 — at most one sip and one tel value.
+		if id, ok := phoneIdentity(ids, v); ok && len(chosen) < 2 {
+			chosen = append(chosen, id)
+		}
+	}
+	if len(chosen) == 0 {
+		chosen = append(chosen, ids[0]) // the default identity
+	}
+	m.Del("P-Preferred-Identity")
+	m.Del("P-Asserted-Identity")
+	for _, id := range chosen {
+		id.Params = nil
+		m.Add("P-Asserted-Identity", id.String())
+	}
+}
+
+// checkRoute compares the Route list, ours already removed, with want.
+func (p *PCSCF) checkRoute(m *sip.Message, want []string) bool {
+	got, err := uris(m, "Route")
+	if err == nil && sameURIs(got, want) {
+		return true
+	}
+	if p.set.RouteMismatch == routeReject {
+		return false
+	}
+	m.SetList("Route", bracket(want))
+	return true
+}
+
+// startDialog adds Record-Route and follows the dialog until it fails or ends.
+func (p *PCSCF) startDialog(d *dialog, dec *proxy.Decision, routes func(*sip.Message) []string, farTag func(*sip.Message) string) {
+	if !p.store.addDialog(d) {
+		dec.Reject = 403
+		return
+	}
+	// TS 24.229 §5.2.6.3.3 5), §5.2.6.4.3 5) — our address with its port.
+	dec.RecordRoute = "<sip:" + d.token + "@" + p.set.Addr.String() + ";lr>"
+	before := dec.OnResponse
+	dec.OnResponse = func(r *sip.Message, local bool) {
+		switch {
+		case r.StatusCode > 100 && r.StatusCode < 300 && !local:
+			if tag := farTag(r); tag != "" {
+				p.store.setLeg(d, tag, routes(r), r.StatusCode >= 200)
+				p.subscribed(d, r)
+			}
+		case r.StatusCode >= 300:
+			p.store.endDialog(d)
+		}
+		before(r, local)
+	}
+	// The request can also end with no response at all.
+	dec.OnDone = func() {
+		p.store.mu.Lock()
+		answered := d.answers
+		p.store.mu.Unlock()
+		if !answered {
+			p.store.endDialog(d)
+		}
+	}
+}
+
+// subscribed keeps a subscription as long as the 2xx to SUBSCRIBE says.
+// RFC 6665 §4.1.2.4 — the last NOTIFY may come up to 64*T1 later (timer N).
+func (p *PCSCF) subscribed(d *dialog, r *sip.Message) {
+	_, method, err := r.CSeq()
+	if err != nil || method != "SUBSCRIBE" || r.StatusCode < 200 || r.StatusCode >= 300 {
+		return
+	}
+	if secs, err := strconv.ParseUint(r.Get("Expires"), 10, 32); err == nil {
+		p.store.expireDialog(d, time.Duration(secs)*time.Second+64*p.set.Timers.T1)
+	}
+}
+
+func tagOf(m *sip.Message, name string) string {
+	n, err := sip.ParseNameAddr(m.Get(name))
+	if err != nil {
+		return ""
+	}
+	return n.Tag()
+}
+
+func (p *PCSCF) ours(uri, token string) bool {
+	u, err := sip.ParseURI(uri)
+	return err == nil && u.User == token && p.Local(u)
+}
+
+func (p *PCSCF) reversed(list []string, token string) []string {
+	var out []string
+	for i := len(list) - 1; i >= 0; i-- {
+		if !p.ours(list[i], token) {
+			out = append(out, list[i])
+		}
+	}
+	return out
+}
+
+// subsequentFromUE is TS 24.229 §5.2.6.3.5 and §5.2.6.3.9.
+func (p *PCSCF) subsequentFromUE(m *sip.Message, token string, reg *registration) proxy.Decision {
+	d := p.store.dialog(token)
+	far := tagOf(m, "To")
+	if d == nil || d.reg != reg || d.callID != m.Get("Call-ID") || d.localTag != tagOf(m, "From") {
+		return proxy.Decision{Reject: 403}
+	}
+	routes, ok := p.store.routes(d, far)
+	if !ok {
+		return proxy.Decision{Reject: 403}
+	}
+	if !p.checkRoute(m, routes) {
+		return proxy.Decision{Reject: 400}
+	}
+	m.Del("P-Preferred-Identity")
+	m.Del("P-Asserted-Identity") // not a trusted sender (RFC 3325 §5)
+	p.charge(m, d.icid)
+	dec := proxy.Decision{OnDone: p.after(m, d, far), OnResponse: func(r *sip.Message, _ bool) {
+		toUE(r)
+		p.subscribed(d, r)
+	}}
+	if m.Method == "INVITE" {
+		dec.RecordRoute = "<sip:" + d.token + "@" + p.set.Addr.String() + ";lr>"
+	}
+	return p.toCore(m, dec)
+}
+
+// after returns what to do when an in-dialog request has finished.
+func (p *PCSCF) after(m *sip.Message, d *dialog, far string) func() {
+	over := m.Method == "BYE" ||
+		// RFC 6665 §4.1.3 — the subscription is over.
+		m.Method == "NOTIFY" && strings.HasPrefix(strings.ToLower(m.Get("Subscription-State")), "terminated")
+	if !over {
+		return nil
+	}
+	return func() { p.store.endLeg(d, far) }
+}
+
+// initialToUE is TS 24.229 §5.2.6.4.3 and §5.2.6.4.7.
+func (p *PCSCF) initialToUE(m *sip.Message, token string) proxy.Decision {
+	reg := p.store.token(token)
+	if reg == nil {
+		// OPEN: TS 24.229 §5.2.6.4.1 asks for 404 when HSS based P-CSCF
+		// restoration is supported. It gives no code for other networks.
+		return proxy.Decision{Reject: 404}
+	}
+	icid, ioi := chargingParam(m, "icid-value"), chargingParam(m, "orig-ioi")
+	called := m.Get("P-Called-Party-ID")
+	vias, err := m.List("Via")
+	if err != nil {
+		return proxy.Decision{Reject: 400}
+	}
+	toUE(m)
+	newDialog := createsDialog(m.Method)
+	answer := func(r *sip.Message, local bool) {
+		if local {
+			return
+		}
+		fromUE(r)
+		r.SetList("Via", vias) // 2) b)
+		if !newDialog || r.StatusCode < 300 {
+			r.Del("P-Preferred-Identity")
+			r.Del("P-Asserted-Identity")
+			if id := p.calledIdentity(reg, called); id != "" {
+				r.Add("P-Asserted-Identity", id)
+			}
+		}
+		p.chargeResponse(r, icid, ioi)
+	}
+	dec := proxy.Decision{OnResponse: answer}
+	if newDialog {
+		// No one answers for a phone: its side is not known until it responds.
+		sent, err := uris(m, "Record-Route")
+		from := tagOf(m, "From")
+		if err != nil || from == "" {
+			return proxy.Decision{Reject: 400}
+		}
+		d := &dialog{token: "d" + sip.NewTag(), reg: reg, callID: m.Get("Call-ID"), icid: icid, legs: map[string]*leg{}}
+		dec.OnResponse = func(r *sip.Message, local bool) {
+			if !local && r.StatusCode > 100 && r.StatusCode < 300 {
+				p.checkRecordRoute(r, d, sent) // 3)
+				p.store.mu.Lock()
+				d.localTag = tagOf(r, "To")
+				p.store.mu.Unlock()
+			}
+			answer(r, local)
+		}
+		p.startDialog(d, &dec, func(*sip.Message) []string { return sent }, func(*sip.Message) string { return from })
+	}
+	dec.Hops = []proxy.Hop{p.ueHop(reg)}
+	return dec
+}
+
+// checkRecordRoute is TS 24.229 §5.2.6.4.4 3).
+func (p *PCSCF) checkRecordRoute(r *sip.Message, d *dialog, sent []string) {
+	want := append([]string{"sip:" + d.token + "@" + p.set.Addr.String() + ";lr"}, sent...)
+	got, err := uris(r, "Record-Route")
+	if err == nil && len(got) >= len(want) && contains(got, want) {
+		return
+	}
+	r.SetList("Record-Route", bracket(want))
+}
+
+// contains reports whether want is in got in the same order.
+func contains(got, want []string) bool {
+	i := 0
+	for _, g := range got {
+		if i < len(want) && sip.EqualURIs(g, want[i]) {
+			i++
+		}
+	}
+	return i == len(want)
+}
+
+// calledIdentity is the identity that was called, with its saved display name.
+func (p *PCSCF) calledIdentity(reg *registration, called string) string {
+	n, err := sip.ParseNameAddr(called)
+	if err != nil {
+		// OPEN: TS 24.229 §5.2.6.4.4 1) takes the identity from
+		// P-Called-Party-ID. Which one is right when the S-CSCF sent none?
+		return ""
+	}
+	p.store.mu.Lock()
+	ids := reg.identities
+	p.store.mu.Unlock()
+	if id, ok := phoneIdentity(ids, "<"+n.URI+">"); ok {
+		id.Params = nil
+		return id.String()
+	}
+	return "<" + n.URI + ">"
+}
+
+// subsequentToUE is TS 24.229 §5.2.6.4.5 and §5.2.6.4.9.
+func (p *PCSCF) subsequentToUE(m *sip.Message, token string) proxy.Decision {
+	d := p.store.dialog(token)
+	if d == nil || d.callID != m.Get("Call-ID") {
+		return proxy.Decision{Reject: 481}
+	}
+	ioi := chargingParam(m, "orig-ioi")
+	vias, err := m.List("Via")
+	if err != nil {
+		return proxy.Decision{Reject: 400}
+	}
+	toUE(m)
+	far := tagOf(m, "From")
+	if d.originated && m.Method == "NOTIFY" {
+		// RFC 6665 §4.4.1 — a NOTIFY can arrive before the 2xx. It also makes a
+		// dialog, with the route set from its own Record-Route.
+		list, _ := uris(m, "Record-Route")
+		// The 2xx still has the last word.
+		p.store.setLeg(d, far, list, false)
+	}
+	dec := proxy.Decision{OnDone: p.after(m, d, far), Hops: []proxy.Hop{p.ueHop(d.reg)},
+		OnResponse: func(r *sip.Message, local bool) {
+			if local {
+				return
+			}
+			fromUE(r)
+			r.SetList("Via", vias)
+			p.subscribed(d, r)
+			p.chargeResponse(r, d.icid, ioi)
+		}}
+	if m.Method == "INVITE" {
+		dec.RecordRoute = "<sip:" + d.token + "@" + p.set.Addr.String() + ";lr>"
+	}
+	return dec
+}
+
+func (p *PCSCF) hop(network string, a netip.AddrPort, c *transport.Conn) proxy.Hop {
+	return proxy.Hop{Dest: transport.Dest{Network: network, Addr: a, Conn: c}, Timers: p.set.Timers}
+}
+
+// ueHop sends to the phone (RFC 3261 §16.6 item 7). A contact that is not the
+// address the phone registered from is not trusted; the source is used instead.
+//
+// The timers are the ordinary ones: TS 24.229 §7.7 gives the longer values only
+// for transactions on a security association, and there is none here.
+func (p *PCSCF) ueHop(reg *registration) proxy.Hop {
+	p.store.mu.Lock()
+	defer p.store.mu.Unlock()
+	addr, network := reg.source, reg.network
+	if a, err := netip.ParseAddr(reg.contact.Host); err == nil && a.Unmap() == reg.source.Addr().Unmap() {
+		port := reg.contact.Port
+		if port == 0 {
+			port = 5060 // RFC 3263 §4.2
+		}
+		addr = netip.AddrPortFrom(reg.source.Addr(), uint16(port))
+	}
+	return p.hop(network, addr, reg.conn)
+}
+
+// toCore sends by the first Route, or else the Request-URI.
+func (p *PCSCF) toCore(m *sip.Message, dec proxy.Decision) proxy.Decision {
+	if dec.Reject != 0 {
+		return dec
+	}
+	target := m.RequestURI
+	if routes, err := uris(m, "Route"); err == nil && len(routes) > 0 {
+		target = routes[0]
+	}
+	u, err := sip.ParseURI(target)
+	if err != nil {
+		dec.Reject = 400
+		return dec
+	}
+	dec.Hops = p.resolve(u) // with none the proxy answers 500
+	return dec
+}
+
+// icscfHops returns the I-CSCFs to try (TS 24.229 §5.2.2.1 7) NOTE 15).
+func (p *PCSCF) icscfHops() (hops []proxy.Hop) {
+	if p.set.ICSCFURI != "" {
+		u, _ := sip.ParseURI(p.set.ICSCFURI) // checked by Validate
+		return p.resolve(u)
+	}
+	for _, a := range p.set.ICSCF {
+		hops = append(hops, p.hop("udp", a, nil))
+	}
+	return hops
+}
+
+// resolve returns the trusted addresses for a URI.
+func (p *PCSCF) resolve(u sip.URI) (hops []proxy.Hop) {
+	ctx, cancel := context.WithTimeout(context.Background(), p.set.DNSTimeout)
+	defer cancel()
+	list, err := resolve.URI(ctx, p.dns, u)
+	if err != nil {
+		p.log.Warn("next hop not found", "host", u.Host, "err", err)
+	}
+	for _, a := range list {
+		// A phone must not reach other phones or itself around the S-CSCF.
+		if !p.core[a.Addr.Addr().Unmap()] {
+			p.log.Warn("next hop is not a listed core server", "addr", a.Addr)
+			continue
+		}
+		hops = append(hops, p.hop(a.Network, a.Addr, nil))
+	}
+	return hops
+}
