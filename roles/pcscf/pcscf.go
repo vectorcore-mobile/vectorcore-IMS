@@ -302,7 +302,7 @@ func (p *PCSCF) register(req *proxy.Request) proxy.Decision {
 		return *refused
 	}
 	existing := p.store.source(req.Src.Remote)
-	if existing != nil && sr == nil && p.secured(existing) {
+	if existing != nil && p.secured(existing) && (sr == nil || sr.set == nil) {
 		existing = nil // without protection it proves nothing
 	}
 	if existing != nil && existing.privateID != privateID {
@@ -331,7 +331,7 @@ func (p *PCSCF) register(req *proxy.Request) proxy.Decision {
 	m.Set("P-Visited-Network-ID", p.set.VisitedNetwork)                                                // 4)
 
 	reg := &registration{token: token, addr: req.Src.Remote.Addr().Unmap(), source: req.Src.Remote, privateID: privateID, contact: contact,
-		network: req.Src.Network, conn: req.Src.Conn}
+		network: req.Src.Network, conn: req.Src.Conn, agent: m.Get("User-Agent")}
 	if v, err := m.TopVia(); err == nil {
 		reg.sentBy = v.SentBy()
 	}

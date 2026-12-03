@@ -20,6 +20,7 @@ type registration struct {
 	// Guarded by store.mu.
 	source       netip.AddrPort // where the last REGISTER came from
 	sentBy       string
+	agent        string // User-Agent, for display only
 	contact      sip.URI
 	network      string
 	conn         *transport.Conn
@@ -85,7 +86,7 @@ func (s *store) save(r *registration, serviceRoute []string, ids []sip.NameAddr,
 	defer s.mu.Unlock()
 	old := s.byAddr[r.addr]
 	if old != nil && old.token == r.token {
-		old.source, old.sentBy, old.contact, old.network, old.conn = r.source, r.sentBy, r.contact, r.network, r.conn
+		old.source, old.sentBy, old.contact, old.network, old.conn, old.agent = r.source, r.sentBy, r.contact, r.network, r.conn, r.agent
 		r = old
 	} else {
 		if old != nil {

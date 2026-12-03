@@ -37,6 +37,9 @@ type IPsecSettings struct {
 	Timers         txn.Timers // toward a phone, TS 24.229 §7.7
 }
 
+// minSPI is the lowest number with ten digits (TS 33.203 Annex H).
+const minSPI = 1_000_000_000
+
 // Validate reports every problem at once. main is the ordinary SIP port.
 func (s IPsecSettings) Validate(main uint16) error {
 	var errs []error
@@ -57,7 +60,8 @@ func (s IPsecSettings) Validate(main uint16) error {
 		bad(slices.Contains(s.Suites[:i], x), "suite listed twice")
 	}
 	bad(len(s.Suites) > 9, "too many suites")
-	bad(s.SPIMin < 256 || s.SPIMax < s.SPIMin || s.SPIMax-s.SPIMin < 1000, "spi_min must be 256 or more, and spi_max at least 1000 higher")
+	// TS 33.203 Annex H — spivalue = 10DIGIT.
+	bad(s.SPIMin < minSPI || s.SPIMax < s.SPIMin || s.SPIMax-s.SPIMin < 1000, "spi_min must have ten digits, and spi_max must be at least 1000 higher")
 	bad(s.AwaitAuth <= 0, "reg_await_auth must be positive")
 	if err := s.Timers.Validate(); err != nil {
 		errs = append(errs, fmt.Errorf("ipsec: %w", err))
@@ -270,6 +274,24 @@ type secReg struct {
 	client []string
 	phone  secagree.Mechanism
 	radio  bool
+	// restart: the phone reuses what its old registration has, over TCP.
+	restart bool
+}
+
+// clash returns the registration at addr that already uses a protected client
+// port or an SPI of m. Caller holds mu.
+func (p *PCSCF) clash(addr netip.Addr, m secagree.Mechanism) *registration {
+	r := p.store.byAddr[addr]
+	if r == nil {
+		return nil
+	}
+	for _, s := range r.sets {
+		o := s.phone
+		if o.PortC == m.PortC || o.SPIC == m.SPIC || o.SPIC == m.SPIS || o.SPIS == m.SPIC || o.SPIS == m.SPIS {
+			return r
+		}
+	}
+	return nil
 }
 
 // radioAccess is the list of TS 24.229 §7.7.
@@ -385,17 +407,22 @@ func (p *PCSCF) secRegister(req *proxy.Request, privateID string) (*secReg, *pro
 	if set != nil && sr.phone.PortS != set.phone.PortS {
 		return nil, refuse(400, "protected server port changed") // TS 33.203 §7.4
 	}
-	// TS 33.203 §7.1 rule 3. A temporary set is replaced (§7.4.2a).
+	// TS 33.203 §7.1 rule 3. A phone that starts again may have lost its sets
+	// (§7.4.2a) and may reuse its port and SPIs. The kernel cannot hold both
+	// sets, so the old registration must end before the phone has proved who it
+	// is. Operator decision 2026-12-03: allow it, but only over TCP, where the
+	// sender is known to be at that address. A UDP source can be forged.
+	// evidence: the Nokia 225 starts with SPIs 1234 and 1235 every time, over TCP.
 	//
-	// OPEN: a phone that restarts with the same address and port is refused until
-	// its old registration ends, and so is another phone that gets that address.
-	// Does §7.4.2a ("assumes UE does not have those old SAs") override rule 3?
+	// OPEN: §7.1 rule 3 against §7.4.2a — which one applies to such a phone?
 	p.store.mu.Lock()
-	other := p.sec.table[saKey{netip.AddrPortFrom(req.Src.Remote.Addr().Unmap(), sr.phone.PortC), p.sec.set.ServerPort}]
-	taken := other != nil && (other.reg != nil || other.privateID != privateID)
+	clash := p.clash(req.Src.Remote.Addr().Unmap(), sr.phone)
 	p.store.mu.Unlock()
-	if taken {
-		return nil, refuse(403, "protected client port is in use")
+	if clash != nil {
+		if set != nil || req.Src.Network != "tcp" {
+			return nil, refuse(403, "phone's port or SPI is in use")
+		}
+		sr.restart = true
 	}
 	stripSecAgree(m)
 	return sr, nil
@@ -437,6 +464,14 @@ func (p *PCSCF) challenged(sr *secReg, addr netip.Addr, privateID, ckHex, ikHex 
 	defer p.store.mu.Unlock()
 	if old := p.sec.pending[addr]; old != nil {
 		p.removeSet(old, "new challenge") // §5.2.2.2 1)
+	}
+	if r := p.clash(addr, sr.phone); r != nil {
+		if !sr.restart {
+			return errors.New("phone's port or SPI is in use")
+		}
+		// The whole registration ends: without its set it would no longer ask
+		// for protection.
+		p.store.remove(r, "phone started again")
 	}
 	s.ours = secagree.Mechanism{Suite: sr.phone.Suite, PortS: p.sec.set.ServerPort}
 	// The pair (our client port, phone's server port) must be new, or the old

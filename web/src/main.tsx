@@ -84,7 +84,9 @@ function Phones() {
       <table>
         <thead>
           <tr>
-            <th>Phone address</th>
+            <th>Number</th>
+            <th>Model</th>
+            <th>Address</th>
             <th>IPsec</th>
             <th>Integrity</th>
             <th>Encryption</th>
@@ -97,6 +99,8 @@ function Phones() {
         <tbody>
           {data.map((p) => (
             <tr key={p.registration}>
+              <td>{p.number || "–"}</td>
+              <td>{p.model || "–"}</td>
               <td>{p.address}</td>
               <td>
                 <span className={p.ipsec ? "on" : "off"}>{p.ipsec ? "Yes" : "No"}</span>

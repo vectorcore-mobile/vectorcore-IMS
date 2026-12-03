@@ -78,9 +78,11 @@ type IPsecSession struct {
 	RenewalWaiting  bool   `json:"renewal_waiting" doc:"A newer set exists that the phone has not used yet."`
 }
 
-// Phone is one registered phone. It has no subscriber identity: there is no login.
+// Phone is one registered phone.
 type Phone struct {
 	Registration string        `json:"registration"`
+	Number       string        `json:"number"`
+	Model        string        `json:"model" doc:"What the phone calls itself (User-Agent)."`
 	Address      string        `json:"address"`
 	Network      string        `json:"network" enum:"udp,tcp"`
 	Expires      time.Time     `json:"expires"`
@@ -96,7 +98,7 @@ func (p PCSCF) phones() []Phone {
 		return out
 	}
 	for _, x := range p.Core.Phones() {
-		y := Phone{Registration: x.Registration, Address: x.Address.String(), Network: x.Network, Expires: x.Until,
+		y := Phone{Registration: x.Registration, Number: x.Number, Model: x.Model, Address: x.Address.String(), Network: x.Network, Expires: x.Until,
 			SignedOff: x.SignedOff, Dialogs: x.Dialogs, IPsec: x.IPsec}
 		if x.IPsec {
 			y.Session = &IPsecSession{x.Integrity, x.Encryption, x.PhoneClientPort, x.PhoneServerPort, x.OurClientPort, x.OurServerPort, x.RenewalWaiting}

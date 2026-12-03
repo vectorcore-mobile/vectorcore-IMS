@@ -44,7 +44,7 @@ func TestExampleConfig(t *testing.T) {
 		"two ports":     strings.Replace(s, "[5100, 5101, 5102, 5103]", "[5100, 5101]", 1),
 		"same port":     strings.Replace(s, "server_port: 6100", "server_port: 5101", 1),
 		"main port":     strings.Replace(s, "server_port: 6100", "server_port: 5060", 1),
-		"low SPI":       strings.Replace(s, "spi_min: 4096", "spi_min: 255", 1),
+		"low SPI":       strings.Replace(s, "spi_min: 1000000000", "spi_min: 999999999", 1),
 		"short D":       strings.Replace(s, "timer_d: 129s", "timer_d: 1s", 1),
 		"no policy":     strings.Replace(s, "policy: backup", "policy: x", 1),
 		"long wait":     strings.Replace(s, "answer_timeout: 3s", "answer_timeout: 32s", 1),

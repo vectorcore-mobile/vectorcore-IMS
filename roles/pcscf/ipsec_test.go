@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -18,16 +19,13 @@ import (
 )
 
 type fakeKernel struct {
-	up   map[uint32]xfrm.TransportSA // by reqid and direction
+	up   map[string]xfrm.TransportSA
 	fail bool
 }
 
-func (k *fakeKernel) id(s xfrm.TransportSA) uint32 {
-	n := uint32(s.Reqid) * 2
-	if s.Inbound {
-		n++
-	}
-	return n
+// id is how Linux names an SA: destination and SPI.
+func (k *fakeKernel) id(s xfrm.TransportSA) string {
+	return s.Dst.String() + "/" + strconv.Itoa(int(s.SPI))
 }
 func (k *fakeKernel) Add(l []xfrm.TransportSA) error {
 	if k.fail {
@@ -61,8 +59,8 @@ func secTimers() txn.Timers {
 }
 
 func newSecRig(t *testing.T) *secRig {
-	r := &secRig{rig: newRig(t, nil), k: &fakeKernel{up: map[uint32]xfrm.TransportSA{}}}
-	s := IPsecSettings{ServerPort: protPort, ClientPorts: []uint16{5100, 5101, 5102}, SPIMin: 4096, SPIMax: 9999, AwaitAuth: 4 * time.Minute, Timers: secTimers(),
+	r := &secRig{rig: newRig(t, nil), k: &fakeKernel{up: map[string]xfrm.TransportSA{}}}
+	s := IPsecSettings{ServerPort: protPort, ClientPorts: []uint16{5100, 5101, 5102}, SPIMin: minSPI, SPIMax: minSPI + 5903, AwaitAuth: 4 * time.Minute, Timers: secTimers(),
 		Suites: []secagree.Suite{{Alg: "null", EAlg: "aes-gcm"}, {Alg: "hmac-sha-1-96", EAlg: "aes-cbc"}, {Alg: "hmac-sha-1-96", EAlg: "null"}}}
 	if err := r.p.UseIPsec(s, r.k); err != nil {
 		t.Fatal(err)
@@ -97,7 +95,8 @@ func (r *secRig) at(from netip.AddrPort, local uint16, network string, m *sip.Me
 }
 
 func client(uc string) string {
-	s := ";spi-c=1234;spi-s=1235;port-c=" + uc + ";port-s=7003"
+	n, _ := strconv.Atoi(uc) // a new pair of SPIs for each port, 1234 and 1235 first
+	s := ";spi-c=" + strconv.Itoa(1234+n-7002) + ";spi-s=" + strconv.Itoa(1235+n-7002) + ";port-c=" + uc + ";port-s=7003"
 	return "ipsec-3gpp;alg=hmac-md5-96;ealg=null" + s + ",ipsec-3gpp;alg=hmac-sha-1-96;ealg=null" + s + ",ipsec-3gpp;alg=hmac-sha-1-96;ealg=aes-cbc" + s
 }
 
@@ -108,7 +107,8 @@ func (r *secRig) reg(answer bool, extra ...string) *sip.Message {
 	m := registerRequest(append([]string{"Require", "sec-agree", "Proxy-Require", "sec-agree", "P-Access-Network-Info", "3GPP-E-UTRAN-FDD;x=1"}, extra...)...)
 	m.Set("Via", "SIP/2.0/UDP 198.18.3.50:7003;rport;branch="+sip.NewBranch())
 	m.Set("Contact", "<sip:a@198.18.3.50:7003>")
-	m.Set("CSeq", itoa(r.seq)+" REGISTER")
+	m.Set("User-Agent", "Test phone")
+	m.Set("CSeq", strconv.Itoa(r.seq)+" REGISTER")
 	v := `Digest username="a@x", realm="x", nonce="n", uri="sip:x"`
 	if answer {
 		v += `, response="abc"`
@@ -116,8 +116,6 @@ func (r *secRig) reg(answer bool, extra ...string) *sip.Message {
 	m.Set("Authorization", v)
 	return m
 }
-
-func itoa(n int) string { return string(rune('0'+n/10)) + string(rune('0'+n%10)) }
 
 func (r *secRig) challenge(req *sip.Message) *sip.Message {
 	return answer(req, 401, "WWW-Authenticate", `Digest realm="x", nonce="n", algorithm=AKAv1-MD5, ck="`+keyCK+`", ik="`+keyIK+`"`)
@@ -260,7 +258,7 @@ func TestIPsecRegister(t *testing.T) {
 				t.Errorf("ringing: %s", m.Bytes())
 			}
 		}
-		if l := r.p.Phones(); len(l) != 1 || !l[0].IPsec || l[0].Encryption != "aes-cbc" || l[0].Integrity != "hmac-sha-1-96" || l[0].PhoneClientPort != 7002 {
+		if l := r.p.Phones(); len(l) != 1 || !l[0].IPsec || l[0].Encryption != "aes-cbc" || l[0].Integrity != "hmac-sha-1-96" || l[0].PhoneClientPort != 7002 || l[0].Number != "a" || l[0].Model != "Test phone" {
 			t.Errorf("%+v", l)
 		}
 		r.p.Close()
@@ -413,6 +411,7 @@ func TestIPsecRefused(t *testing.T) {
 		// Port in use by a registered phone.
 		r.up("7002", 7002)
 		code("port in use", first(client("7002")), 403)
+		code("SPI in use", first(strings.Replace(client("7002"), "port-c=7002", "port-c=7050", -1)), 403)
 		code("server port changed", r.at(uc, protPort, "udp", r.reg(true, "Security-Client", strings.ReplaceAll(client("7004"), "7003", "7013"))), 400)
 	})
 }
@@ -454,6 +453,89 @@ func TestIPsecDowngrade(t *testing.T) {
 		r.in(icscf1, "udp", r.ok(f, "3600"))
 		if r.n() != 0 || r.cur() != nil {
 			t.Errorf("old set still used: %d", r.n())
+		}
+	})
+}
+
+// A phone starts again over TCP with the port and SPIs it had before. Over UDP
+// this is refused (TestIPsecRefused).
+func TestIPsecRestart(t *testing.T) {
+	for _, user := range []string{"a@x", "b@x"} { // the same phone, or the next one at that address
+		synctest.Test(t, func(t *testing.T) {
+			r := newSecRig(t)
+			r.up("7002", 7002)
+			old := r.cur()
+			as := func(m *sip.Message) *sip.Message {
+				m.Set("Authorization", strings.Replace(m.Get("Authorization"), "a@x", user, 1))
+				return m
+			}
+			tcp := netip.AddrPortFrom(phone.Addr(), 1024)
+			// Asking alone changes nothing, whatever goes wrong in the core.
+			for _, c := range []int{403, 500, 504} {
+				f := r.to(r.at(tcp, 5060, "tcp", as(r.reg(false, "Security-Client", client("7002")))), icscf1)
+				r.in(icscf1, "udp", answer(f, c))
+				if r.cur() != old || r.n() != 4 {
+					t.Fatalf("lost after %d", c)
+				}
+			}
+			f := r.to(r.at(tcp, 5060, "tcp", as(r.reg(false, "Security-Client", client("7002")))), icscf1)
+			out := r.in(icscf1, "udp", r.challenge(f))
+			var c *sip.Message
+			for _, x := range out {
+				if x.m.StatusCode == 401 {
+					c = x.m
+				}
+			}
+			if c == nil || r.n() != 4 || r.cur() != nil {
+				t.Fatalf("challenge: %v, %d associations", out, r.n())
+			}
+			// Nothing is accepted in the clear meanwhile.
+			if len(r.at(phone, 5060, "udp", protReq("INVITE", "Route", "<"+scscf+">"))) != 0 {
+				t.Error("call accepted before authentication")
+			}
+			list, _ := c.List("Security-Server")
+			f = r.to(r.at(netip.AddrPortFrom(phone.Addr(), 7002), protPort, "udp", as(r.reg(true, "Security-Client", client("7002"), "Security-Verify", strings.Join(list, ",")))), icscf1)
+			r.in(icscf1, "udp", r.ok(f, "3600"))
+			if s := r.cur(); s == nil || s == old || s.privateID != user || r.n() != 4 {
+				t.Errorf("not registered again: %+v, %d", s, r.n())
+			}
+			r.p.Close()
+			if r.n() != 0 || len(r.p.sec.spis) != 0 {
+				t.Error("left behind")
+			}
+		})
+	}
+}
+
+// A forged REGISTER that fails in the core must not end a protected registration.
+func TestIPsecForgedRegister(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newSecRig(t)
+		r.up("7002", 7002)
+		f := r.to(r.at(phone, 5060, "udp", r.reg(false, "Security-Client", client("7020"))), icscf1)
+		r.in(icscf1, "udp", answer(f, 500))
+		if r.cur() == nil || r.n() != 4 {
+			t.Error("registration ended")
+		}
+	})
+}
+
+// Each value that the kernel or TS 33.203 §7.1 rule 3 needs to be new.
+func TestIPsecClash(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newSecRig(t)
+		r.up("7002", 7002) // port 7002, SPIs 1234 and 1235
+		for _, c := range []struct {
+			port       uint16
+			spic, spis uint32
+			want       bool
+		}{{7050, 5000, 5001, false}, {7002, 5000, 5001, true}, {7050, 1234, 5001, true}, {7050, 5000, 1235, true}, {7050, 1235, 5001, true}, {7050, 5000, 1234, true}} {
+			r.p.store.mu.Lock()
+			got := r.p.clash(phone.Addr(), secagree.Mechanism{PortC: c.port, PortS: 7003, SPIC: c.spic, SPIS: c.spis}) != nil
+			r.p.store.mu.Unlock()
+			if got != c.want {
+				t.Errorf("%+v: %v", c, got)
+			}
 		}
 	})
 }

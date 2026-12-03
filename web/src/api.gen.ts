@@ -146,8 +146,11 @@ export interface components {
             expires: string;
             ipsec: boolean;
             ipsec_session?: components["schemas"]["IPsecSession"];
+            /** @description What the phone calls itself (User-Agent). */
+            model: string;
             /** @enum {string} */
             network: "udp" | "tcp";
+            number: string;
             registration: string;
             signed_off: boolean;
         };

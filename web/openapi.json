@@ -201,11 +201,18 @@
           "ipsec_session": {
             "$ref": "#/components/schemas/IPsecSession"
           },
+          "model": {
+            "description": "What the phone calls itself (User-Agent).",
+            "type": "string"
+          },
           "network": {
             "enum": [
               "udp",
               "tcp"
             ],
+            "type": "string"
+          },
+          "number": {
             "type": "string"
           },
           "registration": {
@@ -217,6 +224,8 @@
         },
         "required": [
           "registration",
+          "number",
+          "model",
           "address",
           "network",
           "expires",

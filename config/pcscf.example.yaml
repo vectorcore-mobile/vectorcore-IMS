@@ -42,8 +42,8 @@ ipsec:                     # needs root or CAP_NET_ADMIN
   client_ports: [5100, 5101, 5102, 5103]   # we send from these; at least 3, as the port changes at renewal
   # integrity/encryption, best first. Phones use the first one they also have.
   suites: ["null/aes-gcm", "hmac-sha-1-96/aes-cbc", "aes-gmac/null", "hmac-sha-1-96/null"]
-  spi_min: 4096
-  spi_max: 1004096
+  spi_min: 1000000000       # ten digits, TS 33.203 Annex H
+  spi_max: 1001000000
   reg_await_auth: 4m       # TS 24.229 table 7.8.1
   t1: 2s                   # t1 to timer_d: toward phones, TS 24.229 table 7.7.1
   t2: 16s
