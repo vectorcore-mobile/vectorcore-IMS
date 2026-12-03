@@ -2,7 +2,10 @@
 
 A Go IMS core, starting with the P-CSCF.
 
-Status: Milestone 0. The P-CSCF receives and logs SIP. It never sends any.
+Status: Milestone 1. The SIP engine (parser, transactions, proxy core) is built and tested.
+The program itself still only receives and logs SIP; routing comes with Milestone 2.
+
+`testdata/pcaps` holds anonymised captures made with `tools/anonymize_pcap.py`.
 
     make build      # needs Go and Node; makes bin/pcscf
     make test

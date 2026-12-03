@@ -1,7 +1,4 @@
-// Package sip holds the SIP message model and parser.
-//
-// Milestone 0 covers framing: start line, headers and body. URI and
-// per-header parsing come with Milestone 1.
+// Package sip holds the SIP message model, parser and serialiser.
 package sip
 
 import (
@@ -49,6 +46,7 @@ var (
 	ErrStartLine     = errors.New("sip: bad start line")
 	ErrHeader        = errors.New("sip: bad header line")
 	ErrIncomplete    = errors.New("sip: message is incomplete")
+	ErrTruncated     = errors.New("sip: body is shorter than Content-Length")
 	ErrContentLength = errors.New("sip: bad Content-Length")
 	ErrNoLength      = errors.New("sip: Content-Length is required on a stream")
 )
@@ -63,7 +61,8 @@ var compact = map[string]string{
 
 // ParseDatagram parses one UDP packet.
 // RFC 3261 §18.3 — bytes after the body are discarded; without Content-Length
-// the body runs to the end of the packet; a short body is an error.
+// the body runs to the end of the packet. A short body gives ErrTruncated
+// together with the message, so that a request can be answered with 400.
 func ParseDatagram(b []byte) (*Message, error) {
 	b = TrimLeadingCRLF(b)
 	end := HeaderEnd(b)
@@ -77,7 +76,7 @@ func ParseDatagram(b []byte) (*Message, error) {
 	body := b[end:]
 	if n >= 0 {
 		if n > len(body) {
-			return nil, ErrIncomplete
+			return m, ErrTruncated
 		}
 		body = body[:n]
 	}

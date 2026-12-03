@@ -2,24 +2,51 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/netip"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"vectorcore-ims/internal/sip"
 )
 
+type sink struct {
+	got       chan *sip.Message
+	src       chan Source
+	truncated chan *sip.Message
+}
+
+func (k sink) HandleSIP(src Source, m *sip.Message) {
+	select {
+	case k.src <- src:
+	default:
+	}
+	k.got <- m
+}
+func (k sink) HandleTruncated(_ Source, m *sip.Message) { k.truncated <- m }
+
+func newSink() sink {
+	return sink{make(chan *sip.Message, 10), make(chan Source, 10), make(chan *sip.Message, 10)}
+}
+
 func server(t *testing.T, l Limits) (*Server, chan *sip.Message) {
 	t.Helper()
-	got := make(chan *sip.Message, 10)
-	s, err := Listen(netip.MustParseAddrPort("127.0.0.1:0"), l, func(_ Source, m *sip.Message) { got <- m }, slog.New(slog.DiscardHandler))
+	k := newSink()
+	return serverWith(t, l, k), k.got
+}
+
+func serverWith(t *testing.T, l Limits, k sink) *Server {
+	t.Helper()
+	s, err := Listen(netip.MustParseAddrPort("127.0.0.1:0"), l, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.Start(k)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
@@ -27,10 +54,11 @@ func server(t *testing.T, l Limits) (*Server, chan *sip.Message) {
 			t.Error(err)
 		}
 	})
-	return s, got
+	return s
 }
 
-var limits = Limits{MaxMessageBytes: 2000, MaxTCPConnections: 1, TCPIdleTimeout: 300 * time.Millisecond}
+var limits = Limits{MaxMessageBytes: 2000, MaxTCPConnections: 1, TCPIdleTimeout: 300 * time.Millisecond,
+	TCPConnectTimeout: time.Second, TCPWriteTimeout: time.Second, TCPQueue: 4}
 
 func msg(id, body string) string {
 	return fmt.Sprintf("OPTIONS sip:a SIP/2.0\r\ni: %s\r\nl: %d\r\n\r\n%s", id, len(body), body)
@@ -45,6 +73,44 @@ func expect(t *testing.T, ch chan *sip.Message, id, body string) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatalf("message %s not received", id)
+	}
+}
+
+func TestUDPTruncated(t *testing.T) {
+	k := newSink()
+	s := serverWith(t, limits, k)
+	_, _ = dial(t, "udp", s).Write([]byte("OPTIONS sip:a SIP/2.0\r\ni: cut\r\nl: 9\r\n\r\nabc"))
+	expect(t, k.truncated, "cut", "")
+}
+
+// A request opens a connection; the answer comes back on the same one.
+func TestTCPSendAndReply(t *testing.T) {
+	ka, kb := newSink(), newSink()
+	a, b := serverWith(t, limits, ka), serverWith(t, limits, kb)
+	a.Send(Dest{Network: "tcp", Addr: b.Addr()}, []byte(msg("req", "")), func(err error) { t.Error(err) })
+	expect(t, kb.got, "req", "")
+	src := <-kb.src
+	b.Send(Dest{Network: "tcp", Addr: netip.MustParseAddrPort("127.0.0.1:1"), Conn: src.Conn}, []byte(msg("rsp", "")), func(err error) { t.Error(err) })
+	expect(t, ka.got, "rsp", "")
+	a.Send(Dest{Network: "tcp", Addr: b.Addr()}, []byte(msg("again", "")), func(err error) { t.Error(err) })
+	expect(t, kb.got, "again", "")
+	if n := b.Counters.TCPOpen.Load(); n != 1 {
+		t.Fatalf("%d connections, want 1", n)
+	}
+}
+
+func TestTCPSendFailures(t *testing.T) {
+	s, _ := server(t, limits)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := netip.MustParseAddrPort(l.Addr().String())
+	l.Close()
+	errs := make(chan error, 1)
+	s.Send(Dest{Network: "tcp", Addr: addr}, []byte("x"), func(err error) { errs <- err })
+	if err := <-errs; !errors.Is(err, syscall.ECONNREFUSED) {
+		t.Fatal(err)
 	}
 }
 

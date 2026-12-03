@@ -6,24 +6,40 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"vectorcore-ims/internal/diameter/codec"
 )
 
-// Pool sends requests through several peers, in the given order of preference
-// (RFC 3539 §3.4.2 primary/secondary).
+// Policy says how a Pool chooses among working peers.
+type Policy string
+
+const (
+	// Backup uses the first working peer, in the given order.
+	Backup Policy = "backup"
+	// RoundRobin takes the working peers in turn, one request each.
+	RoundRobin Policy = "round_robin"
+)
+
+// Pool sends requests through several peers.
 //
-// OPEN: should two DRAs share the load (RFC 3539 §3.4.3) instead of one being
-// the backup? Primary/backup until decided.
+// With RoundRobin, requests of one Diameter session may use different peers.
+// OPEN: do the DRAs need all requests of one Rx session (AAR, STR) on the same
+// DRA? Check before RoundRobin is used with more than one DRA.
 type Pool struct {
-	peers []*Peer
-	log   *slog.Logger
+	peers  []*Peer
+	policy Policy
+	next   atomic.Uint64
+	log    *slog.Logger
 }
 
 // NewPool creates a pool. Names and peer FQDNs must be unique.
-func NewPool(log *slog.Logger, peers ...*Peer) (*Pool, error) {
+func NewPool(log *slog.Logger, policy Policy, peers ...*Peer) (*Pool, error) {
 	if len(peers) == 0 {
 		return nil, errors.New("diameter: at least one peer is required")
+	}
+	if policy != Backup && policy != RoundRobin {
+		return nil, errors.New("diameter: policy must be backup or round_robin")
 	}
 	seen := map[string]bool{}
 	for _, p := range peers {
@@ -34,7 +50,7 @@ func NewPool(log *slog.Logger, peers ...*Peer) (*Pool, error) {
 			seen[k] = true
 		}
 	}
-	return &Pool{peers: peers, log: log}, nil
+	return &Pool{peers: peers, policy: policy, log: log}, nil
 }
 
 // Start runs every peer until ctx ends. It blocks.
@@ -55,15 +71,17 @@ func (p *Pool) Status() []Status {
 	return out
 }
 
-// pick returns the first OPEN peer not yet tried. If none is OPEN it returns a
+// pick returns the first OPEN peer not yet tried, looking in the given order
+// but starting at first. If none is OPEN it returns a
 // REOPEN one.
 //
 // RFC 3539 §3.4.1 [5] keeps a REOPEN peer out of service until it has answered
 // three watchdogs. That protects traffic when there is an alternate. With no
 // alternate it would only fail requests, so the peer is used as a last resort.
-func (p *Pool) pick(tried map[*Peer]bool) (peer *Peer, lastResort bool) {
+func (p *Pool) pick(first int, tried map[*Peer]bool) (peer *Peer, lastResort bool) {
 	for _, want := range []State{StateOpen, StateReopen} {
-		for _, peer := range p.peers {
+		for i := range p.peers {
+			peer := p.peers[(first+i)%len(p.peers)]
 			peer.mu.Lock()
 			st := peer.state
 			peer.mu.Unlock()
@@ -81,8 +99,12 @@ func (p *Pool) pick(tried map[*Peer]bool) (peer *Peer, lastResort bool) {
 func (p *Pool) Request(ctx context.Context, req *codec.Message) (*codec.Message, error) {
 	tried := map[*Peer]bool{}
 	lastErr := ErrNotOpen
+	first := 0
+	if p.policy == RoundRobin {
+		first = int((p.next.Add(1) - 1) % uint64(len(p.peers)))
+	}
 	for sent := false; ; {
-		peer, lastResort := p.pick(tried)
+		peer, lastResort := p.pick(first, tried)
 		if peer == nil {
 			return nil, lastErr
 		}
@@ -98,7 +120,7 @@ func (p *Pool) Request(ctx context.Context, req *codec.Message) (*codec.Message,
 		}
 		final := isFinal(req, peer)
 		ans, err := peer.request(ctx, m, lastResort, func() bool {
-			next, _ := p.pick(tried)
+			next, _ := p.pick(first, tried)
 			return next != nil && !final
 		})
 		switch {

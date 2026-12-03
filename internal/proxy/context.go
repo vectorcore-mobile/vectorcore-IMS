@@ -1,0 +1,290 @@
+package proxy
+
+import (
+	"sync"
+	"time"
+
+	"vectorcore-ims/internal/sip"
+	"vectorcore-ims/internal/txn"
+)
+
+// respContext is the response context of RFC 3261 §16.7.
+type respContext struct {
+	p      *Proxy
+	tx     *txn.Server
+	invite bool
+
+	mu          sync.Mutex
+	d           Decision
+	msg         *sip.Message // ready except for Via
+	next        int          // index of the next hop to try
+	client      *txn.Client
+	timers      txn.Timers
+	provisional bool // the current hop sent a provisional
+	wantCancel  bool
+	byCaller    bool // the caller asked for the cancel
+	cancelSent  bool
+	done        bool
+	lastErr     error
+	timerC      *time.Timer
+	giveUp      *time.Timer
+}
+
+func (c *respContext) run(m *sip.Message, d Decision) {
+	c.mu.Lock()
+	c.d = d
+	early := c.byCaller || c.tx.CancelledEarly()
+	c.mu.Unlock()
+	switch {
+	case early:
+		c.finish(sip.NewResponse(c.tx.Req, 487, c.tx.Tag))
+	case d.Reject != 0:
+		c.finish(sip.NewResponse(c.tx.Req, d.Reject, c.tx.Tag))
+	case len(d.Hops) == 0:
+		c.finish(sip.NewResponse(c.tx.Req, 500, c.tx.Tag))
+	default:
+		prepare(m, d.RecordRoute)
+		c.mu.Lock()
+		c.msg = m
+		c.mu.Unlock()
+		c.tryNext(nil)
+	}
+}
+
+// tryNext sends to the next hop. With none left it answers with last, or with
+// what the last error means.
+func (c *respContext) tryNext(last *sip.Message) {
+	c.mu.Lock()
+	if c.done {
+		c.mu.Unlock()
+		return
+	}
+	for c.next < len(c.d.Hops) && !c.wantCancel {
+		hop := c.d.Hops[c.next]
+		c.next++
+		m := c.msg.Clone()
+		// §16.6 item 7 — each try is a new branch.
+		via := c.p.layer.Via(hop.Dest.Network, sip.NewBranch())
+		m.Prepend("Via", via.String())
+		c.provisional, c.timers = false, hop.Timers
+		n := c.next
+		cl, err := c.p.layer.Send(m, hop.Dest, hop.Timers, txn.Callbacks{
+			Response: func(r *sip.Message) { c.response(n, r) },
+			Failed:   func(err error) { c.failed(n, err) },
+		})
+		if err != nil {
+			c.lastErr = err
+			continue
+		}
+		c.client = cl
+		if c.invite {
+			c.resetTimerC()
+		}
+		c.mu.Unlock()
+		return
+	}
+	c.client = nil
+	cancelled, err := c.byCaller, c.lastErr
+	c.mu.Unlock()
+	switch {
+	case cancelled:
+		c.finish(sip.NewResponse(c.tx.Req, 487, c.tx.Tag))
+	case last != nil:
+		c.finish(last)
+	case err == txn.ErrTimeout:
+		// §16.6 item 7. For non-INVITE nothing is sent (RFC 4320 §4.2).
+		c.finish(sip.NewResponse(c.tx.Req, 408, c.tx.Tag))
+	default:
+		// §16.9 counts as 503, which §16.7 item 6 turns into 500.
+		c.finish(sip.NewResponse(c.tx.Req, 500, c.tx.Tag))
+	}
+}
+
+func (c *respContext) resetTimerC() {
+	if c.timerC != nil {
+		c.timerC.Stop()
+	}
+	c.timerC = time.AfterFunc(c.p.cfg.TimerC, c.timerCFired)
+}
+
+// timerCFired is RFC 3261 §16.8.
+func (c *respContext) timerCFired() {
+	c.mu.Lock()
+	if c.done || c.client == nil {
+		c.mu.Unlock()
+		return
+	}
+	if c.provisional {
+		c.wantCancel = true
+		c.sendCancel()
+		c.mu.Unlock()
+		return
+	}
+	c.client.Destroy()
+	c.mu.Unlock()
+	c.finish(sip.NewResponse(c.tx.Req, 408, c.tx.Tag))
+}
+
+// cancelled handles a CANCEL from the caller.
+func (c *respContext) cancelled() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.done {
+		return
+	}
+	c.byCaller, c.wantCancel = true, true
+	// §9.1 — wait for a provisional response first.
+	if c.provisional {
+		c.sendCancel()
+	}
+}
+
+// sendCancel is RFC 3261 §9.1. Caller holds mu.
+func (c *respContext) sendCancel() {
+	if c.cancelSent || c.client == nil {
+		return
+	}
+	c.cancelSent = true
+	cl := c.client
+	_, err := c.p.layer.Send(txn.CancelFor(cl.Request()), cl.Dest(), c.timers,
+		txn.Callbacks{Response: func(*sip.Message) {}, Failed: func(error) {}})
+	if err != nil {
+		c.p.log.Warn("cancel not sent", "err", err)
+	}
+	// §9.1 — after 64*T1 without a final response the request is cancelled.
+	c.giveUp = time.AfterFunc(64*c.timers.T1, func() {
+		c.mu.Lock()
+		code := 408
+		if c.byCaller {
+			code = 487
+		}
+		done := c.done
+		if !done {
+			cl.Destroy()
+		}
+		c.mu.Unlock()
+		if !done {
+			c.finish(sip.NewResponse(c.tx.Req, code, c.tx.Tag))
+		}
+	})
+}
+
+func (c *respContext) failed(n int, err error) {
+	c.mu.Lock()
+	if n != c.next {
+		c.mu.Unlock()
+		return
+	}
+	c.lastErr = err
+	c.mu.Unlock()
+	c.tryNext(nil)
+}
+
+// response is RFC 3261 §16.7.
+func (c *respContext) response(n int, r *sip.Message) {
+	code := r.StatusCode
+	c.mu.Lock()
+	if n != c.next {
+		c.mu.Unlock()
+		return
+	}
+	if code < 200 {
+		c.provisional = true
+		if c.invite && code > 100 && !c.done {
+			c.resetTimerC() // item 2
+		}
+		if c.wantCancel && !c.done {
+			c.sendCancel()
+		}
+		forward := code > 100 && !c.done
+		onResponse := c.d.OnResponse
+		c.mu.Unlock()
+		if forward {
+			c.forward(onResponse, r)
+		}
+		return
+	}
+	c.mu.Unlock()
+	if code == 503 {
+		// RFC 3263 §4.3 — 503 means: try the next address.
+		// RFC 3261 §16.7 item 6 — it is not passed on.
+		c.tryNext(sip.NewResponse(c.tx.Req, 500, c.tx.Tag))
+		return
+	}
+	// Item 3.
+	out := r.Clone()
+	out.SetTopVia(nil)
+	if code < 300 {
+		// Every 2xx to an INVITE is forwarded, also after the first.
+		c.finish2xx(out)
+		return
+	}
+	c.finish(out)
+}
+
+func (c *respContext) forward(onResponse func(*sip.Message), r *sip.Message) {
+	out := r.Clone()
+	out.SetTopVia(nil)
+	if onResponse != nil {
+		onResponse(out)
+	}
+	c.tx.Respond(out)
+}
+
+func (c *respContext) finish2xx(out *sip.Message) {
+	c.mu.Lock()
+	onResponse := c.d.OnResponse
+	first := !c.done
+	c.mu.Unlock()
+	if !first && !c.invite {
+		return
+	}
+	if onResponse != nil {
+		onResponse(out)
+	}
+	c.tx.Respond(out)
+	if first {
+		c.end()
+	}
+}
+
+// finish sends a final response that is not a 2xx and ends the context.
+func (c *respContext) finish(out *sip.Message) {
+	c.mu.Lock()
+	done, onResponse := c.done, c.d.OnResponse
+	c.mu.Unlock()
+	if done {
+		return
+	}
+	if onResponse != nil {
+		onResponse(out)
+	}
+	if !c.tx.Respond(out) {
+		// Nothing may be sent (RFC 4320); the transaction must still end.
+		c.tx.Terminate()
+	}
+	c.end()
+}
+
+// end runs the cleanup once, however the request finished.
+func (c *respContext) end() {
+	c.mu.Lock()
+	if c.done {
+		c.mu.Unlock()
+		return
+	}
+	c.done = true
+	for _, t := range []*time.Timer{c.timerC, c.giveUp} {
+		if t != nil {
+			t.Stop()
+		}
+	}
+	onDone := c.d.OnDone
+	c.mu.Unlock()
+	c.p.mu.Lock()
+	delete(c.p.contexts, c.tx)
+	c.p.mu.Unlock()
+	if onDone != nil {
+		onDone()
+	}
+}

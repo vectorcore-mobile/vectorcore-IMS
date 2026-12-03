@@ -18,7 +18,7 @@ test:
 	go test -race ./...
 
 fuzz:
-	go test -run xxx -fuzz FuzzParse -fuzztime 30s ./internal/sip
+	for f in FuzzParse FuzzURI FuzzVia FuzzNameAddr; do go test -run xxx -fuzz "^$$f$$" -fuzztime 30s ./internal/sip || exit 1; done
 	go test -run xxx -fuzz FuzzDecodeAVPs -fuzztime 30s ./internal/diameter/codec
 	go test -run xxx -fuzz FuzzDecodeMessage -fuzztime 30s ./internal/diameter/codec
 

@@ -8,6 +8,9 @@ sip:
   max_message_bytes: 65535 # 1-65535
   max_tcp_connections: 1000
   tcp_idle_timeout: 300s
+  tcp_connect_timeout: 3s
+  tcp_write_timeout: 5s
+  tcp_queue: 100           # messages waiting on one connection
 
 api:
   listen: 127.0.0.1:8080   # this machine only, until login exists

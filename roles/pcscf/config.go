@@ -22,6 +22,9 @@ type Config struct {
 		MaxMessageBytes   int             `yaml:"max_message_bytes"`
 		MaxTCPConnections int             `yaml:"max_tcp_connections"`
 		TCPIdleTimeout    config.Duration `yaml:"tcp_idle_timeout"`
+		TCPConnectTimeout config.Duration `yaml:"tcp_connect_timeout"`
+		TCPWriteTimeout   config.Duration `yaml:"tcp_write_timeout"`
+		TCPQueue          int             `yaml:"tcp_queue"`
 	} `yaml:"sip"`
 	API struct {
 		Listen      string          `yaml:"listen"`
@@ -36,7 +39,8 @@ func (c *Config) SIPAddr() netip.AddrPort { return netip.MustParseAddrPort(c.SIP
 // SIPLimits returns the SIP limits.
 func (c *Config) SIPLimits() transport.Limits {
 	return transport.Limits{MaxMessageBytes: c.SIP.MaxMessageBytes, MaxTCPConnections: c.SIP.MaxTCPConnections,
-		TCPIdleTimeout: time.Duration(c.SIP.TCPIdleTimeout)}
+		TCPIdleTimeout: time.Duration(c.SIP.TCPIdleTimeout), TCPConnectTimeout: time.Duration(c.SIP.TCPConnectTimeout),
+		TCPWriteTimeout: time.Duration(c.SIP.TCPWriteTimeout), TCPQueue: c.SIP.TCPQueue}
 }
 
 // APILimits returns the management API limits.

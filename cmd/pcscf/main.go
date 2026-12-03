@@ -1,5 +1,5 @@
-// Command pcscf runs the P-CSCF. Milestone 0: it receives and logs SIP and
-// never sends any.
+// Command pcscf runs the P-CSCF. It receives and logs SIP and never sends any:
+// routing (Milestone 2) is not written, so the proxy core is not started.
 package main
 
 import (
@@ -60,14 +60,11 @@ func run(path string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// Only fields without subscriber identities are logged.
-	sipServer, err := transport.Listen(cfg.SIPAddr(), cfg.SIPLimits(), func(src transport.Source, m *sip.Message) {
-		log.Info("sip message", "network", src.Network, "remote", src.Remote, "method", m.Method,
-			"status", m.StatusCode, "cseq", m.Get("CSeq"), "headers", len(m.Headers), "body_bytes", len(m.Body))
-	}, log)
+	sipServer, err := transport.Listen(cfg.SIPAddr(), cfg.SIPLimits(), log)
 	if err != nil {
 		return err
 	}
+	sipServer.Start(sipLogger{log})
 	stopAll := func(s *mgmt.Server) {
 		c, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.ShutdownTimeout))
 		defer cancel()
@@ -90,3 +87,13 @@ func run(path string) error {
 	stopAll(srv)
 	return nil
 }
+
+// sipLogger logs messages. Only fields without subscriber identities are used.
+type sipLogger struct{ log *slog.Logger }
+
+func (l sipLogger) HandleSIP(src transport.Source, m *sip.Message) {
+	l.log.Info("sip message", "network", src.Network, "remote", src.Remote, "method", m.Method,
+		"status", m.StatusCode, "cseq", m.Get("CSeq"), "headers", len(m.Headers), "body_bytes", len(m.Body))
+}
+
+func (l sipLogger) HandleTruncated(transport.Source, *sip.Message) {}

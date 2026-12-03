@@ -1,0 +1,365 @@
+package proxy
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"vectorcore-ims/internal/sip"
+	"vectorcore-ims/internal/transport"
+	"vectorcore-ims/internal/txn"
+)
+
+// TS 24.229 V17.19.0 table 7.7.1, between IM CN subsystem elements.
+var timers = txn.Timers{T1: 500 * time.Millisecond, T2: 4 * time.Second, T4: 5 * time.Second, D: 33 * time.Second}
+
+const timerC = 181 * time.Second
+
+var (
+	us   = netip.MustParseAddrPort("192.0.2.1:5060")
+	ue   = netip.MustParseAddrPort("192.0.2.2:5060")
+	hopA = netip.MustParseAddrPort("192.0.2.3:5060")
+	hopB = netip.MustParseAddrPort("192.0.2.4:5060")
+)
+
+type out struct {
+	dest transport.Dest
+	m    *sip.Message
+}
+
+type rig struct {
+	t     *testing.T
+	l     *txn.Layer
+	p     *Proxy
+	d     Decision
+	own   string
+	delay time.Duration // in Route
+	mu    sync.Mutex
+	sent  []out
+	fail  func(transport.Dest) error
+	done  int
+}
+
+func (r *rig) Local(u sip.URI) bool { return u.Host == "192.0.2.1" || u.Host == "pcscf.example" }
+func (r *rig) Route(req *Request) Decision {
+	time.Sleep(r.delay)
+	r.own = req.OwnRoute
+	d := r.d
+	d.OnDone = func() { r.mu.Lock(); r.done++; r.mu.Unlock() }
+	return d
+}
+func (r *rig) Send(d transport.Dest, b []byte, fail func(error)) {
+	m, err := sip.ParseDatagram(b)
+	if err != nil {
+		r.t.Error(err)
+	}
+	r.mu.Lock()
+	r.sent = append(r.sent, out{d, m})
+	r.mu.Unlock()
+	if r.fail != nil {
+		if err := r.fail(d); err != nil {
+			go fail(err)
+		}
+	}
+}
+
+func test(t *testing.T, f func(r *rig)) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		r := &rig{t: t}
+		r.d.Hops = []Hop{{transport.Dest{Network: "udp", Addr: hopA}, timers}, {transport.Dest{Network: "udp", Addr: hopB}, timers}}
+		log := slog.New(slog.DiscardHandler)
+		p, err := New(Config{TimerC: timerC, Schemes: []string{"sip", "tel"}, Supported: []string{"sec-agree"}}, r, log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, err := txn.New(txn.Config{SentBy: us, MaxTransactions: 100, ServerTimers: func(transport.Source) txn.Timers { return timers }}, r, p, log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Attach(l, r)
+		r.p, r.l = p, l
+		f(r)
+		// Whatever happened, nothing may be left behind.
+		time.Sleep(10 * time.Minute)
+		synctest.Wait()
+		if c, s := l.Count(); c != 0 || s != 0 || p.Active() != 0 {
+			t.Errorf("left behind: %d client, %d server, %d contexts", c, s, p.Active())
+		}
+	})
+}
+
+func (r *rig) in(from netip.AddrPort, m *sip.Message) {
+	m, err := sip.ParseDatagram(m.Bytes())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.l.HandleSIP(transport.Source{Network: "udp", Remote: from, Local: us}, m)
+	synctest.Wait()
+}
+
+func msg(method, extra string) *sip.Message {
+	m, err := sip.ParseDatagram([]byte(fmt.Sprintf("%s sip:b@x SIP/2.0\r\nVia: SIP/2.0/UDP 192.0.2.2:5060;branch=z9hG4bKabc\r\nFrom: <sip:a@x>;tag=1\r\nTo: <sip:b@x>\r\nCall-ID: c\r\nCSeq: 1 %s\r\n%s\r\nbody", method, method, extra)))
+	if err != nil {
+		panic(err)
+	}
+	return m
+}
+
+// to returns what was sent to one address, as methods and status codes.
+func (r *rig) to(a netip.AddrPort) (s string, last *sip.Message) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, o := range r.sent {
+		if o.dest.Addr == a {
+			if o.m.IsRequest() {
+				s += o.m.Method + " "
+			} else {
+				s += fmt.Sprint(o.m.StatusCode, " ")
+			}
+			last = o.m
+		}
+	}
+	return strings.TrimSpace(s), last
+}
+
+func (r *rig) want(a netip.AddrPort, want string) *sip.Message {
+	r.t.Helper()
+	got, last := r.to(a)
+	if got != want {
+		r.t.Errorf("sent to %s: %q, want %q", a, got, want)
+	}
+	return last
+}
+
+func (r *rig) find(a netip.AddrPort, method string) *sip.Message {
+	r.t.Helper()
+	for _, o := range r.sent {
+		if o.dest.Addr == a && o.m.Method == method {
+			return o.m
+		}
+	}
+	r.t.Fatalf("no %s sent to %s", method, a)
+	return nil
+}
+
+func (r *rig) answer(a netip.AddrPort, method string, code int) {
+	r.in(a, sip.NewResponse(r.find(a, method), code, "far"))
+}
+
+func TestForward(t *testing.T) {
+	test(t, func(r *rig) {
+		r.d.RecordRoute = "<sip:192.0.2.1;lr>"
+		r.in(ue, msg("INVITE", "Max-Forwards: 10\r\nRoute: <sip:mo@pcscf.example;lr>, <sip:s.example;lr>\r\nRecord-Route: <sip:old;lr>\r\nX-New: kept\r\n"))
+		m := r.want(hopA, "INVITE")
+		routes, _ := m.List("Route")
+		rr, _ := m.List("Record-Route")
+		vias, _ := m.List("Via")
+		if fmt.Sprint(routes) != "[<sip:s.example;lr>]" || fmt.Sprint(rr) != "[<sip:192.0.2.1;lr> <sip:old;lr>]" ||
+			len(vias) != 2 || m.Get("Max-Forwards") != "9" || m.Get("X-New") != "kept" || string(m.Body) != "body" || m.RequestURI != "sip:b@x" {
+			t.Errorf("%s", m.Bytes())
+		}
+		if r.own != "sip:mo@pcscf.example;lr" {
+			t.Errorf("own route %q", r.own)
+		}
+		r.answer(hopA, "INVITE", 100) // not passed on
+		r.answer(hopA, "INVITE", 180)
+		r.answer(hopA, "INVITE", 200)
+		r.answer(hopA, "INVITE", 200) // repeated 2xx passes
+		last := r.want(ue, "100 180 200 200")
+		if v, _ := last.List("Via"); len(v) != 1 || last.Get("To") != "<sip:b@x>;tag=far" {
+			t.Errorf("%s", last.Bytes())
+		}
+		ack := msg("ACK", "")
+		v, _ := ack.TopVia()
+		v.Params.Set("branch", "z9hG4bKack")
+		ack.SetTopVia(&v)
+		r.in(ue, ack)
+		r.in(ue, ack)
+		r.want(hopA, "INVITE ACK ACK")
+		a, b := r.sent[len(r.sent)-1].m, r.sent[len(r.sent)-2].m
+		if a.Get("Via") != b.Get("Via") || a.Get("Max-Forwards") != "70" {
+			t.Error("repeated ACK differs")
+		}
+	})
+}
+
+func TestReject(t *testing.T) {
+	for name, tc := range map[string]struct {
+		m    *sip.Message
+		code string
+	}{
+		"hops":     {msg("MESSAGE", "Max-Forwards: 0\r\n"), "483"},
+		"forwards": {msg("MESSAGE", "Max-Forwards: x\r\n"), "400"},
+		"require":  {msg("MESSAGE", "Proxy-Require: sec-agree, foo\r\n"), "420"},
+		"route":    {msg("MESSAGE", "Route: <sip:x\r\n"), "400"},
+		"two To":   {msg("MESSAGE", "To: <sip:z>\r\n"), "400"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			test(t, func(r *rig) {
+				r.in(ue, tc.m)
+				m := r.want(ue, tc.code)
+				if tc.code == "420" && m.Get("Unsupported") != "foo" {
+					t.Error(m.Get("Unsupported"))
+				}
+				r.want(hopA, "")
+			})
+		})
+	}
+	test(t, func(r *rig) {
+		m := msg("MESSAGE", "")
+		m.RequestURI = "http://x"
+		r.in(ue, m)
+		r.want(ue, "416")
+	})
+	test(t, func(r *rig) {
+		r.d.Reject = 403
+		r.in(ue, msg("MESSAGE", "Proxy-Require: sec-agree\r\n"))
+		r.want(ue, "403")
+		if r.done != 1 {
+			t.Error("OnDone not called")
+		}
+	})
+}
+
+// Figure in RFC 3261 §16.4: the sender is a strict router.
+func TestStrictRouting(t *testing.T) {
+	test(t, func(r *rig) {
+		m := msg("MESSAGE", "Route: <sip:strict.example>, <sip:real@x>\r\n")
+		m.RequestURI = "sip:192.0.2.1;lr"
+		r.in(ue, m)
+		got := r.want(hopA, "MESSAGE")
+		// The next hop has no lr either, so it is put in the Request-URI.
+		if got.RequestURI != "sip:strict.example" || got.Get("Route") != "<sip:real@x>" {
+			t.Errorf("%s", got.Bytes())
+		}
+		r.answer(hopA, "MESSAGE", 200)
+	})
+}
+
+func TestFailover(t *testing.T) {
+	test(t, func(r *rig) { // connection error
+		r.fail = func(d transport.Dest) error {
+			if d.Addr == hopA {
+				return errors.New("down")
+			}
+			return nil
+		}
+		r.in(ue, msg("INVITE", ""))
+		r.want(hopB, "INVITE")
+		a, _ := r.find(hopA, "INVITE").TopVia()
+		b, _ := r.find(hopB, "INVITE").TopVia()
+		if a.Branch() == b.Branch() {
+			t.Error("same branch used twice")
+		}
+		r.answer(hopB, "INVITE", 486)
+		r.want(ue, "100 486")
+		r.in(ue, msg("ACK", ""))
+	})
+	test(t, func(r *rig) { // 503 from both becomes 500
+		r.in(ue, msg("MESSAGE", ""))
+		r.answer(hopA, "MESSAGE", 503)
+		r.answer(hopB, "MESSAGE", 503)
+		r.want(ue, "500")
+	})
+	test(t, func(r *rig) { // silence
+		r.in(ue, msg("INVITE", ""))
+		time.Sleep(65 * time.Second)
+		synctest.Wait()
+		if s, _ := r.to(ue); !strings.HasPrefix(s, "100 408") {
+			t.Error(s)
+		}
+	})
+	test(t, func(r *rig) { // RFC 4320: no 408 for a non-INVITE
+		r.in(ue, msg("MESSAGE", ""))
+		time.Sleep(65 * time.Second)
+		synctest.Wait()
+		r.want(ue, "100")
+		if r.done != 1 {
+			t.Error("OnDone not called")
+		}
+	})
+}
+
+func TestCancel(t *testing.T) {
+	test(t, func(r *rig) {
+		r.in(ue, msg("INVITE", ""))
+		r.in(ue, msg("CANCEL", ""))
+		r.want(hopA, "INVITE") // RFC 3261 §9.1: wait for a provisional
+		r.answer(hopA, "INVITE", 180)
+		c := r.want(hopA, "INVITE CANCEL")
+		cv, _ := c.TopVia()
+		iv, _ := r.find(hopA, "INVITE").TopVia()
+		if cv.Branch() != iv.Branch() {
+			t.Error("CANCEL has another branch")
+		}
+		r.answer(hopA, "CANCEL", 200)
+		r.answer(hopA, "INVITE", 487)
+		r.want(ue, "100 200 180 487")
+		r.want(hopA, "INVITE CANCEL ACK")
+		r.in(ue, msg("ACK", ""))
+		if r.done != 1 {
+			t.Error("OnDone not called once")
+		}
+	})
+	test(t, func(r *rig) { // during Route
+		r.delay = time.Second
+		r.in(ue, msg("INVITE", ""))
+		r.in(ue, msg("CANCEL", ""))
+		time.Sleep(1001 * time.Millisecond)
+		r.want(hopA, "")
+		if s, _ := r.to(ue); !strings.HasPrefix(s, "100 200 487") {
+			t.Error(s)
+		}
+	})
+	test(t, func(r *rig) { // the far end never answers the INVITE
+		r.in(ue, msg("INVITE", ""))
+		r.answer(hopA, "INVITE", 180)
+		r.in(ue, msg("CANCEL", ""))
+		r.answer(hopA, "CANCEL", 200)
+		time.Sleep(32*time.Second + time.Millisecond)
+		synctest.Wait()
+		if s, _ := r.to(ue); !strings.HasPrefix(s, "100 180 200 487") {
+			t.Error(s)
+		}
+	})
+	test(t, func(r *rig) { // no INVITE: forwarded, not answered
+		r.in(ue, msg("CANCEL", ""))
+		r.want(hopA, "CANCEL")
+		r.want(ue, "")
+	})
+	test(t, func(r *rig) { // the call was answered first
+		r.in(ue, msg("INVITE", ""))
+		r.answer(hopA, "INVITE", 200)
+		r.in(ue, msg("CANCEL", ""))
+		r.want(hopA, "INVITE")
+		r.want(ue, "100 200 200")
+	})
+}
+
+func TestTimerC(t *testing.T) {
+	test(t, func(r *rig) {
+		r.in(ue, msg("INVITE", ""))
+		r.answer(hopA, "INVITE", 180)
+		time.Sleep(100 * time.Second)
+		r.answer(hopA, "INVITE", 183) // restarts it
+		time.Sleep(100 * time.Second)
+		r.want(hopA, "INVITE")
+		time.Sleep(81*time.Second + time.Millisecond)
+		synctest.Wait()
+		r.want(hopA, "INVITE CANCEL")
+		r.answer(hopA, "CANCEL", 200)
+		r.answer(hopA, "INVITE", 487)
+		r.want(ue, "100 180 183 487")
+		r.in(ue, msg("ACK", ""))
+	})
+	if _, err := New(Config{TimerC: 3 * time.Minute, Schemes: []string{"sip"}}, &rig{}, nil); err == nil {
+		t.Error("timer C of 3 minutes accepted")
+	}
+}

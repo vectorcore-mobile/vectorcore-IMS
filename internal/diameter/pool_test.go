@@ -69,7 +69,7 @@ func poolOf(t *testing.T, n int, watchdog time.Duration) (*Pool, []*dra) {
 		peers, dras = append(peers, p), append(dras, d)
 	}
 	// All test servers answer as "server", so NewPool's uniqueness check is skipped.
-	return &Pool{peers: peers, log: slog.New(slog.DiscardHandler)}, dras
+	return &Pool{peers: peers, policy: Backup, log: slog.New(slog.DiscardHandler)}, dras
 }
 
 type result struct {
@@ -100,6 +100,23 @@ func TestPoolPrefersFirst(t *testing.T) {
 	ch := send(p, aar())
 	d[0].answer(t, d[0].request(t))
 	ok(t, ch)
+}
+
+func TestPoolRoundRobin(t *testing.T) {
+	p, d := poolOf(t, 2, 30*time.Second)
+	p.policy = RoundRobin
+	for i := range 4 {
+		ch := send(p, aar())
+		d[i%2].answer(t, d[i%2].request(t))
+		ok(t, ch)
+	}
+	d[0].c.Close()
+	waitState(t, p.peers[0], StateClosed)
+	for range 2 { // the failed peer is skipped
+		ch := send(p, aar())
+		d[1].answer(t, d[1].request(t))
+		ok(t, ch)
+	}
 }
 
 // RFC 6733 §5.5.4 — T flag, same End-to-End, new Hop-by-Hop.
@@ -193,10 +210,10 @@ func TestReopenNeedsThreeWatchdogs(t *testing.T) {
 func TestPoolRejectsDuplicates(t *testing.T) {
 	a := newPeer(t, testConfig("x:1", "a", "same"), nil)
 	b := newPeer(t, testConfig("x:1", "b", "SAME"), nil)
-	if _, err := NewPool(slog.New(slog.DiscardHandler), a, b); err == nil {
+	if _, err := NewPool(slog.New(slog.DiscardHandler), Backup, a, b); err == nil {
 		t.Fatal("duplicate FQDN accepted")
 	}
-	if _, err := NewPool(slog.New(slog.DiscardHandler)); err == nil {
+	if _, err := NewPool(slog.New(slog.DiscardHandler), Backup); err == nil {
 		t.Fatal("empty pool accepted")
 	}
 }
