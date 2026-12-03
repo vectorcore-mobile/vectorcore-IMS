@@ -34,6 +34,9 @@ ims:
   dns_server: 192.0.2.53:53
   dns_timeout: 2s
 
+ipsec:
+  enabled: false           # false: phones that ask for IPsec are told to register without it
+
 rx:                        # tells the PCRF about calls, so that they get a voice bearer
   enabled: true
   answer_timeout: 3s       # a call waits this long for the PCRF

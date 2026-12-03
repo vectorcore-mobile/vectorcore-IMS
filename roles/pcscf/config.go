@@ -54,6 +54,11 @@ type Config struct {
 		DNSServer      string          `yaml:"dns_server"`
 		DNSTimeout     config.Duration `yaml:"dns_timeout"`
 	} `yaml:"ims"`
+	// When IPsec is off, a phone that demands sec-agree gets 420 and may register
+	// without it (RFC 3261 §16.3 item 5).
+	IPsec struct {
+		Enabled *bool `yaml:"enabled"`
+	} `yaml:"ipsec"`
 	Rx struct {
 		Enabled       *bool            `yaml:"enabled"`
 		AnswerTimeout config.Duration  `yaml:"answer_timeout"`
@@ -233,6 +238,11 @@ func (c *Config) Validate() error {
 	}
 	if err := c.Timers().Validate(); err != nil {
 		errs = append(errs, fmt.Errorf("transactions: %w", err))
+	}
+	if c.IPsec.Enabled == nil {
+		errs = append(errs, errors.New("ipsec.enabled must be true or false"))
+	} else if *c.IPsec.Enabled {
+		errs = append(errs, errors.New("ipsec.enabled: IPsec is not finished yet, use false"))
 	}
 	if c.Rx.Enabled == nil {
 		errs = append(errs, errors.New("rx.enabled must be true or false"))

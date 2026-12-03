@@ -576,3 +576,42 @@ func TestOtherPort(t *testing.T) {
 		}
 	})
 }
+
+// pcap: testdata/pcaps/volte-nokia-udp-register-tcp-call.pcap frames 1-50:
+// sec-agree refused, registration over UDP, then a call over TCP from port 1025.
+func TestReplayNokia(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, nil)
+		msgs, src, network := load(t, "volte-nokia-udp-register-tcp-call.pcap")
+		play := func(frame int) []sent { return r.in(src[frame-1], network[frame-1], msgs[frame-1]) }
+		fromCore := func(frame int, req *sip.Message) []sent {
+			m := msgs[frame-1].Clone()
+			v, _ := req.List("Via")
+			m.SetList("Via", v)
+			return r.in(src[frame-1], network[frame-1], m)
+		}
+		nokia := netip.AddrPortFrom(src[2].Addr(), 5060)
+		if c := r.to(play(1), nokia).StatusCode; c != 420 {
+			t.Fatalf("sec-agree: %d", c)
+		}
+		first := r.to(play(3), icscf1)
+		if c := r.to(fromCore(6, first), nokia).StatusCode; c != 401 {
+			t.Fatalf("challenge: %d", c)
+		}
+		second := r.to(play(8), icscf1)
+		if c := r.to(fromCore(11, second), nokia).StatusCode; c != 200 {
+			t.Fatalf("register: %d", c)
+		}
+		inv := msgs[40].Clone()
+		if src[40].Port() != 1025 || network[40] != "tcp" {
+			t.Fatal("wrong frame", src[40])
+		}
+		out := r.to(r.in(src[40], network[40], inv), sAddr)
+		if out.Method != "INVITE" || out.Count("P-Asserted-Identity") != 1 {
+			t.Fatalf("INVITE: %s", out.Bytes())
+		}
+		if c := r.to(fromCore(45, out), nokia).StatusCode; c != 180 {
+			t.Errorf("ringing: %d", c)
+		}
+	})
+}
