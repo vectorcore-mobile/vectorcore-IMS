@@ -71,10 +71,10 @@ func (s Settings) Validate() error {
 	return errors.Join(errs...)
 }
 
-// PCSCF is the home-network P-CSCF without IPsec. It implements proxy.Router
+// PCSCF is the home-network P-CSCF. It implements proxy.Router
 // and filters messages before the transaction layer.
 //
-// Not here yet: IPsec, rtpengine.
+// Not here yet: rtpengine.
 //
 // OPEN: TS 24.229 §5.2.10 — emergency requests must be found first. They are
 // handled like any other request until the operator's numbers are known.
@@ -92,6 +92,7 @@ type PCSCF struct {
 	proxy txn.Core
 	wire  txn.Sender
 	rx    *rx.Client // nil: no Rx
+	sec   *ipsec     // nil: no IPsec
 }
 
 // New creates a PCSCF.
@@ -132,6 +133,11 @@ func (p *PCSCF) fromCore(src transport.Source) bool { return p.core[src.Remote.A
 // TS 24.229 §5.2.6.3.2A — other requests from a phone that is not registered
 // are thrown away: no answer, not even 100 Trying.
 func (p *PCSCF) HandleSIP(src transport.Source, m *sip.Message) {
+	if !p.admit(src, m) {
+		p.Discarded.Add(1)
+		p.log.Info("message not allowed on this port discarded", "method", m.Method, "status", m.StatusCode, "remote", src.Remote, "local_port", src.Local.Port())
+		return
+	}
 	if m.IsRequest() && m.Method != "REGISTER" && !p.fromCore(src) && p.store.source(src.Remote) == nil {
 		p.Discarded.Add(1)
 		p.log.Info("request from an unregistered source discarded", "method", m.Method, "remote", src.Remote)
@@ -142,6 +148,9 @@ func (p *PCSCF) HandleSIP(src transport.Source, m *sip.Message) {
 
 // HandleTruncated implements transport.Handler.
 func (p *PCSCF) HandleTruncated(src transport.Source, m *sip.Message) {
+	if !p.admit(src, m) {
+		return
+	}
 	if m.Method == "REGISTER" || p.fromCore(src) || p.store.source(src.Remote) != nil {
 		p.layer.HandleTruncated(src, m)
 	}
@@ -149,7 +158,7 @@ func (p *PCSCF) HandleTruncated(src transport.Source, m *sip.Message) {
 
 // Local implements proxy.Router.
 func (p *PCSCF) Local(u sip.URI) bool {
-	if u.Port != 0 && u.Port != int(p.set.Addr.Port()) {
+	if u.Port != 0 && u.Port != int(p.set.Addr.Port()) && (p.sec == nil || u.Port != int(p.sec.set.ServerPort)) {
 		return false
 	}
 	if a, err := netip.ParseAddr(u.Host); err == nil {
@@ -189,6 +198,9 @@ func (p *PCSCF) route(req *proxy.Request) proxy.Decision {
 	if !core {
 		if reg = p.store.source(req.Src.Remote); reg == nil {
 			return proxy.Decision{Reject: 403, Why: "phone is not registered any more"} // ended while the request was on its way
+		}
+		if d := p.checkVerify(req); d != nil {
+			return *d
 		}
 	}
 	to, err := sip.ParseNameAddr(m.Get("To"))
@@ -285,7 +297,14 @@ func (p *PCSCF) register(req *proxy.Request) proxy.Decision {
 		}
 		privateID = u.User + "@" + u.Host
 	}
+	sr, refused := p.secRegister(req, privateID)
+	if refused != nil {
+		return *refused
+	}
 	existing := p.store.source(req.Src.Remote)
+	if existing != nil && sr == nil && p.secured(existing) {
+		existing = nil // without protection it proves nothing
+	}
 	if existing != nil && existing.privateID != privateID {
 		existing = nil
 	}
@@ -296,6 +315,8 @@ func (p *PCSCF) register(req *proxy.Request) proxy.Decision {
 			return proxy.Decision{Reject: 400, Why: "Authorization is not readable"}
 		}
 		switch {
+		case sr != nil:
+			v += `, integrity-protected="` + p.integrity(sr, digestGet(auth, "response") != "") + `"`
 		case existing != nil:
 			v += `, integrity-protected="ip-assoc-yes"`
 		case digestGet(auth, "response") != "":
@@ -328,11 +349,23 @@ func (p *PCSCF) register(req *proxy.Request) proxy.Decision {
 		OnResponse: func(r *sip.Message, local bool) {
 			toUE(r)
 			// TS 24.229 §5.2.2.2 2), TS 33.203 §6.1 — keys never reach the phone.
+			ck, ik := digestGet(r.Get("WWW-Authenticate"), "ck"), digestGet(r.Get("WWW-Authenticate"), "ik")
 			mapHeader(r, "WWW-Authenticate", func(v string) string { return digestWithout(v, "ck", "ik") })
+			if sr != nil && r.StatusCode == 401 && !local {
+				if err := p.challenged(sr, reg.addr, privateID, ck, ik, r); err != nil {
+					p.log.Error("ipsec not set up", "remote", req.Src.Remote, "err", err)
+					// Without associations the 401 is of no use to the phone.
+					r.StatusCode, r.Reason = 500, "Server Internal Error"
+					r.Del("WWW-Authenticate")
+				}
+			}
+			if r.StatusCode >= 300 && r.StatusCode != 401 {
+				p.secFailed(sr)
+			}
 			p.log.Info("register answered", "status", r.StatusCode, "by_us", local, "remote", req.Src.Remote)
 			switch {
 			case r.StatusCode == 200 && !local:
-				p.registered(reg, r, all)
+				p.registered(reg, r, all, sr)
 			case (r.StatusCode == 500 || r.StatusCode == 504) && existing != nil:
 				p.store.end(existing, "500 or 504 to REGISTER") // §5.2.2.3
 			}
@@ -341,7 +374,7 @@ func (p *PCSCF) register(req *proxy.Request) proxy.Decision {
 }
 
 // registered handles a 200 to REGISTER (TS 24.229 §5.2.2.1, §5.2.2.3, §5.2.5.1).
-func (p *PCSCF) registered(reg *registration, r *sip.Message, all bool) {
+func (p *PCSCF) registered(reg *registration, r *sip.Message, all bool, sr *secReg) {
 	if reg.contact.Host == "" && !all {
 		return // the phone only asked what is registered
 	}
@@ -362,7 +395,11 @@ func (p *PCSCF) registered(reg *registration, r *sip.Message, all bool) {
 	}
 	if err != nil || !found || life == 0 {
 		if cur := p.store.source(reg.source); cur != nil && cur.token == reg.token {
-			p.store.signOff(cur, 64*p.set.Timers.T1) // timer J, RFC 3261 §17.2.2
+			wait := 64 * p.set.Timers.T1 // timer J, RFC 3261 §17.2.2
+			if sr != nil && sr.set != nil && sr.set.radio {
+				wait = 64 * p.sec.set.Timers.T1
+			}
+			p.store.signOff(cur, wait)
 		}
 		return
 	}
@@ -379,7 +416,9 @@ func (p *PCSCF) registered(reg *registration, r *sip.Message, all bool) {
 		return
 	}
 	// §5.2.3 — once, after the first 200. Not for emergency registrations.
-	if added := p.store.save(reg, serviceRoute, ids, life); added != nil {
+	added := p.store.save(reg, serviceRoute, ids, life)
+	p.adopt(sr, reg.addr, life)
+	if added != nil {
 		if _, sos := reg.contact.Params.Get("sos"); !sos {
 			go p.subscribe(added)
 		}
@@ -473,8 +512,8 @@ func (p *PCSCF) startDialog(d *dialog, dec *proxy.Decision, routes func(*sip.Mes
 		dec.Why = "registration ended"
 		return
 	}
-	// TS 24.229 §5.2.6.3.3 5), §5.2.6.4.3 5) — our address with its port.
-	dec.RecordRoute = "<sip:" + d.token + "@" + p.set.Addr.String() + ";lr>"
+	// TS 24.229 §5.2.6.3.3 5), §5.2.6.4.3 4) and 5) — our address with its port.
+	dec.RecordRoute = p.recordRoute(d, !d.originated)
 	if d.media != nil {
 		dec.Started = func(abort func(int)) {
 			p.store.mu.Lock()
@@ -499,6 +538,9 @@ func (p *PCSCF) startDialog(d *dialog, dec *proxy.Decision, routes func(*sip.Mes
 			p.store.endDialog(d, "refused")
 		}
 		before(r, local)
+		if !local {
+			p.swapRecordRoute(r, d, d.originated)
+		}
 	}
 	// The request can also end with no response at all.
 	dec.OnDone = func() {
@@ -576,10 +618,11 @@ func (p *PCSCF) subsequentFromUE(m *sip.Message, token string, reg *registration
 			p.store.names(d, far, "", "", r.Get("Contact"))
 		}
 		toUE(r)
+		p.swapRecordRoute(r, d, true)
 		p.subscribed(d, r)
 	}}
 	if m.Method == "INVITE" {
-		dec.RecordRoute = "<sip:" + d.token + "@" + p.set.Addr.String() + ";lr>"
+		dec.RecordRoute = p.recordRoute(d, false)
 	}
 	p.subsequentMedia(m, d, far, true, &dec)
 	return p.toCore(m, dec)
@@ -668,7 +711,7 @@ func (p *PCSCF) initialToUE(m *sip.Message, token string) proxy.Decision {
 
 // checkRecordRoute is TS 24.229 §5.2.6.4.4 3).
 func (p *PCSCF) checkRecordRoute(r *sip.Message, d *dialog, sent []string) {
-	want := append([]string{"sip:" + d.token + "@" + p.set.Addr.String() + ";lr"}, sent...)
+	want := append([]string{strings.Trim(p.recordRoute(d, true), "<>")}, sent...)
 	got, err := uris(r, "Record-Route")
 	if err == nil && len(got) >= len(want) && contains(got, want) {
 		return
@@ -741,11 +784,12 @@ func (p *PCSCF) subsequentToUE(m *sip.Message, token string) proxy.Decision {
 				noEarlyMedia(r)
 			}
 			r.SetList("Via", vias)
+			p.swapRecordRoute(r, d, false)
 			p.subscribed(d, r)
 			p.chargeResponse(r, d.icid, ioi)
 		}}
 	if m.Method == "INVITE" {
-		dec.RecordRoute = "<sip:" + d.token + "@" + p.set.Addr.String() + ";lr>"
+		dec.RecordRoute = p.recordRoute(d, true)
 	}
 	p.subsequentMedia(m, d, far, false, &dec)
 	return dec
@@ -758,11 +802,18 @@ func (p *PCSCF) hop(network string, a netip.AddrPort, c *transport.Conn) proxy.H
 // ueHop sends to the phone (RFC 3261 §16.6 item 7). A contact that is not the
 // address the phone registered from is not trusted; the source is used instead.
 //
-// The timers are the ordinary ones: TS 24.229 §7.7 gives the longer values only
-// for transactions on a security association, and there is none here.
+// With IPsec it goes from our protected client port to the phone's protected
+// server port (TS 33.203 §7.1), with the timers of TS 24.229 §7.7.
 func (p *PCSCF) ueHop(reg *registration) proxy.Hop {
 	p.store.mu.Lock()
 	defer p.store.mu.Unlock()
+	if s := reg.cur; s != nil {
+		h := proxy.Hop{Dest: transport.Dest{Network: reg.network, Addr: netip.AddrPortFrom(s.ue, s.phone.PortS), From: s.ours.PortC}, Timers: p.set.Timers}
+		if s.radio {
+			h.Timers = p.sec.set.Timers
+		}
+		return h
+	}
 	addr, network := reg.source, reg.network
 	if a, err := netip.ParseAddr(reg.contact.Host); err == nil && a.Unmap() == reg.source.Addr().Unmap() {
 		port := reg.contact.Port

@@ -4,13 +4,15 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"syscall"
 
 	"github.com/vishvananda/netlink"
 )
 
 // TransportSA is one direction of an ESP transport mode association between
-// two address and port pairs, for UDP and TCP. Integrity is HMAC-SHA-1-96.
+// two address and port pairs, for UDP and TCP. With AEAD, IntKey and EncKey are not used. Otherwise
+// integrity is HMAC-SHA-1-96.
 type TransportSA struct {
 	Src, Dst         net.IP
 	SrcPort, DstPort uint16
@@ -19,6 +21,8 @@ type TransportSA struct {
 	Inbound          bool
 	IntKey           []byte
 	EncKey           []byte // nil means null encryption
+	AEAD             string // "rfc4106(gcm(aes))" or "rfc4543(gcm(aes))"; the key ends with the salt
+	AEADKey          []byte
 	ReplayWindow     int
 	Priority         int
 }
@@ -35,12 +39,17 @@ func (s TransportSA) state() *netlink.XfrmState {
 	if s.EncKey != nil {
 		crypt = &netlink.XfrmStateAlgo{Name: "cbc(aes)", Key: s.EncKey} // RFC 3602
 	}
-	return &netlink.XfrmState{
+	st := &netlink.XfrmState{
 		Src: s.Src, Dst: s.Dst, Proto: netlink.XFRM_PROTO_ESP, Mode: netlink.XFRM_MODE_TRANSPORT,
 		Spi: int(s.SPI), Reqid: s.Reqid, ReplayWindow: s.ReplayWindow,
 		Auth:  &netlink.XfrmStateAlgo{Name: "hmac(sha1)", Key: s.IntKey, TruncateLen: 96}, // RFC 2404
 		Crypt: crypt,
 	}
+	if s.AEAD != "" {
+		// RFC 4106 §4, RFC 4543 §3.2 — 16 octet ICV.
+		st.Auth, st.Crypt, st.Aead = nil, nil, &netlink.XfrmStateAlgo{Name: s.AEAD, Key: s.AEADKey, ICVLen: gcmICVLenBits}
+	}
+	return st
 }
 
 // policies returns one policy for UDP and one for TCP, which share the SA
@@ -64,7 +73,7 @@ func (s TransportSA) policies() []*netlink.XfrmPolicy {
 
 func (s TransportSA) valid() error {
 	if (s.Src.To4() == nil) != (s.Dst.To4() == nil) || s.SrcPort == 0 || s.DstPort == 0 || s.SPI < 256 ||
-		s.Reqid == 0 || len(s.IntKey) != 20 || s.EncKey != nil && len(s.EncKey) != 16 || s.ReplayWindow <= 0 || s.Priority <= 0 {
+		s.Reqid == 0 || s.AEAD != "" && len(s.AEADKey) != 20 || s.AEAD == "" && (len(s.IntKey) != 20 || s.EncKey != nil && len(s.EncKey) != 16) || s.ReplayWindow <= 0 || s.Priority <= 0 {
 		return errors.New("xfrm: incomplete transport SA")
 	}
 	return nil
@@ -111,6 +120,38 @@ func RemoveTransport(list []TransportSA) error {
 			}
 		}
 		if err := netlink.XfrmStateDel(s.state()); err != nil && !errors.Is(err, syscall.ESRCH) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// FlushTransport removes transport policies, and their SAs, that use one of our
+// ports at our address: what a crash left behind. Others are not touched.
+func FlushTransport(local net.IP, ports []uint16) error {
+	family := netlink.FAMILY_V6
+	if local.To4() != nil {
+		family = netlink.FAMILY_V4
+	}
+	list, err := netlink.XfrmPolicyList(family)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, p := range list {
+		addr, port := p.Src, p.SrcPort
+		if p.Dir == netlink.XFRM_DIR_IN {
+			addr, port = p.Dst, p.DstPort
+		}
+		if addr == nil || !addr.IP.Equal(local) || !slices.Contains(ports, uint16(port)) || len(p.Tmpls) != 1 || p.Tmpls[0].Mode != netlink.XFRM_MODE_TRANSPORT {
+			continue
+		}
+		t := p.Tmpls[0]
+		if err := netlink.XfrmPolicyDel(&p); err != nil {
+			errs = append(errs, err)
+		}
+		err := netlink.XfrmStateDel(&netlink.XfrmState{Src: t.Src, Dst: t.Dst, Proto: t.Proto, Mode: t.Mode, Spi: t.Spi})
+		if err != nil && !errors.Is(err, syscall.ESRCH) {
 			errs = append(errs, err)
 		}
 	}

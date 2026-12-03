@@ -1,7 +1,14 @@
 :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
 body { margin: 0; }
 header { display: flex; gap: 2rem; padding: 1rem; border-bottom: 1px solid GrayText; }
-main { padding: 1rem; max-width: 40rem; }
+main { padding: 1rem; max-width: 70rem; }
+dl { max-width: 40rem; }
 dl > div { display: flex; justify-content: space-between; padding: 0.4rem 0; }
 dd { margin: 0; font-variant-numeric: tabular-nums; }
 [role="alert"] { border: 1px solid; padding: 0.5rem; }
+nav { display: flex; gap: 1rem; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 0.4rem 0.6rem; border-bottom: 1px solid GrayText; }
+.on, .off { padding: 0.1rem 0.5rem; border-radius: 0.5rem; font-weight: 600; color: #fff; }
+.on { background: #1a7f37; }
+.off { background: #6e7781; }

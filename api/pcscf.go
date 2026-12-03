@@ -58,11 +58,52 @@ type Status struct {
 	SIPListen     string      `json:"sip_listen"`
 	SIP           SIPCounters `json:"sip"`
 	Registrations int         `json:"registrations"`
+	IPsecEnabled  bool        `json:"ipsec_enabled"`
+	IPsecSets     int         `json:"ipsec_sets"`
 	Dialogs       int         `json:"dialogs"`
 	Discarded     uint64      `json:"discarded"`
 
 	Rx       RxStatus       `json:"rx"`
 	Diameter []DiameterPeer `json:"diameter" nullable:"false"`
+}
+
+// IPsecSession is the IPsec connection set a phone uses now.
+type IPsecSession struct {
+	Integrity       string `json:"integrity" example:"hmac-sha-1-96"`
+	Encryption      string `json:"encryption" example:"aes-cbc"`
+	PhoneClientPort uint16 `json:"phone_client_port"`
+	PhoneServerPort uint16 `json:"phone_server_port"`
+	OurClientPort   uint16 `json:"our_client_port"`
+	OurServerPort   uint16 `json:"our_server_port"`
+	RenewalWaiting  bool   `json:"renewal_waiting" doc:"A newer set exists that the phone has not used yet."`
+}
+
+// Phone is one registered phone. It has no subscriber identity: there is no login.
+type Phone struct {
+	Registration string        `json:"registration"`
+	Address      string        `json:"address"`
+	Network      string        `json:"network" enum:"udp,tcp"`
+	Expires      time.Time     `json:"expires"`
+	SignedOff    bool          `json:"signed_off"`
+	Dialogs      int           `json:"dialogs"`
+	IPsec        bool          `json:"ipsec"`
+	Session      *IPsecSession `json:"ipsec_session,omitempty"`
+}
+
+func (p PCSCF) phones() []Phone {
+	out := []Phone{}
+	if p.Core == nil {
+		return out
+	}
+	for _, x := range p.Core.Phones() {
+		y := Phone{Registration: x.Registration, Address: x.Address.String(), Network: x.Network, Expires: x.Until,
+			SignedOff: x.SignedOff, Dialogs: x.Dialogs, IPsec: x.IPsec}
+		if x.IPsec {
+			y.Session = &IPsecSession{x.Integrity, x.Encryption, x.PhoneClientPort, x.PhoneServerPort, x.OurClientPort, x.OurServerPort, x.RenewalWaiting}
+		}
+		out = append(out, y)
+	}
+	return out
 }
 
 // PCSCF serves the P-CSCF's data. SIP and Core may be nil when only the API
@@ -82,6 +123,9 @@ func (p PCSCF) status() Status {
 		c := &p.SIP.Counters
 		s.SIPListen = p.SIP.Addr().String()
 		s.SIP = SIPCounters{c.UDPMessages.Load(), c.TCPMessages.Load(), c.ParseErrors.Load(), c.TCPRefused.Load(), c.TCPOpen.Load()}
+	}
+	if p.Core != nil {
+		s.IPsecEnabled, s.IPsecSets = p.Core.IPsecEnabled(), p.Core.IPsecSets()
 	}
 	if p.Rx != nil {
 		c := &p.Rx.Counters
@@ -107,6 +151,9 @@ func (p PCSCF) Register(a huma.API) {
 	huma.Get(a, mgmt.BasePath+"/status", func(context.Context, *struct{}) (*struct{ Body Status }, error) {
 		return &struct{ Body Status }{p.status()}, nil
 	})
+	huma.Get(a, mgmt.BasePath+"/registrations", func(context.Context, *struct{}) (*struct{ Body []Phone }, error) {
+		return &struct{ Body []Phone }{p.phones()}, nil
+	})
 }
 
 // Metrics writes Prometheus text.
@@ -123,6 +170,7 @@ func (p PCSCF) Metrics(w io.Writer) {
 	one("pcscf_registrations", "gauge", "Registered phones.", "", s.Registrations)
 	one("pcscf_dialogs", "gauge", "Calls and subscriptions.", "", s.Dialogs)
 	one("pcscf_discarded_total", "counter", "Requests from unregistered sources.", "", s.Discarded)
+	one("pcscf_ipsec_sets", "gauge", "IPsec association sets up.", "", s.IPsecSets)
 	one("pcscf_rx_sessions", "gauge", "Rx sessions open.", "", s.Rx.Sessions)
 	one("pcscf_rx_requests_total", "counter", "AA-Requests sent.", "", s.Rx.Requests)
 	one("pcscf_rx_refused_total", "counter", "AA-Requests refused.", "", s.Rx.Refused)

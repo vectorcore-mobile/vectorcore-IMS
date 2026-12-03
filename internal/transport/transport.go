@@ -77,6 +77,9 @@ type Server struct {
 	log    *slog.Logger
 	udp    *net.UDPConn
 	tcp    *net.TCPListener
+	// Set by Extra, then fixed.
+	extraUDP map[uint16]*net.UDPConn
+	extraTCP []*net.TCPListener
 
 	wg    sync.WaitGroup
 	mu    sync.Mutex
@@ -109,8 +112,14 @@ func Listen(addr netip.AddrPort, limits Limits, log *slog.Logger) (*Server, erro
 // Send.
 func (s *Server) Start(h Handler) {
 	s.handle = h
-	s.wg.Go(s.serveUDP)
-	s.wg.Go(s.serveTCP)
+	s.wg.Go(func() { s.serveUDP(s.udp) })
+	s.wg.Go(func() { s.serveTCP(s.tcp, 0) })
+	for _, u := range s.extraUDP {
+		s.wg.Go(func() { s.serveUDP(u) })
+	}
+	for _, l := range s.extraTCP {
+		s.wg.Go(func() { s.serveTCP(l, l.Addr().(*net.TCPAddr).AddrPort().Port()) })
+	}
 }
 
 // Addr returns the bound address.
@@ -126,6 +135,7 @@ func (s *Server) Close(ctx context.Context) error {
 	s.mu.Unlock()
 	_ = s.udp.Close()
 	_ = s.tcp.Close()
+	s.closeExtra()
 	done := make(chan struct{})
 	go func() { s.wg.Wait(); close(done) }()
 	select {
@@ -141,12 +151,12 @@ func (s *Server) parseError(network string, remote any, err error) {
 	s.log.Debug("sip message refused", "network", network, "remote", remote, "err", err)
 }
 
-func (s *Server) serveUDP() {
+func (s *Server) serveUDP(u *net.UDPConn) {
 	// One extra byte tells a full-size message from a truncated one.
 	buf := make([]byte, s.limits.MaxMessageBytes+1)
-	local := s.udp.LocalAddr().(*net.UDPAddr).AddrPort()
+	local := u.LocalAddr().(*net.UDPAddr).AddrPort()
 	for {
-		n, from, err := s.udp.ReadFromUDPAddrPort(buf)
+		n, from, err := u.ReadFromUDPAddrPort(buf)
 		if errors.Is(err, net.ErrClosed) {
 			return
 		}
@@ -175,9 +185,9 @@ func (s *Server) serveUDP() {
 	}
 }
 
-func (s *Server) serveTCP() {
+func (s *Server) serveTCP(l *net.TCPListener, from uint16) {
 	for {
-		c, err := s.tcp.AcceptTCP()
+		c, err := l.AcceptTCP()
 		if errors.Is(err, net.ErrClosed) {
 			return
 		}
@@ -187,7 +197,7 @@ func (s *Server) serveTCP() {
 			continue
 		}
 		remote := c.RemoteAddr().(*net.TCPAddr).AddrPort()
-		conn := s.newConn(remote, c)
+		conn := s.newConn(remote, from, c)
 		if conn == nil {
 			s.Counters.TCPRefused.Add(1)
 			_ = c.Close()

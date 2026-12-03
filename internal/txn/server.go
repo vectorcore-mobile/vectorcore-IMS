@@ -34,7 +34,7 @@ type Server struct {
 
 func newServer(l *Layer, key string, src transport.Source, m *sip.Message) *Server {
 	via, _ := m.TopVia()
-	return &Server{Req: m, Src: src, Tag: sip.NewTag(), l: l, key: key, dest: responseDest(src, via),
+	return &Server{Req: m, Src: src, Tag: sip.NewTag(), l: l, key: key, dest: l.respDest(src, via),
 		timers: l.cfg.ServerTimers(src), invite: m.Method == "INVITE"}
 }
 

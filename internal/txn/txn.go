@@ -61,6 +61,10 @@ type Config struct {
 	SentBy          netip.AddrPort                    // put into our Via (RFC 3261 §18.1.1)
 	MaxTransactions int                               // server and client together
 	ServerTimers    func(src transport.Source) Timers // for a new server transaction
+	// Optional. ViaPorts gives the port to name in Via for requests sent from an
+	// extra local port. ResponseDest may change where a response goes.
+	ViaPorts     map[uint16]uint16
+	ResponseDest func(src transport.Source, d transport.Dest) transport.Dest
 }
 
 // Layer holds all transactions.
@@ -95,8 +99,12 @@ func (l *Layer) Count() (clients, servers int) {
 }
 
 // Via returns a Via for a request we send.
-func (l *Layer) Via(network, branch string) sip.Via {
-	return sip.Via{Transport: strings.ToUpper(network), Host: l.cfg.SentBy.Addr().String(), Port: int(l.cfg.SentBy.Port()),
+func (l *Layer) Via(d transport.Dest, branch string) sip.Via {
+	port := l.cfg.SentBy.Port()
+	if p, ok := l.cfg.ViaPorts[d.From]; ok {
+		port = p
+	}
+	return sip.Via{Transport: strings.ToUpper(d.Network), Host: l.cfg.SentBy.Addr().String(), Port: int(port),
 		Params: sip.Params{{Name: "branch", Value: branch, HasValue: true}}}
 }
 
@@ -130,7 +138,7 @@ func (l *Layer) RespondStateless(src transport.Source, req *sip.Message, code in
 	if err != nil || req.Method == "ACK" {
 		return
 	}
-	l.tr.Send(responseDest(src, via), sip.NewResponse(req, code, sip.NewTag()).Bytes(), func(error) {})
+	l.tr.Send(l.respDest(src, via), sip.NewResponse(req, code, sip.NewTag()).Bytes(), func(error) {})
 }
 
 // receive marks the top Via with where the request came from.
@@ -250,6 +258,27 @@ func (l *Layer) request(src transport.Source, m *sip.Message) {
 	}
 }
 
+func (l *Layer) sentBy(v sip.Via) bool {
+	if v.SentBy() == l.Via(transport.Dest{}, "").SentBy() {
+		return true
+	}
+	for from := range l.cfg.ViaPorts {
+		if v.SentBy() == l.Via(transport.Dest{From: from}, "").SentBy() {
+			return true
+		}
+	}
+	return false
+}
+
+// respDest is where a response to a request from src goes.
+func (l *Layer) respDest(src transport.Source, v sip.Via) transport.Dest {
+	d := responseDest(src, v)
+	if l.cfg.ResponseDest != nil {
+		d = l.cfg.ResponseDest(src, d)
+	}
+	return d
+}
+
 // FindInvite returns the INVITE transaction a CANCEL is for (RFC 3261 §9.2).
 func (l *Layer) FindInvite(cancel *sip.Message) *Server {
 	key, err := serverKey(cancel, "INVITE")
@@ -267,7 +296,7 @@ func clientKey(branch, method string) string { return strings.ToLower(branch) + 
 func (l *Layer) response(m *sip.Message) {
 	v, err := m.TopVia()
 	// RFC 3261 §18.1.2 — a response with someone else's sent-by is discarded.
-	if err != nil || v.SentBy() != l.Via(v.Transport, "").SentBy() {
+	if err != nil || !l.sentBy(v) {
 		l.drop("response is not ours")
 		return
 	}

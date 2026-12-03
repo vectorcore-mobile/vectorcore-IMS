@@ -91,7 +91,7 @@ func text(method, extra string) string {
 
 func (r *rig) client(method, network string, tm Timers) *Client {
 	m, _ := sip.ParseDatagram([]byte(text(method, "Route: <sip:r1;lr>\r\n")))
-	v := r.l.Via(network, sip.NewBranch())
+	v := r.l.Via(transport.Dest{Network: network}, sip.NewBranch())
 	m.SetTopVia(&v)
 	c, err := r.l.Send(m, transport.Dest{Network: network, Addr: peer}, tm, r.cb())
 	if err != nil {
@@ -233,7 +233,7 @@ func TestLargeRequestUsesTCPThenUDP(t *testing.T) {
 			return nil
 		}
 		m, _ := sip.ParseDatagram([]byte(text("MESSAGE", "X: "+strings.Repeat("x", 1300)+"\r\n")))
-		v := r.l.Via("udp", sip.NewBranch())
+		v := r.l.Via(transport.Dest{Network: "udp"}, sip.NewBranch())
 		m.SetTopVia(&v)
 		if _, err := r.l.Send(m, transport.Dest{Network: "udp", Addr: peer}, coreTimers, r.cb()); err != nil {
 			t.Fatal(err)

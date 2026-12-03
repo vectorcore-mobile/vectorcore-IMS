@@ -325,7 +325,7 @@ func (p *PCSCF) abandoned(routes func(*sip.Message) []string, hops func(*sip.Mes
 		ack := bye.Clone()
 		ack.Method = "ACK"
 		ack.Set("CSeq", strconv.FormatUint(uint64(n), 10)+" ACK")
-		via := p.layer.Via(list[0].Dest.Network, sip.NewBranch())
+		via := p.layer.Via(list[0].Dest, sip.NewBranch())
 		ack.Prepend("Via", via.String())
 		p.wire.Send(list[0].Dest, ack.Bytes(), func(err error) { p.log.Warn("ACK not sent", "err", err) })
 		tag := tagOf(r, "To")

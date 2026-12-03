@@ -17,3 +17,5 @@
 | Bandwidth only from b=AS | Fixed values when absent | TS 29.213 table 6.2.1 |
 | Asks for no Specific-Action | Asks for seven | TS 29.214 §4.4.1: optional |
 | Know a phone by its IP address only | - (not compared) | TS 33.203 §N.2.1.1 NOTE 5 |
+| IPsec: list every suite in Security-Server, with q | One suite, chosen for the phone | RFC 3329 §2.3.1, TS 33.203 §7.2 |
+| IPsec: 4 associations per set | Tries to add 8 | TS 33.203 §7.1 |

@@ -30,6 +30,8 @@ type registration struct {
 	removed      bool
 	until        time.Time // end of the registration
 	sub          *subscription
+	sets         []*saSet // IPsec; cur is used to send, next was not used yet
+	cur, next    *saSet
 	signedOff    bool // deregistered; kept until the last transaction is over
 }
 
@@ -46,7 +48,9 @@ type store struct {
 	byAddr  map[netip.Addr]*registration
 	dialogs map[string]*dialog
 	subs    map[string]*subscription
-	log     *slog.Logger
+	// dropSets ends the IPsec sets of a registration; nil without IPsec.
+	dropSets func(*registration)
+	log      *slog.Logger
 }
 
 func newStore(log *slog.Logger) *store {
@@ -156,6 +160,9 @@ func (s *store) remove(r *registration, why string) {
 	}
 	for _, d := range r.dialogs {
 		s.removeDialog(d, "registration ended")
+	}
+	if s.dropSets != nil {
+		s.dropSets(r)
 	}
 	if s.byToken[r.token] == r {
 		delete(s.byToken, r.token)

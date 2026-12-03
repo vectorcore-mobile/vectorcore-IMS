@@ -93,7 +93,7 @@ func (c *respContext) tryNext(last *sip.Message, lastLocal bool) {
 		c.next++
 		m := c.msg.Clone()
 		// §16.6 item 7 — each try is a new branch.
-		via := c.p.layer.Via(hop.Dest.Network, sip.NewBranch())
+		via := c.p.layer.Via(hop.Dest, sip.NewBranch())
 		m.Prepend("Via", via.String())
 		c.provisional, c.timers = false, hop.Timers
 		n := c.next

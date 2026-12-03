@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"strings"
 	"time"
 
 	"vectorcore-ims/internal/config"
@@ -15,13 +16,14 @@ import (
 	"vectorcore-ims/internal/proxy"
 	"vectorcore-ims/internal/resolve"
 	"vectorcore-ims/internal/rx"
+	"vectorcore-ims/internal/secagree"
 	"vectorcore-ims/internal/transport"
 	"vectorcore-ims/internal/txn"
 )
 
 // Config is the P-CSCF configuration file. Every field is required, except that
 // only one of ims.icscf_uri and ims.icscf is set, and that diameter and the rest
-// of rx are not read when rx.enabled is false.
+// of rx and ipsec are not read when they are off.
 type Config struct {
 	LogLevel        string          `yaml:"log_level"`
 	ShutdownTimeout config.Duration `yaml:"shutdown_timeout"`
@@ -57,7 +59,17 @@ type Config struct {
 	// When IPsec is off, a phone that demands sec-agree gets 420 and may register
 	// without it (RFC 3261 §16.3 item 5).
 	IPsec struct {
-		Enabled *bool `yaml:"enabled"`
+		Enabled      *bool           `yaml:"enabled"`
+		ServerPort   uint16          `yaml:"server_port"`
+		ClientPorts  []uint16        `yaml:"client_ports"`
+		Suites       []string        `yaml:"suites"`
+		SPIMin       uint32          `yaml:"spi_min"`
+		SPIMax       uint32          `yaml:"spi_max"`
+		RegAwaitAuth config.Duration `yaml:"reg_await_auth"`
+		T1           config.Duration `yaml:"t1"`
+		T2           config.Duration `yaml:"t2"`
+		T4           config.Duration `yaml:"t4"`
+		TimerD       config.Duration `yaml:"timer_d"`
 	} `yaml:"ipsec"`
 	Rx struct {
 		Enabled       *bool            `yaml:"enabled"`
@@ -92,6 +104,22 @@ type DiameterPeer struct {
 	FQDN      string `yaml:"fqdn"`
 	Address   string `yaml:"address"`
 	Transport string `yaml:"transport"`
+}
+
+// IPsecEnabled reports whether IPsec is on, for a validated Config.
+func (c *Config) IPsecEnabled() bool { return c.IPsec.Enabled != nil && *c.IPsec.Enabled }
+
+// IPsecSettings returns the IPsec settings.
+func (c *Config) IPsecSettings() IPsecSettings {
+	x := c.IPsec
+	s := IPsecSettings{ServerPort: x.ServerPort, ClientPorts: x.ClientPorts, SPIMin: x.SPIMin, SPIMax: x.SPIMax,
+		AwaitAuth: time.Duration(x.RegAwaitAuth),
+		Timers:    txn.Timers{T1: time.Duration(x.T1), T2: time.Duration(x.T2), T4: time.Duration(x.T4), D: time.Duration(x.TimerD)}}
+	for _, v := range x.Suites {
+		alg, ealg, _ := strings.Cut(v, "/")
+		s.Suites = append(s.Suites, secagree.Suite{Alg: alg, EAlg: ealg})
+	}
+	return s
 }
 
 // RxEnabled reports whether Rx is on, for a validated Config.
@@ -156,10 +184,14 @@ func (c *Config) Timers() txn.Timers {
 	return txn.Timers{T1: time.Duration(t.T1), T2: time.Duration(t.T2), T4: time.Duration(t.T4), D: time.Duration(t.TimerD)}
 }
 
-// ProxyConfig returns the proxy settings. No option tags are supported: without
-// IPsec a phone that demands sec-agree gets 420 (RFC 3261 §16.3 item 5).
+// ProxyConfig returns the proxy settings. Without IPsec no option tags are
+// supported: a phone that demands sec-agree gets 420 (RFC 3261 §16.3 item 5).
 func (c *Config) ProxyConfig() proxy.Config {
-	return proxy.Config{TimerC: time.Duration(c.Transactions.TimerC), Schemes: []string{"sip", "tel"}}
+	pc := proxy.Config{TimerC: time.Duration(c.Transactions.TimerC), Schemes: []string{"sip", "tel"}}
+	if c.IPsecEnabled() {
+		pc.Supported = []string{"sec-agree"}
+	}
+	return pc
 }
 
 // Settings returns the P-CSCF settings, or an error for a bad value.
@@ -242,7 +274,12 @@ func (c *Config) Validate() error {
 	if c.IPsec.Enabled == nil {
 		errs = append(errs, errors.New("ipsec.enabled must be true or false"))
 	} else if *c.IPsec.Enabled {
-		errs = append(errs, errors.New("ipsec.enabled: IPsec is not finished yet, use false"))
+		s := c.IPsecSettings()
+		var port uint16
+		if a, err := netip.ParseAddrPort(c.SIP.Listen); err == nil {
+			port = a.Port()
+		}
+		errs = append(errs, s.Validate(port))
 	}
 	if c.Rx.Enabled == nil {
 		errs = append(errs, errors.New("rx.enabled must be true or false"))

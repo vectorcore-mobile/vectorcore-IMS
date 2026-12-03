@@ -20,6 +20,7 @@ func TestRoutes(t *testing.T) {
 	}{
 		{"GET", "/api/v1/health", 200, `"ok"`},
 		{"GET", "/api/v1/status", 200, `"role":"pcscf"`},
+		{"GET", "/api/v1/registrations", 200, "[]"},
 		{"GET", "/metrics", 200, "pcscf_sip_tcp_open 0"},
 		{"GET", "/api/v1/nope", 404, ""},
 		{"GET", "/", 200, "HOME"},

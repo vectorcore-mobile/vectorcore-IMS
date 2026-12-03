@@ -16,6 +16,7 @@ type Dest struct {
 	Network string // "udp" or "tcp"
 	Addr    netip.AddrPort
 	Conn    *Conn
+	From    uint16 // extra local port to send from; 0 is the main one
 }
 
 // Errors from Send.
@@ -35,6 +36,7 @@ type outgoing struct {
 type Conn struct {
 	s      *Server
 	remote netip.AddrPort
+	from   uint16 // extra local port, or 0
 	queue  chan outgoing
 	done   chan struct{}
 	once   sync.Once
@@ -45,17 +47,17 @@ type Conn struct {
 
 // newConn registers a connection. nc is nil when it must be dialled first.
 // It returns nil when the server is closed or full.
-func (s *Server) newConn(remote netip.AddrPort, nc net.Conn) *Conn {
+func (s *Server) newConn(remote netip.AddrPort, from uint16, nc net.Conn) *Conn {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.newConnLocked(remote, nc)
+	return s.newConnLocked(remote, from, nc)
 }
 
-func (s *Server) newConnLocked(remote netip.AddrPort, nc net.Conn) *Conn {
+func (s *Server) newConnLocked(remote netip.AddrPort, from uint16, nc net.Conn) *Conn {
 	if s.down || len(s.conns) >= s.limits.MaxTCPConnections {
 		return nil
 	}
-	c := &Conn{s: s, remote: remote, nc: nc, queue: make(chan outgoing, s.limits.TCPQueue), done: make(chan struct{})}
+	c := &Conn{s: s, remote: remote, from: from, nc: nc, queue: make(chan outgoing, s.limits.TCPQueue), done: make(chan struct{})}
 	s.conns[c] = struct{}{}
 	s.Counters.TCPOpen.Add(1)
 	s.wg.Go(c.run)
@@ -64,7 +66,7 @@ func (s *Server) newConnLocked(remote netip.AddrPort, nc net.Conn) *Conn {
 
 func (c *Conn) run() {
 	if c.nc == nil {
-		nc, err := net.DialTimeout("tcp", c.remote.String(), c.s.limits.TCPConnectTimeout)
+		nc, err := c.s.dial(c.remote, c.from)
 		if err != nil {
 			c.fail(err)
 			return
@@ -162,7 +164,13 @@ func (s *Server) Send(d Dest, data []byte, fail func(error)) {
 func (s *Server) send(d Dest, m outgoing) error {
 	switch d.Network {
 	case "udp":
-		_, err := s.udp.WriteToUDPAddrPort(m.data, d.Addr)
+		u := s.udp
+		if d.From != 0 {
+			if u = s.extraUDP[d.From]; u == nil {
+				return fmt.Errorf("sip transport: not listening on port %d", d.From)
+			}
+		}
+		_, err := u.WriteToUDPAddrPort(m.data, d.Addr)
 		return err
 	case "tcp":
 	default:
@@ -174,13 +182,13 @@ func (s *Server) send(d Dest, m outgoing) error {
 	s.mu.Lock()
 	var c *Conn
 	for k := range s.conns {
-		if k.remote == d.Addr && k.open() {
+		if k.remote == d.Addr && k.from == d.From && k.open() {
 			c = k
 			break
 		}
 	}
 	if c == nil {
-		c = s.newConnLocked(d.Addr, nil)
+		c = s.newConnLocked(d.Addr, d.From, nil)
 	}
 	s.mu.Unlock()
 	if c == nil {

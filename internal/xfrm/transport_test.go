@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,6 +75,15 @@ func TestTransportAddRemove(t *testing.T) {
 	if s, p := counts(t); s != 0 || p != 0 {
 		t.Errorf("left: %d SAs, %d policies", s, p)
 	}
+	do(t, AddTransport(l))
+	do(t, FlushTransport(net.ParseIP("192.0.2.1"), []uint16{1}))
+	if s, p := counts(t); s != 4 || p != 8 {
+		t.Errorf("flush took others: %d SAs, %d policies", s, p)
+	}
+	do(t, FlushTransport(net.ParseIP("192.0.2.1"), []uint16{5102, 6102}))
+	if s, p := counts(t); s != 0 || p != 0 {
+		t.Errorf("flush left: %d SAs, %d policies", s, p)
+	}
 	l[0].IntKey = nil
 	if AddTransport(l) == nil {
 		t.Error("no key accepted")
@@ -83,7 +93,16 @@ func TestTransportAddRemove(t *testing.T) {
 // Two network namespaces joined by a cable: protected packets get through,
 // unprotected packets to a protected port do not.
 func TestTransportTraffic(t *testing.T) {
-	for name, enc := range map[string][]byte{"null": nil, "aes-cbc": bytes.Repeat([]byte{9}, 16)} {
+	for name, enc := range map[string][]byte{"null": nil, "aes-cbc": bytes.Repeat([]byte{9}, 16), "rfc4106(gcm(aes))": nil, "rfc4543(gcm(aes))": nil} {
+		set := func(phone bool, enc []byte) []TransportSA {
+			l := set(phone, enc)
+			for i := range l {
+				if strings.HasPrefix(name, "rfc") {
+					l[i].AEAD, l[i].AEADKey = name, bytes.Repeat([]byte{5}, 20)
+				}
+			}
+			return l
+		}
 		t.Run(name, func(t *testing.T) {
 			inFreshNetns(t)
 			runtime.LockOSThread()

@@ -320,7 +320,7 @@ func (p *Proxy) stateless(src transport.Source, in *sip.Message) {
 		seed = strings.Join([]string{top.String(), to.Tag(), from.Tag(), in.Get("Call-ID"), strconv.Itoa(int(n)), in.RequestURI}, "|")
 	}
 	sum := sha256.Sum256([]byte(seed))
-	via := p.layer.Via(d.Hops[0].Dest.Network, sip.BranchCookie+hex.EncodeToString(sum[:16]))
+	via := p.layer.Via(d.Hops[0].Dest, sip.BranchCookie+hex.EncodeToString(sum[:16]))
 	req.Msg.Prepend("Via", via.String())
 	p.send.Send(d.Hops[0].Dest, req.Msg.Bytes(), func(err error) {
 		p.log.Debug("stateless forward failed", "method", in.Method, "err", err)

@@ -1,0 +1,60 @@
+package transport
+
+import (
+	"fmt"
+	"net"
+	"net/netip"
+	"syscall"
+)
+
+// Extra adds local ports on the main address, before Start. On server ports UDP
+// and TCP are served. From client ports UDP is sent and TCP connections are
+// opened. Dest.From selects one.
+func (s *Server) Extra(server, client []uint16) error {
+	s.extraUDP = map[uint16]*net.UDPConn{}
+	at := func(p uint16) netip.AddrPort { return netip.AddrPortFrom(s.Addr().Addr(), p) }
+	for _, p := range append(append([]uint16(nil), server...), client...) {
+		u, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(at(p)))
+		if err != nil {
+			s.closeExtra()
+			return fmt.Errorf("listen udp: %w", err)
+		}
+		s.extraUDP[p] = u
+	}
+	for _, p := range server {
+		l, err := net.ListenTCP("tcp", net.TCPAddrFromAddrPort(at(p)))
+		if err != nil {
+			s.closeExtra()
+			return fmt.Errorf("listen tcp: %w", err)
+		}
+		s.extraTCP = append(s.extraTCP, l)
+	}
+	return nil
+}
+
+func (s *Server) closeExtra() {
+	for _, u := range s.extraUDP {
+		_ = u.Close()
+	}
+	for _, l := range s.extraTCP {
+		_ = l.Close()
+	}
+}
+
+func (s *Server) dial(remote netip.AddrPort, from uint16) (net.Conn, error) {
+	d := net.Dialer{Timeout: s.limits.TCPConnectTimeout}
+	if from != 0 {
+		d.LocalAddr = net.TCPAddrFromAddrPort(netip.AddrPortFrom(s.Addr().Addr(), from))
+		// Connections to several peers share one local port.
+		d.Control = func(_, _ string, c syscall.RawConn) (err error) {
+			cerr := c.Control(func(fd uintptr) {
+				err = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1)
+			})
+			if cerr != nil {
+				return cerr
+			}
+			return err
+		}
+	}
+	return d.Dial("tcp", remote.String())
+}

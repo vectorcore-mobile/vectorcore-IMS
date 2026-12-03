@@ -34,8 +34,21 @@ ims:
   dns_server: 192.0.2.53:53
   dns_timeout: 2s
 
-ipsec:
-  enabled: false           # false: phones that ask for IPsec are told to register without it
+ipsec:                     # needs root or CAP_NET_ADMIN
+  enabled: true
+  # With false, phones that ask for IPsec are told to register without it. With
+  # true, phones that do not ask for it still register without it.
+  server_port: 6100        # phones send here
+  client_ports: [5100, 5101, 5102, 5103]   # we send from these; at least 3, as the port changes at renewal
+  # integrity/encryption, best first. Phones use the first one they also have.
+  suites: ["null/aes-gcm", "hmac-sha-1-96/aes-cbc", "aes-gmac/null", "hmac-sha-1-96/null"]
+  spi_min: 4096
+  spi_max: 1004096
+  reg_await_auth: 4m       # TS 24.229 table 7.8.1
+  t1: 2s                   # t1 to timer_d: toward phones, TS 24.229 table 7.7.1
+  t2: 16s
+  t4: 17s
+  timer_d: 129s
 
 rx:                        # tells the PCRF about calls, so that they get a voice bearer
   enabled: true

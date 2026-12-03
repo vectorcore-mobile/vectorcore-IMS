@@ -3,8 +3,11 @@
 package secagree
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -24,10 +27,32 @@ var ErrNone = errors.New("no usable ipsec-3gpp mechanism")
 
 // Supported reports whether the pinned release allows s and Keys can serve it.
 //
-// TS 33.203 Annex H, Annex I. hmac-md5-96 and des-ede3-cbc are removed there.
-// AES-GMAC and AES-GCM are not built yet.
+// TS 33.203 Annex H. hmac-md5-96 and des-ede3-cbc are removed there.
 func (s Suite) Supported() bool {
-	return s.Alg == "hmac-sha-1-96" && (s.EAlg == "null" || s.EAlg == "aes-cbc")
+	switch s.Alg {
+	case "hmac-sha-1-96":
+		return s.EAlg == "null" || s.EAlg == "aes-cbc"
+	case "null":
+		return s.EAlg == "aes-gcm"
+	case "aes-gmac":
+		return s.EAlg == "null"
+	}
+	return false
+}
+
+// Same reports whether two Security-* lists hold the same mechanisms with the
+// same parameters in the same order (RFC 3329 §2.3.1).
+func Same(a, b []string) bool {
+	norm := func(v string) []string {
+		p := strings.Split(strings.ToLower(v), ";")
+		for i, s := range p {
+			k, val, _ := strings.Cut(s, "=")
+			p[i] = strings.TrimSpace(k) + "=" + strings.TrimSpace(val)
+		}
+		slices.Sort(p[1:])
+		return p
+	}
+	return slices.EqualFunc(a, b, func(x, y string) bool { return slices.Equal(norm(x), norm(y)) })
 }
 
 // Parse reads the values of a Security-* header and returns the ESP transport
@@ -125,14 +150,30 @@ func (m Mechanism) String() string {
 		m.Alg, m.EAlg, m.SPIC, m.SPIS, m.PortC, m.PortS)
 }
 
+// salt is TS 33.203 Annex I: the last 32 bits of the KDF of TS 33.220 Annex B.
+func salt(ck, ik []byte, fc byte, p0 string) []byte {
+	h := hmac.New(sha256.New, append(append([]byte(nil), ck...), ik...))
+	h.Write([]byte{fc})
+	h.Write([]byte(p0))
+	h.Write([]byte{0, byte(len(p0))})
+	return h.Sum(nil)[28:]
+}
+
 // Keys returns the ESP keys for s. ck and ik are CK_IM and IK_IM.
-// TS 33.203 Annex I. enc is nil for null encryption.
+// TS 33.203 Annex I. AES-GCM and AES-GMAC have one key with the salt at its end:
+// GCM in enc, GMAC in integ. The other key is nil. enc is nil for null.
 func Keys(s Suite, ck, ik []byte) (integ, enc []byte, err error) {
 	if !s.Supported() {
 		return nil, nil, ErrNone
 	}
 	if len(ck) != 16 || len(ik) != 16 {
 		return nil, nil, errors.New("CK and IK must be 128 bits")
+	}
+	switch {
+	case s.EAlg == "aes-gcm":
+		return nil, append(append([]byte(nil), ck...), salt(ck, ik, 0x59, "AES_GCM_SALT")...), nil
+	case s.Alg == "aes-gmac":
+		return append(append([]byte(nil), ik...), salt(ck, ik, 0x58, "AES_GMAC_SALT")...), nil, nil
 	}
 	// Annex I — IK_ESP is IK_IM followed by 32 zero bits.
 	integ = append(append(make([]byte, 0, 20), ik...), 0, 0, 0, 0)

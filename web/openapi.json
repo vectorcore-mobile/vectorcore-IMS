@@ -130,6 +130,102 @@
         ],
         "type": "object"
       },
+      "IPsecSession": {
+        "additionalProperties": false,
+        "properties": {
+          "encryption": {
+            "examples": [
+              "aes-cbc"
+            ],
+            "type": "string"
+          },
+          "integrity": {
+            "examples": [
+              "hmac-sha-1-96"
+            ],
+            "type": "string"
+          },
+          "our_client_port": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "our_server_port": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "phone_client_port": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "phone_server_port": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "renewal_waiting": {
+            "description": "A newer set exists that the phone has not used yet.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "integrity",
+          "encryption",
+          "phone_client_port",
+          "phone_server_port",
+          "our_client_port",
+          "our_server_port",
+          "renewal_waiting"
+        ],
+        "type": "object"
+      },
+      "Phone": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "dialogs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "expires": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "ipsec": {
+            "type": "boolean"
+          },
+          "ipsec_session": {
+            "$ref": "#/components/schemas/IPsecSession"
+          },
+          "network": {
+            "enum": [
+              "udp",
+              "tcp"
+            ],
+            "type": "string"
+          },
+          "registration": {
+            "type": "string"
+          },
+          "signed_off": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "registration",
+          "address",
+          "network",
+          "expires",
+          "signed_off",
+          "dialogs",
+          "ipsec"
+        ],
+        "type": "object"
+      },
       "RxStatus": {
         "additionalProperties": false,
         "properties": {
@@ -244,6 +340,13 @@
             "minimum": 0,
             "type": "integer"
           },
+          "ipsec_enabled": {
+            "type": "boolean"
+          },
+          "ipsec_sets": {
+            "format": "int64",
+            "type": "integer"
+          },
           "registrations": {
             "format": "int64",
             "type": "integer"
@@ -282,6 +385,8 @@
           "sip_listen",
           "sip",
           "registrations",
+          "ipsec_enabled",
+          "ipsec_sets",
           "dialogs",
           "discarded",
           "rx",
@@ -323,6 +428,40 @@
           }
         },
         "summary": "Get API v1 health"
+      }
+    },
+    "/api/v1/registrations": {
+      "get": {
+        "operationId": "list-api-v1-registrations",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Phone"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List API v1 registrations"
       }
     },
     "/api/v1/status": {

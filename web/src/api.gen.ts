@@ -21,6 +21,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/registrations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List API v1 registrations */
+        get: operations["list-api-v1-registrations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/status": {
         parameters: {
             query?: never;
@@ -105,6 +122,35 @@ export interface components {
             /** @example ok */
             status: string;
         };
+        IPsecSession: {
+            /** @example aes-cbc */
+            encryption: string;
+            /** @example hmac-sha-1-96 */
+            integrity: string;
+            /** Format: int32 */
+            our_client_port: number;
+            /** Format: int32 */
+            our_server_port: number;
+            /** Format: int32 */
+            phone_client_port: number;
+            /** Format: int32 */
+            phone_server_port: number;
+            /** @description A newer set exists that the phone has not used yet. */
+            renewal_waiting: boolean;
+        };
+        Phone: {
+            address: string;
+            /** Format: int64 */
+            dialogs: number;
+            /** Format: date-time */
+            expires: string;
+            ipsec: boolean;
+            ipsec_session?: components["schemas"]["IPsecSession"];
+            /** @enum {string} */
+            network: "udp" | "tcp";
+            registration: string;
+            signed_off: boolean;
+        };
         RxStatus: {
             /** Format: int64 */
             aborts: number;
@@ -145,6 +191,9 @@ export interface components {
             diameter: components["schemas"]["DiameterPeer"][];
             /** Format: int64 */
             discarded: number;
+            ipsec_enabled: boolean;
+            /** Format: int64 */
+            ipsec_sets: number;
             /** Format: int64 */
             registrations: number;
             /** @enum {string} */
@@ -181,6 +230,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Health"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-api-v1-registrations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Phone"][] | null;
                 };
             };
             /** @description Error */

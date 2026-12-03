@@ -154,7 +154,7 @@ func (p *PCSCF) try(m *sip.Message, hops []proxy.Hop, done func(*sip.Message)) {
 	}
 	next := func() { p.try(m, hops[1:], done) }
 	out := m.Clone()
-	via := p.layer.Via(hops[0].Dest.Network, sip.NewBranch())
+	via := p.layer.Via(hops[0].Dest, sip.NewBranch())
 	out.Prepend("Via", via.String())
 	_, err := p.layer.Send(out, hops[0].Dest, hops[0].Timers, txn.Callbacks{
 		Response: func(r *sip.Message) {

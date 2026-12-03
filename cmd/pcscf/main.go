@@ -20,6 +20,7 @@ import (
 	"vectorcore-ims/internal/rx"
 	"vectorcore-ims/internal/transport"
 	"vectorcore-ims/internal/txn"
+	"vectorcore-ims/internal/xfrm"
 	"vectorcore-ims/roles/pcscf"
 	"vectorcore-ims/web"
 )
@@ -44,6 +45,11 @@ func main() {
 		os.Exit(1)
 	}
 }
+
+type kernel struct{}
+
+func (kernel) Add(l []xfrm.TransportSA) error    { return xfrm.AddTransport(l) }
+func (kernel) Remove(l []xfrm.TransportSA) error { return xfrm.RemoveTransport(l) }
 
 func printOpenAPI() error {
 	// A fixed version keeps the generated web types the same in every build.
@@ -96,6 +102,21 @@ func run(path string) error {
 			return err
 		}
 	}
+	var viaPorts map[uint16]uint16
+	if cfg.IPsecEnabled() {
+		is := cfg.IPsecSettings()
+		viaPorts = is.ViaPorts()
+		ports := append([]uint16{is.ServerPort}, is.ClientPorts...)
+		if err = sipServer.Extra([]uint16{is.ServerPort}, is.ClientPorts); err == nil {
+			if err = xfrm.FlushTransport(cfg.SIPAddr().Addr().AsSlice(), ports); err == nil {
+				err = core.UseIPsec(is, kernel{})
+			}
+		}
+		if err != nil {
+			closeSIP()
+			return fmt.Errorf("ipsec: %w", err)
+		}
+	}
 	px, err := proxy.New(cfg.ProxyConfig(), core, log)
 	if err != nil {
 		closeSIP()
@@ -103,7 +124,7 @@ func run(path string) error {
 	}
 	wire := &pcscf.SIPLog{Log: log, Trace: *cfg.SIP.Trace, Out: sipServer}
 	layer, err := txn.New(txn.Config{SentBy: sipServer.Addr(), MaxTransactions: cfg.Transactions.Max,
-		ServerTimers: func(transport.Source) txn.Timers { return set.Timers }}, wire, core, log)
+		ServerTimers: core.ServerTimers, ViaPorts: viaPorts, ResponseDest: core.ResponseDest}, wire, core, log)
 	if err != nil {
 		closeSIP()
 		return err
@@ -141,7 +162,7 @@ func run(path string) error {
 		stopAll(nil)
 		return err
 	}
-	log.Info("pcscf started", "version", version, "sip", sipServer.Addr(), "api", srv.Addr())
+	log.Info("pcscf started", "version", version, "ipsec", cfg.IPsecEnabled(), "sip", sipServer.Addr(), "api", srv.Addr())
 	<-ctx.Done()
 	log.Info("pcscf stopping")
 	stopAll(srv)

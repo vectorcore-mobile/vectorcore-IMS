@@ -2,6 +2,7 @@ package secagree
 
 import (
 	"bytes"
+	"encoding/hex"
 	"testing"
 
 	"vectorcore-ims/internal/sip"
@@ -79,6 +80,15 @@ func TestKeys(t *testing.T) {
 	}
 	if _, e, err := Keys(Suite{"hmac-sha-1-96", "null"}, ck, ik); e != nil || err != nil {
 		t.Error(e, err)
+	}
+	// Expected salts: HMAC-SHA-256 worked out with Python's hmac module.
+	gi, gcm, _ := Keys(Suite{"null", "aes-gcm"}, ck, ik)
+	gmac, ge, _ := Keys(Suite{"aes-gmac", "null"}, ck, ik)
+	if gi != nil || ge != nil || hex.EncodeToString(gcm) != hex.EncodeToString(ck)+"06461586" || hex.EncodeToString(gmac) != hex.EncodeToString(ik)+"2f7a8ebb" {
+		t.Errorf("%x %x", gcm, gmac)
+	}
+	if !Same([]string{"a;x=1;y=2"}, []string{"A; y=2 ;X=1"}) || Same([]string{"a;x=1"}, []string{"a;x=2"}) || Same([]string{"a", "b"}, []string{"b", "a"}) || Same(nil, []string{"a"}) {
+		t.Error("Same")
 	}
 	if _, _, err := Keys(Suite{"hmac-sha-1-96", "null"}, ck, ik[:15]); err == nil {
 		t.Error("short key accepted")

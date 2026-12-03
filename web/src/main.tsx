@@ -6,6 +6,7 @@ import type { components } from "./api.gen";
 import "./style.css";
 
 type Status = components["schemas"]["Status"];
+type Phone = components["schemas"]["Phone"];
 
 const roleNames: Record<Status["role"], string> = {
   pcscf: "P-CSCF",
@@ -37,6 +38,8 @@ function Overview({ s }: { s: Status }) {
     ["Messages refused", s.sip.parse_errors],
     ["TCP connections open", s.sip.tcp_open],
     ["TCP connections refused", s.sip.tcp_refused],
+    ["IPsec", s.ipsec_enabled ? "on" : "off"],
+    ...(s.ipsec_enabled ? ([["IPsec sessions", s.ipsec_sets]] as [string, number][]) : []),
     ["Rx", s.rx.enabled ? "on" : "off"],
     ...(s.rx.enabled
       ? ([
@@ -62,6 +65,56 @@ function Overview({ s }: { s: Status }) {
   );
 }
 
+async function getPhones(): Promise<Phone[]> {
+  const r = await fetch("/api/v1/registrations");
+  if (!r.ok) throw new Error(`Server answered ${r.status}`);
+  return r.json();
+}
+
+function Phones() {
+  const { data, error } = useQuery({ queryKey: ["phones"], queryFn: getPhones, refetchInterval: 5000 });
+  if (error) return <p role="alert">Cannot read the phones: {error.message}</p>;
+  if (!data) return null;
+  if (data.length === 0) return <p>No phones are registered.</p>;
+  return (
+    <>
+      <p>
+        {data.filter((p) => p.ipsec).length} of {data.length} phones use IPsec.
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>Phone address</th>
+            <th>IPsec</th>
+            <th>Integrity</th>
+            <th>Encryption</th>
+            <th>Phone ports</th>
+            <th>Our ports</th>
+            <th>Network</th>
+            <th>Expires</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data.map((p) => (
+            <tr key={p.registration}>
+              <td>{p.address}</td>
+              <td>
+                <span className={p.ipsec ? "on" : "off"}>{p.ipsec ? "Yes" : "No"}</span>
+              </td>
+              <td>{p.ipsec_session?.integrity ?? "–"}</td>
+              <td>{p.ipsec_session?.encryption ?? "–"}</td>
+              <td>{p.ipsec_session ? `${p.ipsec_session.phone_client_port} / ${p.ipsec_session.phone_server_port}` : "–"}</td>
+              <td>{p.ipsec_session ? `${p.ipsec_session.our_client_port} / ${p.ipsec_session.our_server_port}` : "–"}</td>
+              <td>{p.network.toUpperCase()}</td>
+              <td>{p.signed_off ? "Signed off" : new Date(p.expires).toLocaleTimeString()}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </>
+  );
+}
+
 function App() {
   const { data, error } = useStatus();
   return (
@@ -70,6 +123,7 @@ function App() {
         <strong>VectorCore {data ? roleNames[data.role] : "IMS"}</strong>
         <nav>
           <NavLink to="/">Overview</NavLink>
+          <NavLink to="/phones">Phones</NavLink>
         </nav>
       </header>
       <main>
@@ -77,6 +131,7 @@ function App() {
         {data && (
           <Routes>
             <Route path="/" element={<Overview s={data} />} />
+            <Route path="/phones" element={<Phones />} />
             <Route path="*" element={<p>Page not found.</p>} />
           </Routes>
         )}

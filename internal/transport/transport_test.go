@@ -185,3 +185,53 @@ func TestTCPConnectionLimit(t *testing.T) {
 		t.Fatal("second connection was not refused")
 	}
 }
+
+// Extra ports: served with their own local address, and used to send from.
+func TestExtraPorts(t *testing.T) {
+	free := func() uint16 {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		return uint16(l.Addr().(*net.TCPAddr).Port)
+	}
+	lim := Limits{MaxMessageBytes: 4096, MaxTCPConnections: 10, TCPIdleTimeout: time.Minute, TCPConnectTimeout: time.Second, TCPWriteTimeout: time.Second, TCPQueue: 4}
+	a, err := Listen(netip.MustParseAddrPort("127.0.0.1:0"), lim, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps, pc := free(), free()
+	if err := a.Extra([]uint16{ps}, []uint16{pc}); err != nil {
+		t.Fatal(err)
+	}
+	a.Start(newSink())
+	defer a.Close(t.Context())
+	got := make(chan Source, 9)
+	b, err := Listen(netip.MustParseAddrPort("127.0.0.1:0"), lim, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Start(sourceSink(got))
+	defer b.Close(t.Context())
+	for _, n := range []string{"udp", "tcp"} {
+		a.Send(Dest{Network: n, Addr: b.Addr(), From: pc}, []byte(msg("x", "")), func(err error) { t.Error(err) })
+		if s := <-got; s.Remote.Port() != pc || s.Network != n {
+			t.Errorf("%s from %v, want port %d", n, s.Remote, pc)
+		}
+	}
+	a.Send(Dest{Network: "tcp", Addr: b.Addr()}, []byte(msg("x", "")), func(err error) { t.Error(err) })
+	if s := <-got; s.Remote.Port() == pc {
+		t.Error("main port shares the protected connection")
+	}
+	failed := make(chan error, 1)
+	a.Send(Dest{Network: "udp", Addr: b.Addr(), From: 1}, []byte("x"), func(err error) { failed <- err })
+	if <-failed == nil {
+		t.Error("unknown port used")
+	}
+}
+
+type sourceSink chan Source
+
+func (s sourceSink) HandleSIP(src Source, _ *sip.Message)       { s <- src }
+func (s sourceSink) HandleTruncated(src Source, _ *sip.Message) { s <- src }
