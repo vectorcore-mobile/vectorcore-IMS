@@ -125,3 +125,11 @@ func TestNATDropsIPsec(t *testing.T) {
 		}
 	})
 }
+
+func TestEndReason(t *testing.T) {
+	for code, want := range map[int]string{487: "cancelled", 486: "refused 486", 603: "refused 603"} {
+		if got := endReason(code); got != want {
+			t.Errorf("%d: %q, want %q", code, got, want)
+		}
+	}
+}

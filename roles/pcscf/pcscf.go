@@ -577,7 +577,7 @@ func (p *PCSCF) startDialog(d *dialog, dec *proxy.Decision, routes func(*sip.Mes
 				p.subscribed(d, r)
 			}
 		case r.StatusCode >= 300:
-			p.store.endDialog(d, "refused")
+			p.store.endDialog(d, endReason(r.StatusCode))
 		}
 		before(r, local)
 		if !local {
@@ -935,4 +935,13 @@ func (p *PCSCF) resolve(u sip.URI) (hops []proxy.Hop) {
 		hops = append(hops, p.hop(a.Network, a.Addr, nil))
 	}
 	return hops
+}
+
+// endReason names why a call ended before it was answered.
+// RFC 3261 §9.2 — 487 is the answer to a request that was cancelled.
+func endReason(code int) string {
+	if code == 487 {
+		return "cancelled"
+	}
+	return "refused " + strconv.Itoa(code)
 }
