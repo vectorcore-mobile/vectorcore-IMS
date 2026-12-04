@@ -40,7 +40,7 @@ func TestExampleConfig(t *testing.T) {
 		"bad duration":  strings.Replace(s, "shutdown_timeout: 5s", "shutdown_timeout: 5", 1),
 		"no rx":         strings.Replace(s, "bearer\n  enabled: true", "bearer", 1),
 		"no ipsec":      strings.Replace(s, "# needs root or CAP_NET_ADMIN\n  enabled: true", "", 1),
-		"MD5":           strings.Replace(s, "hmac-sha-1-96/aes-cbc", "hmac-md5-96/null", 1),
+		"MD5":           strings.Replace(s, `suites: ["hmac-sha-1-96/aes-cbc"`, `suites: ["hmac-md5-96/null"`, 1),
 		"two ports":     strings.Replace(s, "[5100, 5101, 5102, 5103]", "[5100, 5101]", 1),
 		"same port":     strings.Replace(s, "server_port: 6100", "server_port: 5101", 1),
 		"main port":     strings.Replace(s, "server_port: 6100", "server_port: 5060", 1),
