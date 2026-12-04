@@ -213,7 +213,7 @@ type dialog struct {
 	removed bool
 	expiry  *time.Timer // subscriptions only
 	// Calls only.
-	media     *callMedia // set before the dialog is added; nil without Rx
+	media     *callMedia // set before the dialog is added; nil without Rx and rtpengine
 	cseq      uint32     // last CSeq sent by the phone
 	abort     func(code int, reason string)
 	lost      *time.Timer // the PCRF aborted the session
@@ -259,7 +259,7 @@ func (s *store) removeDialog(d *dialog, why string) {
 		d.lost.Stop()
 	}
 	if d.media != nil {
-		d.media.session.End() // TS 29.214 §4.4.4
+		d.media.end()
 	}
 	delete(s.dialogs, d.token)
 	delete(d.reg.dialogs, d.token)

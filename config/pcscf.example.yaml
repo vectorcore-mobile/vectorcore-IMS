@@ -1,5 +1,6 @@
 # P-CSCF example. Every field is required (one of icscf_uri and icscf); there are no hidden defaults.
 # With rx.enabled false, the rest of rx and all of diameter may be left out.
+# With ipsec.enabled or rtpengine.enabled false, the rest of that section may be left out.
 # Limits and timeouts here are local choices, not values from a 3GPP spec.
 log_level: info          # debug, info, warn, error
 shutdown_timeout: 5s
@@ -58,6 +59,18 @@ rx:                        # tells the PCRF about calls, so that they get a voic
   no_answer: reject        # reject or continue the call when no PCRF gives a decision
   release_wait: 0s         # after the PCRF aborts a call, wait this long before hanging up
   registration: true       # also ask the PCRF to report when a phone's signalling bearer is lost
+
+rtpengine:                 # media goes through rtpengine
+  enabled: true
+  servers: ["192.0.2.60:2223"]  # its listen-ng address; with several, the first that works takes the call
+  timeout: 1s              # wait this long for a server
+  retransmit: 250ms        # send a command again after this time
+  ping_interval: 10s       # look this often whether a server works
+  no_answer: reject        # reject or continue a new call when no server takes it
+  # The control port has no login: let only this P-CSCF reach it.
+  # Not built yet: calls are not transcoded. True only tests which of these codecs rtpengine has.
+  transcoding: true
+  codecs: [AMR-WB, AMR, EVS, PCMA, PCMU, G722, opus, G729]
 
 diameter:
   local_fqdn: pcscf.ims.example.net

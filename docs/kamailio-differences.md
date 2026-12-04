@@ -20,3 +20,8 @@
 | IPsec: 4 associations per set | Tries to add 8 | TS 33.203 §7.1 |
 | Registration Rx: after the 200, one session, a refusal does not matter | Before each REGISTER is passed on, 403 on refusal | TS 29.213 §B.1 |
 | Registration Rx: no signalling flows, only loss and release of bearer | Flows and six Specific-Actions | TS 29.214 §4.4.5 |
+| rtpengine: every call uses it | FORCE_RTPRELAY is commented out in pcscf.cfg; calls outside NAT handling do not | TS 24.229 §6.7.2.1 |
+| rtpengine: RTP or SRTP and ICE stay as offered, except that ICE is removed on both sides | Rewrites the profile; forces ICE on some sides | TS 24.229 §6.7.2.7.1 (candidates are not forwarded) |
+| rtpengine: call named by Call-ID and our dialog token; no loop-protect | extra_id mo or mt; loop-protect | a call between two phones here passes twice |
+| rtpengine: no answer means the call fails (`no_answer: reject`) | Not seen | local policy, decision 2026-12-04 |
+| Rx filters name rtpengine's address | - (not compared) | TS 29.213 table 6.2.2 NOTE 8 |

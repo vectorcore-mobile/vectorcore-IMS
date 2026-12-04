@@ -51,6 +51,16 @@ function Overview({ s }: { s: Status }) {
           ["Rx not closed at the PCRF", s.rx.terminate_failed],
         ] as [string, string | number][])
       : []),
+    ["rtpengine", s.rtpengine.enabled ? "on" : "off"],
+    ...(s.rtpengine.enabled
+      ? ([
+          ["Calls at rtpengine", s.rtpengine.calls],
+          ["rtpengine failures", s.rtpengine.failed],
+          ["Calls not deleted at rtpengine", s.rtpengine.delete_failed],
+        ] as [string, number][])
+      : []),
+    ...s.rtpengine.servers.map((r): [string, string] => [`rtpengine ${r.address}`, r.state]),
+    ...s.rtpengine.servers.flatMap((r) => r.codecs.map((c): [string, string] => [`rtpengine ${r.address} ${c.name}`, c.state])),
     ...s.diameter.map((d): [string, string] => [`Diameter ${d.name} (${d.transport})`, d.state]),
   ];
   return (

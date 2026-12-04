@@ -154,6 +154,29 @@ export interface components {
             registration: string;
             signed_off: boolean;
         };
+        RTPEngineCodec: {
+            name: string;
+            /** @enum {string} */
+            state: "untested" | "supported" | "unsupported";
+        };
+        RTPEngineServer: {
+            address: string;
+            codecs: components["schemas"]["RTPEngineCodec"][];
+            /** @enum {string} */
+            state: "unknown" | "up" | "down";
+        };
+        RTPEngineStatus: {
+            /** Format: int64 */
+            calls: number;
+            /** Format: int64 */
+            commands: number;
+            /** Format: int64 */
+            delete_failed: number;
+            enabled: boolean;
+            /** Format: int64 */
+            failed: number;
+            servers: components["schemas"]["RTPEngineServer"][];
+        };
         RxStatus: {
             /** Format: int64 */
             aborts: number;
@@ -201,6 +224,7 @@ export interface components {
             registrations: number;
             /** @enum {string} */
             role: "pcscf" | "icscf" | "scscf" | "ecscf";
+            rtpengine: components["schemas"]["RTPEngineStatus"];
             rx: components["schemas"]["RxStatus"];
             sip: components["schemas"]["SIPCounters"];
             sip_listen: string;

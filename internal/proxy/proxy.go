@@ -43,7 +43,8 @@ type Decision struct {
 	// OnResponse may change a response before it is sent. local is true for one
 	// made here. A repeated 2xx to INVITE reaches it again, even after OnDone.
 	OnResponse func(m *sip.Message, local bool)
-	// Hold, if set, sees each 101-299 response before OnResponse. It may block:
+	// Hold, if set, sees each 101-299 response before OnResponse. It may block
+	// and may change the response:
 	// later responses wait, in order. Another value than 0 means: do not pass
 	// this response on; cancel, and answer the request with that code instead.
 	Hold func(m *sip.Message) (code int)

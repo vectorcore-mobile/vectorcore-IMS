@@ -16,6 +16,7 @@ import (
 
 	"vectorcore-ims/internal/proxy"
 	"vectorcore-ims/internal/resolve"
+	"vectorcore-ims/internal/rtpengine"
 	"vectorcore-ims/internal/rx"
 	"vectorcore-ims/internal/sip"
 	"vectorcore-ims/internal/transport"
@@ -46,6 +47,7 @@ type Settings struct {
 	// With Rx only.
 	RxNoAnswer    string
 	RxReleaseWait time.Duration
+	RelayNoAnswer string // with rtpengine only
 	// RxRegistration watches the signalling path of every registration.
 	RxRegistration bool
 }
@@ -93,8 +95,9 @@ type PCSCF struct {
 	layer *txn.Layer
 	proxy txn.Core
 	wire  txn.Sender
-	rx    *rx.Client // nil: no Rx
-	sec   *ipsec     // nil: no IPsec
+	rx    *rx.Client        // nil: no Rx
+	relay *rtpengine.Client // nil: media does not use rtpengine
+	sec   *ipsec            // nil: no IPsec
 }
 
 // New creates a PCSCF.
@@ -464,7 +467,11 @@ func (p *PCSCF) initialFromUE(m *sip.Message, reg *registration) proxy.Decision 
 			return p.reversed(list, d.token)
 		}, func(r *sip.Message) string { return tagOf(r, "To") })
 		if m.Method == "INVITE" && dec.Reject == 0 && d.media != nil {
-			dec.Hold = p.holdInitial(d, p.body(m), func(r *sip.Message) string { return tagOf(r, "To") })
+			offer, err := p.relayed(d, m, false, true, d.localTag, "")
+			if err != nil {
+				relayFailed(&dec, err)
+			}
+			dec.Hold = p.holdInitial(d, offer, func(r *sip.Message) string { return tagOf(r, "To") })
 			dec.Abandoned = p.abandoned(func(r *sip.Message) []string {
 				list, _ := uris(r, "Record-Route")
 				return p.reversed(list, d.token)
@@ -709,9 +716,13 @@ func (p *PCSCF) initialToUE(m *sip.Message, token string) proxy.Decision {
 			inner(r, local)
 			p.store.names(d, from, "", "", contact)
 		}
-		if d.media != nil {
+		if d.media != nil && dec.Reject == 0 {
 			d.media.appID = service // TS 29.214 A.1 NOTE 3
-			dec.Hold = p.holdInitial(d, p.body(m), func(*sip.Message) string { return from })
+			offer, err := p.relayed(d, m, false, false, from, "")
+			if err != nil {
+				relayFailed(&dec, err)
+			}
+			dec.Hold = p.holdInitial(d, offer, func(*sip.Message) string { return from })
 			dec.Abandoned = p.abandoned(func(*sip.Message) []string { return nil },
 				func(*sip.Message) []proxy.Hop { return []proxy.Hop{p.ueHop(reg)} })
 		}

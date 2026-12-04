@@ -15,6 +15,7 @@ import (
 	"vectorcore-ims/internal/mgmt"
 	"vectorcore-ims/internal/proxy"
 	"vectorcore-ims/internal/resolve"
+	"vectorcore-ims/internal/rtpengine"
 	"vectorcore-ims/internal/rx"
 	"vectorcore-ims/internal/secagree"
 	"vectorcore-ims/internal/transport"
@@ -23,7 +24,7 @@ import (
 
 // Config is the P-CSCF configuration file. Every field is required, except that
 // only one of ims.icscf_uri and ims.icscf is set, and that diameter and the rest
-// of rx and ipsec are not read when they are off.
+// of rx, rtpengine and ipsec are not read when they are off.
 type Config struct {
 	LogLevel        string          `yaml:"log_level"`
 	ShutdownTimeout config.Duration `yaml:"shutdown_timeout"`
@@ -78,6 +79,16 @@ type Config struct {
 		ReleaseWait   *config.Duration `yaml:"release_wait"`
 		Registration  *bool            `yaml:"registration"`
 	} `yaml:"rx"`
+	RTPEngine struct {
+		Enabled      *bool           `yaml:"enabled"`
+		Servers      []string        `yaml:"servers"`
+		Timeout      config.Duration `yaml:"timeout"`
+		Retransmit   config.Duration `yaml:"retransmit"`
+		PingInterval config.Duration `yaml:"ping_interval"`
+		NoAnswer     string          `yaml:"no_answer"`
+		Transcoding  *bool           `yaml:"transcoding"`
+		Codecs       []string        `yaml:"codecs"`
+	} `yaml:"rtpengine"`
 	Diameter struct {
 		LocalFQDN         string          `yaml:"local_fqdn"`
 		LocalRealm        string          `yaml:"local_realm"`
@@ -147,6 +158,26 @@ func (c *Config) PeerConfigs() (out []diameter.Config) {
 	return out
 }
 
+// RTPEngineEnabled reports whether rtpengine is on, for a validated Config.
+func (c *Config) RTPEngineEnabled() bool { return c.RTPEngine.Enabled != nil && *c.RTPEngine.Enabled }
+
+// RTPEngineConfig returns the rtpengine settings, or an error for a bad address.
+func (c *Config) RTPEngineConfig() (rtpengine.Config, error) {
+	x := c.RTPEngine
+	out := rtpengine.Config{Timeout: time.Duration(x.Timeout), Retransmit: time.Duration(x.Retransmit), PingInterval: time.Duration(x.PingInterval)}
+	if x.Transcoding != nil && *x.Transcoding {
+		out.Codecs = x.Codecs
+	}
+	for _, v := range x.Servers {
+		a, err := netip.ParseAddrPort(v)
+		if err != nil {
+			return out, fmt.Errorf("rtpengine.servers: %w", err)
+		}
+		out.Servers = append(out.Servers, a)
+	}
+	return out, out.Validate()
+}
+
 // NewDiameter creates the Rx client and its peers. Nothing connects yet.
 func (c *Config) NewDiameter(log *slog.Logger) (*rx.Client, *diameter.Pool, error) {
 	client, err := rx.New(c.RxConfig(), log)
@@ -198,7 +229,7 @@ func (c *Config) ProxyConfig() proxy.Config {
 // Settings returns the P-CSCF settings, or an error for a bad value.
 func (c *Config) Settings() (Settings, error) {
 	s := Settings{Host: c.IMS.Host, VisitedNetwork: c.IMS.VisitedNetwork, IOI: c.IMS.IOI, ICSCFURI: c.IMS.ICSCFURI,
-		RouteMismatch: c.IMS.RouteMismatch, RxNoAnswer: c.Rx.NoAnswer, Timers: c.Timers(), DNSTimeout: time.Duration(c.IMS.DNSTimeout)}
+		RouteMismatch: c.IMS.RouteMismatch, RxNoAnswer: c.Rx.NoAnswer, RelayNoAnswer: c.RTPEngine.NoAnswer, Timers: c.Timers(), DNSTimeout: time.Duration(c.IMS.DNSTimeout)}
 	s.RxRegistration = c.Rx.Registration != nil && *c.Rx.Registration
 	if c.Rx.ReleaseWait != nil {
 		s.RxReleaseWait = time.Duration(*c.Rx.ReleaseWait)
@@ -288,6 +319,11 @@ func (c *Config) Validate() error {
 	} else if *c.Rx.Enabled {
 		errs = append(errs, c.validateRx())
 	}
+	if c.RTPEngine.Enabled == nil {
+		errs = append(errs, errors.New("rtpengine.enabled must be true or false"))
+	} else if *c.RTPEngine.Enabled {
+		errs = append(errs, c.validateRTPEngine())
+	}
 	if c.Transactions.Max <= 0 {
 		errs = append(errs, errors.New("transactions.max must be positive"))
 	}
@@ -296,6 +332,30 @@ func (c *Config) Validate() error {
 	}
 	if c.API.ReadTimeout <= 0 || c.API.IdleTimeout <= 0 {
 		errs = append(errs, errors.New("api.read_timeout and api.idle_timeout must be positive"))
+	}
+	return errors.Join(errs...)
+}
+
+func (c *Config) validateRTPEngine() error {
+	var errs []error
+	if n := c.RTPEngine.NoAnswer; n != rxContinue && n != rxReject {
+		errs = append(errs, errors.New("rtpengine.no_answer must be continue or reject"))
+	}
+	if t := c.RTPEngine.Transcoding; t == nil {
+		errs = append(errs, errors.New("rtpengine.transcoding must be true or false"))
+	} else if *t && len(c.RTPEngine.Codecs) == 0 {
+		errs = append(errs, errors.New("rtpengine.codecs must name at least one codec when transcoding is on"))
+	}
+	rc, err := c.RTPEngineConfig()
+	errs = append(errs, err)
+	// The other side of a transaction gives up after 64*T1 (RFC 3261 §17.1.2.2
+	// timer F). A message waits for every server in turn and then for the PCRF.
+	wait := rc.Timeout * time.Duration(len(rc.Servers))
+	if c.RxEnabled() {
+		wait += time.Duration(c.Rx.AnswerTimeout)
+	}
+	if wait >= 64*time.Duration(c.Transactions.T1) {
+		errs = append(errs, errors.New("rtpengine.timeout for every server, plus rx.answer_timeout, must be less than 64 times transactions.t1"))
 	}
 	return errors.Join(errs...)
 }

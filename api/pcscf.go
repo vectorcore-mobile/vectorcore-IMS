@@ -11,6 +11,7 @@ import (
 
 	"vectorcore-ims/internal/diameter"
 	"vectorcore-ims/internal/mgmt"
+	"vectorcore-ims/internal/rtpengine"
 	"vectorcore-ims/internal/rx"
 	"vectorcore-ims/internal/transport"
 	"vectorcore-ims/roles/pcscf"
@@ -49,6 +50,29 @@ type RxStatus struct {
 	TerminateFailed uint64 `json:"terminate_failed"`
 }
 
+// RTPEngineServer is one media server.
+type RTPEngineServer struct {
+	Address string           `json:"address"`
+	State   string           `json:"state" enum:"unknown,up,down"`
+	Codecs  []RTPEngineCodec `json:"codecs" nullable:"false"`
+}
+
+// RTPEngineCodec is one codec the admin listed.
+type RTPEngineCodec struct {
+	Name  string `json:"name"`
+	State string `json:"state" enum:"untested,supported,unsupported"`
+}
+
+// RTPEngineStatus is the media servers. Counters are totals since start.
+type RTPEngineStatus struct {
+	Enabled      bool              `json:"enabled"`
+	Calls        int               `json:"calls"`
+	Commands     uint64            `json:"commands"`
+	Failed       uint64            `json:"failed"`
+	DeleteFailed uint64            `json:"delete_failed"`
+	Servers      []RTPEngineServer `json:"servers" nullable:"false"`
+}
+
 // Status describes the running process. Role tells the web UI which pages to show.
 type Status struct {
 	Role          string      `json:"role" enum:"pcscf,icscf,scscf,ecscf"`
@@ -65,6 +89,8 @@ type Status struct {
 
 	Rx       RxStatus       `json:"rx"`
 	Diameter []DiameterPeer `json:"diameter" nullable:"false"`
+
+	RTPEngine RTPEngineStatus `json:"rtpengine"`
 }
 
 // IPsecSession is the IPsec connection set a phone uses now.
@@ -117,6 +143,7 @@ type PCSCF struct {
 	Core               *pcscf.PCSCF
 	Rx                 *rx.Client
 	Diameter           *diameter.Pool
+	Relay              *rtpengine.Client // nil when rtpengine is off
 }
 
 func (p PCSCF) status() Status {
@@ -132,6 +159,19 @@ func (p PCSCF) status() Status {
 	if p.Rx != nil {
 		c := &p.Rx.Counters
 		s.Rx = RxStatus{true, p.Rx.Open(), c.Requests.Load(), c.Refused.Load(), c.NoAnswer.Load(), c.Aborts.Load(), c.TerminateFailed.Load()}
+	}
+	s.RTPEngine.Servers = []RTPEngineServer{}
+	if p.Relay != nil {
+		c := &p.Relay.Counters
+		s.RTPEngine.Enabled, s.RTPEngine.Calls = true, p.Relay.Open()
+		s.RTPEngine.Commands, s.RTPEngine.Failed, s.RTPEngine.DeleteFailed = c.Commands.Load(), c.Failed.Load(), c.DeleteFailed.Load()
+		for _, v := range p.Relay.Status() {
+			codecs := []RTPEngineCodec{}
+			for _, x := range v.Codecs {
+				codecs = append(codecs, RTPEngineCodec{x.Name, x.State})
+			}
+			s.RTPEngine.Servers = append(s.RTPEngine.Servers, RTPEngineServer{v.Addr.String(), v.State, codecs})
+		}
 	}
 	if p.Diameter != nil {
 		for _, d := range p.Diameter.Status() {
@@ -187,6 +227,20 @@ func (p PCSCF) Metrics(w io.Writer) {
 				open = 1
 			}
 			fmt.Fprintf(w, "pcscf_diameter_peer_open{peer=%q} %d\n", d.Name, open)
+		}
+	}
+	one("pcscf_rtpengine_calls", "gauge", "Calls at rtpengine.", "", s.RTPEngine.Calls)
+	one("pcscf_rtpengine_commands_total", "counter", "Commands sent to rtpengine, without pings.", "", s.RTPEngine.Commands)
+	one("pcscf_rtpengine_failed_total", "counter", "Offers and answers rtpengine did not handle.", "", s.RTPEngine.Failed)
+	one("pcscf_rtpengine_delete_failed_total", "counter", "Calls not deleted at rtpengine.", "", s.RTPEngine.DeleteFailed)
+	if len(s.RTPEngine.Servers) > 0 {
+		fmt.Fprintf(w, "# HELP pcscf_rtpengine_up Whether the server answers.\n# TYPE pcscf_rtpengine_up gauge\n")
+		for _, v := range s.RTPEngine.Servers {
+			up := 0
+			if v.State == "up" {
+				up = 1
+			}
+			fmt.Fprintf(w, "pcscf_rtpengine_up{server=%q} %d\n", v.Address, up)
 		}
 	}
 	one("pcscf_sip_tcp_open", "gauge", "Open SIP TCP connections.", "", s.SIP.TCPOpen)

@@ -17,6 +17,7 @@ import (
 	"vectorcore-ims/internal/diameter"
 	"vectorcore-ims/internal/mgmt"
 	"vectorcore-ims/internal/proxy"
+	"vectorcore-ims/internal/rtpengine"
 	"vectorcore-ims/internal/rx"
 	"vectorcore-ims/internal/transport"
 	"vectorcore-ims/internal/txn"
@@ -102,6 +103,26 @@ func run(path string) error {
 			return err
 		}
 	}
+	var relay *rtpengine.Client
+	if cfg.RTPEngineEnabled() {
+		rc, err := cfg.RTPEngineConfig()
+		var udp *rtpengine.UDP
+		if err == nil {
+			udp, err = rtpengine.NewUDP(rc.Servers, rc.Retransmit)
+		}
+		if err == nil {
+			defer udp.Close()
+			relay, err = rtpengine.New(rc, udp, log)
+		}
+		if err == nil {
+			err = core.UseRTPEngine(relay)
+		}
+		if err != nil {
+			closeSIP()
+			return err
+		}
+		relay.Start(ctx)
+	}
 	var viaPorts map[uint16]uint16
 	if cfg.IPsecEnabled() {
 		is := cfg.IPsecSettings()
@@ -144,6 +165,9 @@ func run(path string) error {
 		}
 		_ = sipServer.Close(c)
 		core.Close()
+		if relay != nil {
+			relay.Wait(c)
+		}
 		if pool != nil {
 			// The PCRF hears about every call that ends with us.
 			rxClient.Wait(c)
@@ -154,7 +178,7 @@ func run(path string) error {
 			}
 		}
 	}
-	role := api.PCSCF{Version: version, BuildDate: buildDate, StartedAt: time.Now(), SIP: sipServer, Core: core, Rx: rxClient, Diameter: pool}
+	role := api.PCSCF{Version: version, BuildDate: buildDate, StartedAt: time.Now(), SIP: sipServer, Core: core, Rx: rxClient, Relay: relay, Diameter: pool}
 	h, _ := mgmt.New(mgmt.Options{Title: "VectorCore P-CSCF", Version: version, UI: web.Files(),
 		Metrics: role.Metrics, Register: role.Register})
 	srv, err := mgmt.Start(cfg.API.Listen, h, cfg.APILimits(), log)

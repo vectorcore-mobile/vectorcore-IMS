@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"vectorcore-ims/internal/proxy"
+	"vectorcore-ims/internal/rtpengine"
 	"vectorcore-ims/internal/rx"
 	"vectorcore-ims/internal/sdp"
 	"vectorcore-ims/internal/sip"
@@ -34,7 +35,8 @@ const (
 
 // callMedia is what one call has negotiated and told the PCRF.
 type callMedia struct {
-	session *rx.Session
+	session *rx.Session     // nil without Rx
+	relay   *rtpengine.Call // nil without rtpengine
 	appID   string
 
 	mu      sync.Mutex
@@ -42,21 +44,42 @@ type callMedia struct {
 	offers  map[string][]sdp.Media // offers made in a response, by far tag
 	answers map[string][]rx.Media  // last result, by far tag
 	several bool                   // SEVERAL_DIALOGUES was sent
+	direct  bool                   // no media server took the call; it goes on without
 }
 
-// startMedia gives a new call its Rx session.
+// end is run however the call ends.
+func (c *callMedia) end() {
+	if c.session != nil {
+		c.session.End() // TS 29.214 §4.4.4
+	}
+	if c.relay != nil {
+		c.relay.End()
+	}
+}
+
+// startMedia gives a new call its Rx session and its place at the media server.
 func (p *PCSCF) startMedia(d *dialog) {
-	if p.rx == nil {
+	if p.rx == nil && p.relay == nil {
 		return
 	}
-	d.media = &callMedia{both: map[uint32]bool{}, offers: map[string][]sdp.Media{}, answers: map[string][]rx.Media{},
-		session: p.rx.NewSession(func(cause uint32) { p.mediaLost(d, cause) })}
+	d.media = &callMedia{both: map[uint32]bool{}, offers: map[string][]sdp.Media{}, answers: map[string][]rx.Media{}}
+	if p.rx != nil {
+		d.media.session = p.rx.NewSession(func(cause uint32) { p.mediaLost(d, cause) })
+	}
+	if p.relay != nil {
+		// Not the Call-ID alone: a call between two phones here passes twice.
+		d.media.relay = p.relay.NewCall(d.callID + "/" + d.token)
+	}
+}
+
+func isSDP(m *sip.Message) bool {
+	ct, _, _ := strings.Cut(m.Get("Content-Type"), ";")
+	return len(m.Body) > 0 && strings.EqualFold(strings.TrimSpace(ct), "application/sdp")
 }
 
 // body returns the session description in m, or nil.
 func (p *PCSCF) body(m *sip.Message) []sdp.Media {
-	ct, _, _ := strings.Cut(m.Get("Content-Type"), ";")
-	if len(m.Body) == 0 || !strings.EqualFold(strings.TrimSpace(ct), "application/sdp") {
+	if !isSDP(m) {
 		return nil
 	}
 	list, err := sdp.Parse(m.Body)
@@ -83,6 +106,10 @@ func icsi(m *sip.Message) string {
 
 // negotiated tells the PCRF about an answer (TS 29.214 A.1) and waits for its
 // decision (TS 29.213 §B.2.1, §B.2.2, §B.3.1).
+//
+// offer and answer are as the phone sees them, so that the filters match the
+// packets on its bearer. TS 29.213 table 6.2.2 NOTE 8 — "downlink SDP" is what
+// was sent to the UE.
 func (p *PCSCF) negotiated(d *dialog, tag string, offer, answer []sdp.Media, offerFromUE, final bool) error {
 	c := d.media
 	c.mu.Lock()
@@ -108,7 +135,7 @@ func (p *PCSCF) authorize(d *dialog, tag string, final bool) error {
 	}
 	r := rx.Request{UE: d.reg.addr, AppID: c.appID, Media: list, Several: c.several}
 	c.mu.Unlock()
-	if len(list) == 0 {
+	if len(list) == 0 || c.session == nil {
 		return nil
 	}
 	p.store.mu.Lock()
@@ -153,10 +180,17 @@ func (p *PCSCF) holdInitial(d *dialog, offer []sdp.Media, farTag func(*sip.Messa
 				d.media.mu.Unlock()
 			}
 		}
-		body := p.body(r)
-		var err error
+		answers := offer != nil
+		offerer, other := tagOf(r, "From"), tagOf(r, "To")
+		if !answers {
+			offerer, other = other, offerer
+		}
+		body, err := p.relayed(d, r, answers, !d.originated, offerer, other)
+		if err != nil {
+			return 500 // RFC 3261 §21.5.1
+		}
 		switch {
-		case body != nil && offer != nil:
+		case body != nil && answers:
 			err = p.negotiated(d, tag, offer, body, d.originated, final)
 		case body != nil:
 			d.media.mu.Lock()
@@ -188,15 +222,23 @@ func (p *PCSCF) subsequentMedia(m *sip.Message, d *dialog, tag string, fromUE bo
 		return
 	}
 	c := d.media
-	body := p.body(m)
+	from, to := tagOf(m, "From"), tagOf(m, "To")
 	if m.Method == "ACK" || m.Method == "PRACK" {
 		c.mu.Lock()
 		offer := c.offers[tag]
-		if body != nil {
-			delete(c.offers, tag)
-		}
 		c.mu.Unlock()
-		if body != nil && offer != nil {
+		if offer != nil || m.Method == "ACK" { // also an ACK sent again
+			body, err := p.relayed(d, m, true, fromUE, to, from)
+			if body == nil && err == nil || offer == nil {
+				return
+			}
+			if err != nil {
+				p.release(d)
+				return
+			}
+			c.mu.Lock()
+			delete(c.offers, tag)
+			c.mu.Unlock()
 			// RFC 3264 in RFC 3261 §13.2.1 and RFC 3262 §5: the answer.
 			if p.refused(p.negotiated(d, tag, offer, body, !fromUE, p.store.isAnswered(d))) {
 				p.release(d)
@@ -204,11 +246,27 @@ func (p *PCSCF) subsequentMedia(m *sip.Message, d *dialog, tag string, fromUE bo
 			return
 		}
 	}
-	if m.Method != "INVITE" && m.Method != "UPDATE" && m.Method != "PRACK" || body == nil && m.Method != "INVITE" {
+	if m.Method != "INVITE" && m.Method != "UPDATE" && m.Method != "PRACK" {
+		return
+	}
+	body, err := p.relayed(d, m, false, fromUE, from, to)
+	if err != nil {
+		relayFailed(dec, err) // RFC 3261 §14.1 — the session stays as it was
+		return
+	}
+	if body == nil && m.Method != "INVITE" {
 		return
 	}
 	dec.Hold = func(r *sip.Message) int {
-		b := p.body(r)
+		offerer, other := from, to
+		if body == nil {
+			offerer, other = to, from
+		}
+		b, err := p.relayed(d, r, body != nil, !fromUE, offerer, other)
+		if err != nil {
+			p.release(d)
+			return 0
+		}
 		switch {
 		case b != nil && body != nil:
 			up := p.store.isAnswered(d)
@@ -272,7 +330,9 @@ func (p *PCSCF) release(d *dialog) {
 	}
 	icid := d.icid
 	p.store.mu.Unlock()
-	d.media.session.End()
+	if d.media.session != nil {
+		d.media.session.End()
+	}
 	p.log.Warn("call released", "call_id", d.callID)
 	var left atomic.Int64
 	left.Store(int64(len(byes)))

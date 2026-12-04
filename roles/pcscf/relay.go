@@ -1,0 +1,91 @@
+package pcscf
+
+import (
+	"errors"
+	"strings"
+
+	"vectorcore-ims/internal/proxy"
+	"vectorcore-ims/internal/rtpengine"
+	"vectorcore-ims/internal/sdp"
+	"vectorcore-ims/internal/sip"
+)
+
+// The P-CSCF as IMS-ALG, with rtpengine as IMS-AGW (TS 24.229 §6.7.2.1): media
+// goes through the server, so its addresses replace those in each description.
+//
+// What happens without a server is local policy (decision 2026-12-04).
+//
+// OPEN: TS 24.229 §6.7.2.1 — what must be done with a description inside a
+// multipart body? It is passed on unchanged, so that media bypasses the server.
+// OPEN: RFC 3264 §8 — a refused change leaves the session as it was. The ng
+// protocol has no way back, so the server keeps the refused offer. What to send?
+// OPEN: TS 24.229 §6.7.2.2 — media security between phone and network.
+
+var errSDP = errors.New("session description is not readable")
+
+// UseRTPEngine turns the media server on. It must be called before the first message.
+func (p *PCSCF) UseRTPEngine(c *rtpengine.Client) error {
+	if p.set.RelayNoAnswer != rxContinue && p.set.RelayNoAnswer != rxReject {
+		return errors.New("rtpengine.no_answer must be continue or reject")
+	}
+	p.relay = c
+	return nil
+}
+
+// relayed puts the server into the description in m, if there is one.
+// It returns what the phone sees: what it sent, or what it gets.
+// offerer and other are the tags of the two sides.
+func (p *PCSCF) relayed(d *dialog, m *sip.Message, answer, fromUE bool, offerer, other string) ([]sdp.Media, error) {
+	before := p.body(m)
+	c := d.media
+	if c == nil || c.relay == nil {
+		return before, nil
+	}
+	if before == nil {
+		if isSDP(m) {
+			return nil, errSDP
+		}
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(m.Get("Content-Type"))), "multipart/") {
+			p.log.Warn("multipart body: media does not use rtpengine", "call_id", d.callID)
+		}
+		return nil, nil
+	}
+	c.mu.Lock()
+	direct := c.direct
+	c.mu.Unlock()
+	if direct {
+		return before, nil
+	}
+	// Repeats are known by the sender's CSeq.
+	out, err := c.relay.Change(rtpengine.Media{Answer: answer, From: offerer, To: other,
+		Trans: m.Get("CSeq") + " " + tagOf(m, "From"), SDP: m.Body})
+	if err != nil {
+		p.log.Error("rtpengine did not handle the media", "call_id", d.callID, "answer", answer, "err", err)
+		if c.relay.Started() || p.set.RelayNoAnswer == rxReject || errors.Is(err, rtpengine.ErrEnded) {
+			return nil, err
+		}
+		c.mu.Lock()
+		c.direct = true
+		c.mu.Unlock()
+		return before, nil
+	}
+	m.Body = out
+	after := p.body(m)
+	if after == nil {
+		p.log.Error("rtpengine sent an unreadable description", "call_id", d.callID)
+		return nil, errSDP
+	}
+	if fromUE {
+		return before, nil
+	}
+	return after, nil
+}
+
+// relayFailed is the answer to a request whose media cannot be handled.
+// RFC 3261 §21.5.1, §21.4.1.
+func relayFailed(dec *proxy.Decision, err error) {
+	dec.Reject, dec.Why = 500, "media not handled by rtpengine"
+	if errors.Is(err, errSDP) {
+		dec.Reject, dec.Why = 400, err.Error()
+	}
+}

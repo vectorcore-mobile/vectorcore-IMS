@@ -235,6 +235,97 @@
         ],
         "type": "object"
       },
+      "RTPEngineCodec": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "untested",
+              "supported",
+              "unsupported"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "state"
+        ],
+        "type": "object"
+      },
+      "RTPEngineServer": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "codecs": {
+            "items": {
+              "$ref": "#/components/schemas/RTPEngineCodec"
+            },
+            "type": "array"
+          },
+          "state": {
+            "enum": [
+              "unknown",
+              "up",
+              "down"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "address",
+          "state",
+          "codecs"
+        ],
+        "type": "object"
+      },
+      "RTPEngineStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "calls": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "commands": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "delete_failed": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "failed": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "servers": {
+            "items": {
+              "$ref": "#/components/schemas/RTPEngineServer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "enabled",
+          "calls",
+          "commands",
+          "failed",
+          "delete_failed",
+          "servers"
+        ],
+        "type": "object"
+      },
       "RxStatus": {
         "additionalProperties": false,
         "properties": {
@@ -369,6 +460,9 @@
             ],
             "type": "string"
           },
+          "rtpengine": {
+            "$ref": "#/components/schemas/RTPEngineStatus"
+          },
           "rx": {
             "$ref": "#/components/schemas/RxStatus"
           },
@@ -399,7 +493,8 @@
           "dialogs",
           "discarded",
           "rx",
-          "diameter"
+          "diameter",
+          "rtpengine"
         ],
         "type": "object"
       }
