@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -55,6 +56,7 @@ type Settings struct {
 	Transcode []string
 	// RxRegistration watches the signalling path of every registration.
 	RxRegistration bool
+	Emergency      Emergency
 }
 
 // Validate reports every problem at once.
@@ -77,6 +79,16 @@ func (s Settings) Validate() error {
 	bad(len(s.Core) == 0, "ims.core needs at least one address")
 	bad(s.DNSTimeout <= 0, "ims.dns_timeout must be positive")
 	bad(s.RouteMismatch != routeReject && s.RouteMismatch != routeReplace, "ims.route_mismatch must be reject or replace")
+	errs = append(errs, s.Emergency.Validate())
+	// resolve() only sends to listed core servers, and requests from an E-CSCF
+	// must be trusted too.
+	for _, v := range s.Emergency.ECSCF {
+		if u, err := sip.ParseURI(v); err == nil {
+			if a, err := netip.ParseAddr(u.Host); err == nil && !slices.Contains(s.Core, a) {
+				bad(true, "emergency.ecscf: "+u.Host+" must also be in ims.core")
+			}
+		}
+	}
 	return errors.Join(errs...)
 }
 
@@ -85,8 +97,7 @@ func (s Settings) Validate() error {
 //
 // Not here yet: rtpengine.
 //
-// OPEN: TS 24.229 §5.2.10 — emergency requests must be found first. They are
-// handled like any other request until the operator's numbers are known.
+// Emergency requests: emergency.go (TS 24.229 §5.2.10).
 type PCSCF struct {
 	// Discarded counts requests from phones that are not registered.
 	Discarded atomic.Uint64
@@ -353,10 +364,13 @@ func (p *PCSCF) register(req *proxy.Request) proxy.Decision {
 		m.Set("Authorization", v)
 	}
 	token := p.pathToken(privateID, req.Src.Remote)
-	m.Prepend("Path", "<sip:"+token+"@"+p.set.Host+":"+strconv.Itoa(int(p.set.Addr.Port()))+";lr;ob>") // 1)
-	m.Add("Require", "path")                                                                           // 2)
-	p.charge(m, newICID())                                                                             // 3)
-	m.Set("P-Visited-Network-ID", p.set.VisitedNetwork)                                                // 4)
+	m.Prepend("Path", "<"+p.pathURI(token)+">")         // 1)
+	m.Add("Require", "path")                            // 2)
+	p.charge(m, newICID())                              // 3)
+	m.Set("P-Visited-Network-ID", p.set.VisitedNetwork) // 4)
+	if _, sos := contact.Params.Get("sos"); sos {
+		p.priority(m) // §5.2.10.1 — an emergency registration
+	}
 
 	reg := &registration{token: token, addr: req.Src.Remote.Addr().Unmap(), place: w, source: req.Src.Remote, privateID: privateID, contact: contact,
 		network: req.Src.Network, conn: req.Src.Conn, agent: m.Get("User-Agent")}
@@ -470,12 +484,33 @@ func (p *PCSCF) initialFromUE(m *sip.Message, reg *registration) proxy.Decision 
 	if off || len(ids) == 0 {
 		return proxy.Decision{Reject: 403, Why: "phone is signed off"} // signed off
 	}
-	if !p.checkRoute(m, serviceRoute) {
+	// TS 24.229 §5.2.10.3, §5.2.10.4 — the Request-URI is looked at first,
+	// whatever the Route list says.
+	_, sosReg := reg.contact.Params.Get("sos")
+	urn, sos := p.set.Emergency.match(m.RequestURI, sosReg)
+	phoneSentURN := strings.HasPrefix(strings.ToLower(m.RequestURI), "urn:")
+	switch {
+	case !sos && sosReg:
+		return proxy.Decision{Reject: 403, Why: "only emergency requests on an emergency registration"} // §5.2.10.3
+	case sos && !p.set.Emergency.Enabled:
+		// §5.2.10.5 — this network does not handle emergency requests.
+		return proxy.Decision{Reject: 380, Why: "emergency requests are not handled here",
+			OnResponse: func(r *sip.Message, _ bool) { p.alternative(r, reg, urn) }}
+	case sos:
+		m.RequestURI = urn // 1)
+		p.log.Info("emergency request", "method", m.Method, "urn", urn, "reg", short(reg.token), "call_id", m.Get("Call-ID"))
+	case !p.checkRoute(m, serviceRoute):
 		return proxy.Decision{Reject: 400, Why: "Route does not match Service-Route"}
 	}
 	p.assert(m, ids)
 	icid := newICID()
 	p.charge(m, icid)
+	if sos {
+		// 1B) a) — no type 1 orig-ioi; 1C) the other kind of identity; 3).
+		m.Set("P-Charging-Vector", "icid-value="+icid)
+		secondIdentity(m, ids)
+		p.priority(m)
+	}
 	m.Set("P-Visited-Network-ID", p.set.VisitedNetwork) // §5.2.1 6)
 	dec := proxy.Decision{OnResponse: func(r *sip.Message, _ bool) { toUE(r) }}
 	if createsDialog(m.Method) {
@@ -484,7 +519,7 @@ func (p *PCSCF) initialFromUE(m *sip.Message, reg *registration) proxy.Decision 
 			return proxy.Decision{Reject: 400, Why: "From is not readable"}
 		}
 		d := &dialog{token: "d" + sip.NewTag(), reg: reg, callID: m.Get("Call-ID"), localTag: from.Tag(), originated: true,
-			icid: icid, legs: map[string]*leg{}}
+			icid: icid, legs: map[string]*leg{}, emergency: urn}
 		p.store.sentCSeq(d, m)
 		if m.Method == "INVITE" {
 			d.call = called(m)
@@ -509,6 +544,12 @@ func (p *PCSCF) initialFromUE(m *sip.Message, reg *registration) proxy.Decision 
 		}
 		inner := dec.OnResponse
 		dec.OnResponse = func(r *sip.Message, local bool) { inner(r, local); toUE(r) }
+	}
+	if sos {
+		inner := dec.OnResponse
+		answers := p.emergencyAnswers(reg, urn, phoneSentURN)
+		dec.OnResponse = func(r *sip.Message, local bool) { inner(r, local); answers(r, local) }
+		return p.emergencyRoute(m, dec)
 	}
 	return p.toCore(m, dec)
 }
@@ -654,6 +695,11 @@ func (p *PCSCF) subsequentFromUE(m *sip.Message, token string, reg *registration
 		noEarlyMedia(m)
 	}
 	p.charge(m, d.icid)
+	if d.emergency != "" {
+		// TS 24.229 §5.2.10.4 1B) c) — no type 1 orig-ioi; Resource-Priority.
+		m.Set("P-Charging-Vector", "icid-value="+d.icid)
+		p.priority(m)
+	}
 	refresh := m.Method == "INVITE" || m.Method == "UPDATE" // RFC 3261 §12.2, RFC 3311 §5.1
 	dec := proxy.Decision{OnDone: p.after(m, d, far), OnResponse: func(r *sip.Message, _ bool) {
 		if refresh && r.StatusCode >= 200 && r.StatusCode < 300 {

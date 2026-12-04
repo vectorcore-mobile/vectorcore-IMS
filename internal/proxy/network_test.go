@@ -35,7 +35,7 @@ func TestRealSockets(t *testing.T) {
 			}
 			defer ln.Close()
 			p, err := New(Config{TimerC: timerC, Schemes: []string{"sip"}},
-				fixed{Hop{transport.Dest{Network: tc[1], Addr: netip.MustParseAddrPort(far.LocalAddr().String())}, timers}}, log)
+				fixed{Hop{Dest: transport.Dest{Network: tc[1], Addr: netip.MustParseAddrPort(far.LocalAddr().String())}, Timers: timers}}, log)
 			if err != nil {
 				t.Fatal(err)
 			}

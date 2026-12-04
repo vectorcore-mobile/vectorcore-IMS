@@ -93,6 +93,12 @@ func (c *respContext) tryNext(last *sip.Message, lastLocal bool) {
 		hop := c.d.Hops[c.next]
 		c.next++
 		m := c.msg.Clone()
+		if hop.Route != nil {
+			m.Del("Route")
+			for _, r := range hop.Route {
+				m.Add("Route", r)
+			}
+		}
 		// §16.6 item 7 — each try is a new branch.
 		via := c.p.layer.Via(hop.Dest, sip.NewBranch())
 		m.Prepend("Via", via.String())

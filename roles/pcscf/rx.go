@@ -137,7 +137,7 @@ func (p *PCSCF) authorize(d *dialog, tag string, final bool) error {
 	} else if len(c.answers) > 1 {
 		c.several = true // A.3.1
 	}
-	r := rx.Request{UE: d.reg.place.ueAddr(), AppID: c.appID, Media: list, Several: c.several}
+	r := rx.Request{UE: d.reg.place.ueAddr(), AppID: c.appID, Media: list, Several: c.several, ServiceURN: service(d.emergency)}
 	c.mu.Unlock()
 	if len(list) == 0 || c.session == nil {
 		return nil
@@ -154,7 +154,7 @@ func (p *PCSCF) authorize(d *dialog, tag string, final bool) error {
 }
 
 // refused reports whether the call may not go on.
-func (p *PCSCF) refused(err error) bool {
+func (p *PCSCF) refused(d *dialog, err error) bool {
 	var no *rx.Refused
 	switch {
 	case errors.As(err, &no):
@@ -162,6 +162,8 @@ func (p *PCSCF) refused(err error) bool {
 		// bandwidth. Acceptable-Service-Info is not read yet: what must be done
 		// with it?
 		return true
+	case errors.Is(err, rx.ErrNoAnswer) && d.emergency != "":
+		return p.set.Emergency.RxNoAnswer == rxReject
 	case errors.Is(err, rx.ErrNoAnswer):
 		return p.set.RxNoAnswer == rxReject
 	}
@@ -208,7 +210,7 @@ func (p *PCSCF) holdInitial(d *dialog, offer []sdp.Media, farTag func(*sip.Messa
 				err = p.authorize(d, tag, true)
 			}
 		}
-		if p.refused(err) {
+		if p.refused(d, err) {
 			return 500
 		}
 		return 0
@@ -244,7 +246,7 @@ func (p *PCSCF) subsequentMedia(m *sip.Message, d *dialog, tag string, fromUE bo
 			delete(c.offers, tag)
 			c.mu.Unlock()
 			// RFC 3264 in RFC 3261 §13.2.1 and RFC 3262 §5: the answer.
-			if p.refused(p.negotiated(d, tag, offer, body, !fromUE, p.store.isAnswered(d))) {
+			if p.refused(d, p.negotiated(d, tag, offer, body, !fromUE, p.store.isAnswered(d))) {
 				p.release(d)
 			}
 			return
@@ -274,7 +276,7 @@ func (p *PCSCF) subsequentMedia(m *sip.Message, d *dialog, tag string, fromUE bo
 		switch {
 		case b != nil && body != nil:
 			up := p.store.isAnswered(d)
-			if err := p.negotiated(d, tag, body, b, fromUE, up); p.refused(err) {
+			if err := p.negotiated(d, tag, body, b, fromUE, up); p.refused(d, err) {
 				if up {
 					p.log.Warn("media change refused by the PCRF, passed on", "call_id", d.callID)
 				} else {

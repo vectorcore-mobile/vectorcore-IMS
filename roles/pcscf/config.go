@@ -97,6 +97,19 @@ type Config struct {
 		KeepaliveUDP config.Duration `yaml:"keepalive_udp"`
 		KeepaliveTCP config.Duration `yaml:"keepalive_tcp"`
 	} `yaml:"nat"`
+	Emergency struct {
+		Enabled          *bool             `yaml:"enabled"`
+		Numbers          map[string]string `yaml:"numbers"`
+		URNs             []string          `yaml:"urns"`
+		ECSCF            []string          `yaml:"ecscf"`
+		ResourcePriority *string           `yaml:"resource_priority"`
+		RxNoAnswer       string            `yaml:"rx_no_answer"`
+		Reject           struct {
+			Reason  string  `yaml:"reason"`
+			Action  *string `yaml:"action"`
+			Contact *bool   `yaml:"contact"`
+		} `yaml:"reject"`
+	} `yaml:"emergency"`
 	Diameter struct {
 		LocalFQDN         string          `yaml:"local_fqdn"`
 		LocalRealm        string          `yaml:"local_realm"`
@@ -227,7 +240,8 @@ func (c *Config) Timers() txn.Timers {
 // ProxyConfig returns the proxy settings. Without IPsec no option tags are
 // supported: a phone that demands sec-agree gets 420 (RFC 3261 §16.3 item 5).
 func (c *Config) ProxyConfig() proxy.Config {
-	pc := proxy.Config{TimerC: time.Duration(c.Transactions.TimerC), Schemes: []string{"sip", "tel"}}
+	// "urn": emergency service URNs (RFC 5031, TS 24.229 §5.2.10).
+	pc := proxy.Config{TimerC: time.Duration(c.Transactions.TimerC), Schemes: []string{"sip", "tel", "urn"}}
 	if c.IPsecEnabled() {
 		pc.Supported = []string{"sec-agree"}
 	}
@@ -243,6 +257,7 @@ func (c *Config) Settings() (Settings, error) {
 	}
 	s.RxRegistration = c.Rx.Registration != nil && *c.Rx.Registration
 	s.KeepUDP, s.KeepTCP = time.Duration(c.NAT.KeepaliveUDP), time.Duration(c.NAT.KeepaliveTCP)
+	s.Emergency = c.emergency()
 	if c.Rx.ReleaseWait != nil {
 		s.RxReleaseWait = time.Duration(*c.Rx.ReleaseWait)
 	}
@@ -265,6 +280,29 @@ func (c *Config) Settings() (Settings, error) {
 		s.Core = append(s.Core, a)
 	}
 	return s, s.Validate()
+}
+
+// emergency maps the emergency section; Validate reports what is missing.
+func (c *Config) emergency() Emergency {
+	e := c.Emergency
+	out := Emergency{Enabled: e.Enabled != nil && *e.Enabled, Numbers: map[string]string{}, ECSCF: e.ECSCF,
+		RxNoAnswer: e.RxNoAnswer, Reason: e.Reject.Reason, Contact: e.Reject.Contact != nil && *e.Reject.Contact}
+	for n, u := range e.Numbers {
+		out.Numbers[n] = strings.ToLower(u)
+	}
+	for _, u := range e.URNs {
+		out.URNs = append(out.URNs, strings.ToLower(u))
+	}
+	if e.ResourcePriority != nil {
+		out.ResourcePriority = *e.ResourcePriority
+	}
+	if e.Reject.Action != nil {
+		out.Action = *e.Reject.Action
+	}
+	if !c.RxEnabled() && out.RxNoAnswer == "" {
+		out.RxNoAnswer = rxContinue // not used without Rx
+	}
+	return out
 }
 
 // Resolver returns the DNS client.
@@ -307,6 +345,10 @@ func (c *Config) Validate() error {
 	}
 	if k := time.Duration(c.NAT.KeepaliveTCP); k < time.Second || k%time.Second != 0 || k >= time.Duration(c.SIP.TCPIdleTimeout) {
 		errs = append(errs, errors.New("nat.keepalive_tcp must be whole seconds, at least 1s, and less than sip.tcp_idle_timeout"))
+	}
+	e := c.Emergency
+	if e.Enabled == nil || e.Reject.Contact == nil || e.Reject.Action == nil || e.Enabled != nil && *e.Enabled && e.ResourcePriority == nil {
+		errs = append(errs, errors.New("emergency.enabled, emergency.reject.action and emergency.reject.contact are required, and emergency.resource_priority when enabled"))
 	}
 	if c.ShutdownTimeout <= 0 {
 		errs = append(errs, errors.New("shutdown_timeout must be positive"))

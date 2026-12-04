@@ -22,6 +22,8 @@ import (
 type Hop struct {
 	Dest   transport.Dest
 	Timers txn.Timers
+	// Route, if not nil, replaces the Route list of the request sent to this hop.
+	Route []string
 }
 
 // Request is a received request, after RFC 3261 §16.4.

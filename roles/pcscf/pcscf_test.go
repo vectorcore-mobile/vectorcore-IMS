@@ -95,7 +95,9 @@ func newRig(t *testing.T, change func(*Settings)) *rig {
 	r := &rig{t: t}
 	set := Settings{Addr: self, Host: "pcscf." + home, VisitedNetwork: home, IOI: home,
 		ICSCF: []netip.AddrPort{icscf1, icscf2}, Core: []netip.Addr{sAddr.Addr()},
-		RouteMismatch: routeReject, Timers: timers, DNSTimeout: time.Second}
+		RouteMismatch: routeReject, Timers: timers, DNSTimeout: time.Second,
+		Emergency: Emergency{Numbers: map[string]string{"911": "urn:service:sos"}, URNs: []string{"urn:service:sos", "urn:service:sos.police"},
+			Reason: "no emergency calls here", RxNoAnswer: rxContinue}}
 	if change != nil {
 		change(&set)
 	}
@@ -104,7 +106,7 @@ func newRig(t *testing.T, change func(*Settings)) *rig {
 	if r.p, err = New(set, names{}, log); err != nil {
 		t.Fatal(err)
 	}
-	px, err := proxy.New(proxy.Config{TimerC: 181 * time.Second, Schemes: []string{"sip", "tel"}}, r.p, log)
+	px, err := proxy.New(proxy.Config{TimerC: 181 * time.Second, Schemes: []string{"sip", "tel", "urn"}}, r.p, log)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -110,7 +110,7 @@ func (r *replayRig) Route(req *Request) Decision {
 	if req.Src.Remote.Addr() == r.core.Addr() {
 		to = r.far
 	}
-	return Decision{Hops: []Hop{{transport.Dest{Network: "tcp", Addr: to}, timers}}}
+	return Decision{Hops: []Hop{{Dest: transport.Dest{Network: "tcp", Addr: to}, Timers: timers}}}
 }
 func (r *replayRig) Send(d transport.Dest, b []byte, _ func(error)) {
 	m, err := sip.ParseDatagram(b)

@@ -53,6 +53,7 @@ const (
 	avpSIPForking       uint32 = 523
 	avpCodecData        uint32 = 524
 	avpServiceInfo      uint32 = 527
+	avpServiceURN       uint32 = 525
 )
 
 const (
@@ -120,6 +121,9 @@ type Request struct {
 	Several bool // SIP-Forking-Indication
 	// Signalling asks for news about the signalling path; with UE only.
 	Signalling bool
+	// ServiceURN is the service of an emergency call, such as "sos" or
+	// "sos.police", or "" (TS 29.214 A.1, §5.3.23).
+	ServiceURN string
 }
 
 // Sender sends a request and waits for its answer; diameter.Pool is one.
@@ -323,6 +327,10 @@ func (r Request) serviceAVPs() []*codec.AVP {
 	if r.SIPURI != "" {
 		list = append(list, group(avpSubscriptionID, 0, []*codec.AVP{
 			u32(avpSubscriptionType, 0, subscriptionSIPURI), str(avpSubscriptionData, 0, r.SIPURI)}))
+	}
+	if r.ServiceURN != "" {
+		// TS 29.214 table 5.3.1 — OctetString, M and V set.
+		list = append(list, codec.NewOctetString(avpServiceURN, gpp, codec.FlagMandatory, []byte(r.ServiceURN)))
 	}
 	return list
 }

@@ -219,6 +219,7 @@ type dialog struct {
 	localTag   string // the phone's tag
 	originated bool   // the phone started it
 	icid       string
+	emergency  string // the service URN of an emergency request, or ""
 
 	// Guarded by store.mu.
 	legs    map[string]*leg // by the far side's tag; several after forking

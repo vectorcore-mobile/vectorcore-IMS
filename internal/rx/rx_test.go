@@ -133,3 +133,21 @@ func TestEndWhileWaiting(t *testing.T) {
 		t.Error("not closed")
 	}
 }
+
+// TS 29.214 A.1 — the service of an emergency call goes in Service-URN.
+func TestServiceURN(t *testing.T) {
+	var found *codec.AVP
+	for _, a := range (Request{ServiceURN: "sos.police"}).serviceAVPs() {
+		if a.Code == avpServiceURN {
+			found = a
+		}
+	}
+	if found == nil || found.VendorID != gpp || string(found.Data) != "sos.police" || found.Flags&codec.FlagMandatory == 0 {
+		t.Fatalf("Service-URN %+v", found)
+	}
+	for _, a := range (Request{}).serviceAVPs() {
+		if a.Code == avpServiceURN {
+			t.Error("Service-URN without an emergency call")
+		}
+	}
+}

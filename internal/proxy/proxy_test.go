@@ -73,7 +73,7 @@ func test(t *testing.T, f func(r *rig)) {
 	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
 		r := &rig{t: t}
-		r.d.Hops = []Hop{{transport.Dest{Network: "udp", Addr: hopA}, timers}, {transport.Dest{Network: "udp", Addr: hopB}, timers}}
+		r.d.Hops = []Hop{{Dest: transport.Dest{Network: "udp", Addr: hopA}, Timers: timers}, {Dest: transport.Dest{Network: "udp", Addr: hopB}, Timers: timers}}
 		log := slog.New(slog.DiscardHandler)
 		p, err := New(Config{TimerC: timerC, Schemes: []string{"sip", "tel"}, Supported: []string{"sec-agree"}}, r, log)
 		if err != nil {
@@ -284,6 +284,24 @@ func TestFailover(t *testing.T) {
 		if r.done != 1 {
 			t.Error("OnDone not called")
 		}
+	})
+}
+
+// A hop with its own Route list gets that list, and the next hop gets its own.
+func TestHopRoute(t *testing.T) {
+	test(t, func(r *rig) {
+		r.d.Hops[0].Route = []string{"<sip:a.example;lr>"}
+		r.d.Hops[1].Route = []string{"<sip:b.example;lr>"}
+		r.in(ue, msg("MESSAGE", ""))
+		if got := r.find(hopA, "MESSAGE").Get("Route"); got != "<sip:a.example;lr>" {
+			t.Errorf("first Route %q", got)
+		}
+		r.answer(hopA, "MESSAGE", 503)
+		if got := r.find(hopB, "MESSAGE").Get("Route"); got != "<sip:b.example;lr>" {
+			t.Errorf("second Route %q", got)
+		}
+		r.answer(hopB, "MESSAGE", 200)
+		r.want(ue, "200")
 	})
 }
 
