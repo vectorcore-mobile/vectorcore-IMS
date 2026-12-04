@@ -49,6 +49,11 @@ type RxStatus struct {
 	NoAnswer        uint64 `json:"no_answer"`
 	Aborts          uint64 `json:"aborts"`
 	TerminateFailed uint64 `json:"terminate_failed"`
+	// Restoration requests (TS 29.214 §4.4.7): sent, failed, and answered
+	// without support for P-CSCF restoration.
+	Restores           uint64 `json:"restores"`
+	RestoreFailed      uint64 `json:"restore_failed"`
+	RestoreUnsupported uint64 `json:"restore_unsupported"`
 }
 
 // RTPEngineServer is one media server.
@@ -224,7 +229,8 @@ func (p PCSCF) status() Status {
 	}
 	if p.Rx != nil {
 		c := &p.Rx.Counters
-		s.Rx = RxStatus{true, p.Rx.Open(), c.Requests.Load(), c.Refused.Load(), c.NoAnswer.Load(), c.Aborts.Load(), c.TerminateFailed.Load()}
+		s.Rx = RxStatus{true, p.Rx.Open(), c.Requests.Load(), c.Refused.Load(), c.NoAnswer.Load(), c.Aborts.Load(), c.TerminateFailed.Load(),
+			c.Restores.Load(), c.RestoreFailed.Load(), c.RestoreUnsupported.Load()}
 	}
 	s.RTPEngine.Servers = []RTPEngineServer{}
 	if p.Relay != nil {
@@ -291,6 +297,9 @@ func (p PCSCF) Metrics(w io.Writer) {
 	one("pcscf_rx_no_answer_total", "counter", "AA-Requests without a decision.", "", s.Rx.NoAnswer)
 	one("pcscf_rx_aborts_total", "counter", "Sessions aborted by the PCRF.", "", s.Rx.Aborts)
 	one("pcscf_rx_terminate_failed_total", "counter", "Sessions not closed at the PCRF.", "", s.Rx.TerminateFailed)
+	one("pcscf_rx_restores_total", "counter", "P-CSCF restoration requests sent.", "", s.Rx.Restores)
+	one("pcscf_rx_restore_failed_total", "counter", "P-CSCF restoration requests without a success answer.", "", s.Rx.RestoreFailed)
+	one("pcscf_rx_restore_unsupported_total", "counter", "P-CSCF restoration requests the PCRF does not show support for.", "", s.Rx.RestoreUnsupported)
 	if len(s.Diameter) > 0 {
 		fmt.Fprintf(w, "# HELP pcscf_diameter_peer_open Whether the connection is open.\n# TYPE pcscf_diameter_peer_open gauge\n")
 		for _, d := range s.Diameter {

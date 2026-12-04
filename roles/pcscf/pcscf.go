@@ -56,7 +56,11 @@ type Settings struct {
 	Transcode []string
 	// RxRegistration watches the signalling path of every registration.
 	RxRegistration bool
-	Emergency      Emergency
+	// RxRestoration turns on PCRF-based P-CSCF restoration (TS 23.380 §5.5),
+	// for phones on the access point name APN.
+	RxRestoration bool
+	APN           string
+	Emergency     Emergency
 }
 
 // Validate reports every problem at once.
@@ -761,8 +765,12 @@ func (p *PCSCF) after(m *sip.Message, d *dialog, far string) func() {
 func (p *PCSCF) initialToUE(m *sip.Message, token string) proxy.Decision {
 	reg := p.store.token(token)
 	if reg == nil {
-		// OPEN: TS 24.229 §5.2.6.4.1 asks for 404 when HSS based P-CSCF
-		// restoration is supported. It gives no code for other networks.
+		// TS 24.229 §4.14.2, §5.2.6.4.1 — no binding for the phone (we may have
+		// restarted, or the S-CSCF chose us in place of a P-CSCF that failed):
+		// 404, which lets the S-CSCF start P-CSCF restoration. With PCRF-based
+		// restoration and an IMSI from the S-CSCF, the PCRF is asked first to
+		// make the phone connect again.
+		p.restore(m)
 		return proxy.Decision{Reject: 404, Why: "no phone for this Path"}
 	}
 	p.store.mu.Lock()

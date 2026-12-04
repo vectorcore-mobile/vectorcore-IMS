@@ -27,9 +27,15 @@ const (
 	cmdST uint32 = 275
 )
 
-// AVP codes: TS 29.214 §5.3; RFC 6733 §4.5; RFC 7155 §4.4.10.5; RFC 8506 §8.
+// AVP codes: TS 29.214 §5.3; RFC 6733 §4.5; RFC 7155 §4.2.5, §4.4.10.5; RFC 8506 §8;
+// TS 29.229 §6.3.29-31.
 const (
 	avpFramedIPAddress  uint32 = 8
+	avpCalledStation    uint32 = 30 // RFC 7155 §4.2.5 Called-Station-Id, UTF8String
+	avpRxRequestType    uint32 = 533
+	avpSupportedFeat    uint32 = 628
+	avpFeatureListID    uint32 = 629
+	avpFeatureList      uint32 = 630
 	avpFramedIPv6Prefix uint32 = 97
 	avpTerminationCause uint32 = 295
 	avpSubscriptionID   uint32 = 443
@@ -61,8 +67,14 @@ const (
 	terminationLogout uint32 = 1
 	// RFC 6733 §7.1.5.
 	resultUnknownSession uint32 = 5002
-	// RFC 8506 §8.47 — END_USER_SIP_URI.
+	// RFC 8506 §8.47 — END_USER_SIP_URI, END_USER_IMSI.
 	subscriptionSIPURI uint32 = 2
+	subscriptionIMSI   uint32 = 1
+	// TS 29.214 §5.3.31 — PCSCF_RESTORATION.
+	requestRestoration uint32 = 2
+	// TS 29.214 table 5.4.1.2 — Feature-List-ID 2, bit 0: PCSCF-Restoration-Enhancement.
+	featureListRestoration uint32 = 2
+	featureRestoration     uint32 = 1 << 0
 	// TS 29.214 §5.3.22 — SEVERAL_DIALOGUES.
 	severalDialogues uint32 = 1
 	// TS 29.214 §5.3.12 — RTCP, AF_SIGNALLING.
@@ -170,6 +182,10 @@ var ErrEnded = errors.New("rx: session ended")
 // Counters are totals since start.
 type Counters struct {
 	Requests, Refused, NoAnswer, Aborts, TerminateFailed atomic.Uint64
+	// Restores counts restoration requests; RestoreFailed those with no
+	// success answer; RestoreUnsupported those whose answer did not show the
+	// PCSCF-Restoration-Enhancement feature.
+	Restores, RestoreFailed, RestoreUnsupported atomic.Uint64
 }
 
 // Client opens sessions and answers requests from the server.
@@ -561,4 +577,83 @@ func (c *Client) Handle(req *codec.Message) *codec.Message {
 		c.log.Warn("rx notification ignored", "session", id, "known", s != nil, "actions", actions)
 	}
 	return ans.Build()
+}
+
+// ErrNotSupported means the PCRF answered a restoration request without
+// showing that it supports P-CSCF restoration.
+var ErrNotSupported = errors.New("rx: the PCRF does not show support for P-CSCF restoration")
+
+// Restore asks the PCRF to make the phone with this IMSI on this APN connect
+// again, so that it registers again (TS 29.214 §4.4.7; TS 23.380 §5.5.2 step
+// 5). The request keeps no session at the PCRF. It returns nil, *Refused,
+// ErrNoAnswer or ErrNotSupported.
+//
+// The phone's IP address is not known: there is no registration for it.
+// §4.4.7 then asks for the IMSI and the APN.
+func (c *Client) Restore(imsi, apn string) error {
+	c.Restores.Add(1)
+	s := c.NewSession(nil)
+	m := s.base(cmdAA).Add(
+		// TS 29.214 table 5.3.1 — Rx-Request-Type: V set, M not set.
+		codec.NewUint32(avpRxRequestType, gpp, 0, requestRestoration),
+		// §4.4.7 — the PCRF keeps no state for this request.
+		u32(codec.CodeAuthSessionState, 0, codec.AuthSessionStateNoStateMaintained),
+		group(avpSubscriptionID, 0, []*codec.AVP{u32(avpSubscriptionType, 0, subscriptionIMSI), str(avpSubscriptionData, 0, imsi)}),
+		str(avpCalledStation, 0, apn),
+		// §5.4.1 — the features we support, M not set, so that a PCRF
+		// without them still answers. TS 29.229 table 6.3.1: Feature-List-ID
+		// and Feature-List never have M.
+		features(featureListRestoration, featureRestoration),
+	).Build()
+	ans, err := s.request(m)
+	if err != nil {
+		c.RestoreFailed.Add(1)
+		return ErrNoAnswer
+	}
+	if code := result(ans); code/1000 != 2 {
+		c.RestoreFailed.Add(1)
+		return &Refused{Code: code}
+	}
+	// §5.4.1 — the answer lists the features both sides support.
+	if supported(ans, featureListRestoration)&featureRestoration == 0 {
+		c.RestoreUnsupported.Add(1)
+		return ErrNotSupported
+	}
+	return nil
+}
+
+// features is a Supported-Features AVP (TS 29.229 §6.3.29) for 3GPP features.
+func features(list, bits uint32) *codec.AVP {
+	a, _ := codec.NewGrouped(avpSupportedFeat, gpp, 0, []*codec.AVP{
+		u32(codec.CodeVendorID, 0, gpp),
+		codec.NewUint32(avpFeatureListID, gpp, 0, list),
+		codec.NewUint32(avpFeatureList, gpp, 0, bits),
+	})
+	return a
+}
+
+// supported returns the Feature-List of a feature list in an answer, or 0.
+func supported(m *codec.Message, list uint32) uint32 {
+	for _, a := range m.AVPs {
+		if a.Code != avpSupportedFeat || a.VendorID != gpp {
+			continue
+		}
+		inner, err := codec.DecodeGrouped(a)
+		if err != nil {
+			continue
+		}
+		var id, bits uint32
+		for _, x := range inner {
+			switch {
+			case x.Code == avpFeatureListID && x.VendorID == gpp:
+				id, _ = x.Uint32()
+			case x.Code == avpFeatureList && x.VendorID == gpp:
+				bits, _ = x.Uint32()
+			}
+		}
+		if id == list {
+			return bits
+		}
+	}
+	return 0
 }

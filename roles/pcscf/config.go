@@ -84,6 +84,8 @@ type Config struct {
 		Registration  *bool            `yaml:"registration"`
 		RetryInterval config.Duration  `yaml:"retry_interval"`
 		RetryFor      *config.Duration `yaml:"retry_for"`
+		Restoration   *bool            `yaml:"restoration"`
+		APN           string           `yaml:"apn"`
 	} `yaml:"rx"`
 	RTPEngine struct {
 		Enabled      *bool           `yaml:"enabled"`
@@ -263,6 +265,7 @@ func (c *Config) Settings() (Settings, error) {
 		s.Transcode = c.RTPEngine.Codecs
 	}
 	s.RxRegistration = c.Rx.Registration != nil && *c.Rx.Registration
+	s.RxRestoration, s.APN = c.Rx.Restoration != nil && *c.Rx.Restoration, c.Rx.APN
 	s.KeepUDP, s.KeepTCP = time.Duration(c.NAT.KeepaliveUDP), time.Duration(c.NAT.KeepaliveTCP)
 	s.Emergency = c.emergency()
 	if c.Rx.ReleaseWait != nil {
@@ -450,6 +453,9 @@ func (c *Config) validateRx() error {
 	}
 	if c.Rx.Registration == nil {
 		errs = append(errs, errors.New("rx.registration must be true or false"))
+	}
+	if c.Rx.Restoration == nil || *c.Rx.Restoration && c.Rx.APN == "" {
+		errs = append(errs, errors.New("rx.restoration must be true or false, and rx.apn is needed when it is true"))
 	}
 	if c.Rx.RetryFor == nil || *c.Rx.RetryFor < 0 || c.Rx.RetryInterval <= 0 {
 		errs = append(errs, errors.New("rx.retry_for must be 0s or more, and rx.retry_interval positive"))

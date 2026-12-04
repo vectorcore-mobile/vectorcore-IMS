@@ -101,7 +101,10 @@ func fromUE(m *sip.Message) {
 func noEarlyMedia(m *sip.Message) { m.Del("P-Early-Media") }
 
 // toUE cleans a request or response for a phone (TS 24.229 §5.2.1).
+// Restoration-Info may hold the IMSI, which goes only to trusted entities, and
+// the phone is not one (§4.4.16, §7.2.11.6; §5.2.6.4.1 removes it too).
 func toUE(m *sip.Message) {
+	m.Del("Restoration-Info")
 	m.Del("P-Charging-Function-Addresses")
 	m.Del("P-Charging-Vector")
 	m.Del("P-Media-Authorization")

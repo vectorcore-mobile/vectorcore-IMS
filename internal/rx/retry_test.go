@@ -18,6 +18,7 @@ type script struct {
 	results []uint32
 	got     []*codec.Message
 	down    bool
+	extra   []*codec.AVP // added to every answer
 }
 
 func (s *script) Up() bool { s.mu.Lock(); defer s.mu.Unlock(); return !s.down }
@@ -34,7 +35,7 @@ func (s *script) Request(_ context.Context, m *codec.Message) (*codec.Message, e
 	if code == 0 {
 		return nil, errors.New("no peer")
 	}
-	return codec.NewAnswer(m).Add(u32(codec.CodeResultCode, 0, code)).Build(), nil
+	return codec.NewAnswer(m).Add(u32(codec.CodeResultCode, 0, code)).Add(s.extra...).Build(), nil
 }
 
 // opened returns a session the server knows, with the script reset.

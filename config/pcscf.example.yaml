@@ -64,6 +64,11 @@ rx:                        # tells the PCRF about calls, so that they get a voic
   registration: true       # also ask the PCRF to report when a phone's signalling bearer is lost
   retry_interval: 30s      # a call's end the PCRF did not confirm is sent again this often,
   retry_for: 10m           # for this long, so the PCRF can free the voice bearer; 0s: never
+  # true: a call for a phone we don't know, carrying its IMSI from the S-CSCF, makes us ask
+  # the PCRF to reconnect the phone so it registers again (TS 23.380 5.5). Needs a PCRF
+  # that supports it; the status page counts answers that show no support.
+  restoration: false
+  apn: ims                 # the phones' IMS access point name, sent with the IMSI
 
 nat:                       # phones behind a NAT between the PGW and us (TS 24.229 annex F)
   keepalive_udp: 29s       # keep-alive frequency offered on UDP; RFC 5626 §4.4.2 uses 24-29 s

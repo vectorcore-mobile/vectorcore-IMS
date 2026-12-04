@@ -23,6 +23,7 @@ fuzz:
 	go test -run xxx -fuzz FuzzMedia -fuzztime 30s ./roles/pcscf
 	go test -run xxx -fuzz FuzzReginfo -fuzztime 30s ./roles/pcscf
 	go test -run xxx -fuzz FuzzEmergencyMatch -fuzztime 30s ./roles/pcscf
+	go test -run xxx -fuzz FuzzRestorationIMSI -fuzztime 30s ./roles/pcscf
 	go test -run xxx -fuzz FuzzParse -fuzztime 30s ./internal/sdp
 	go test -run xxx -fuzz FuzzParse -fuzztime 30s ./internal/secagree
 	go test -run xxx -fuzz FuzzMerge -fuzztime 30s ./internal/sdp
