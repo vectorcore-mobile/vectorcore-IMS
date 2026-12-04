@@ -50,6 +50,7 @@ func TestExampleConfig(t *testing.T) {
 		"long wait":     strings.Replace(s, "answer_timeout: 3s", "answer_timeout: 32s", 1),
 		"no transport":  strings.Replace(s, "transport: tcp", "transport: udp", 1),
 		"no answer":     strings.Replace(s, "no_answer: reject", "no_answer: maybe", 1),
+		"no watch":      strings.Replace(s, "  registration: true", "", 1),
 		"no wait":       strings.Replace(s, "  release_wait: 0s", "", 1),
 	} {
 		if load(bad) == nil {

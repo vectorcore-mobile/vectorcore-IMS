@@ -76,6 +76,7 @@ type Config struct {
 		AnswerTimeout config.Duration  `yaml:"answer_timeout"`
 		NoAnswer      string           `yaml:"no_answer"`
 		ReleaseWait   *config.Duration `yaml:"release_wait"`
+		Registration  *bool            `yaml:"registration"`
 	} `yaml:"rx"`
 	Diameter struct {
 		LocalFQDN         string          `yaml:"local_fqdn"`
@@ -198,6 +199,7 @@ func (c *Config) ProxyConfig() proxy.Config {
 func (c *Config) Settings() (Settings, error) {
 	s := Settings{Host: c.IMS.Host, VisitedNetwork: c.IMS.VisitedNetwork, IOI: c.IMS.IOI, ICSCFURI: c.IMS.ICSCFURI,
 		RouteMismatch: c.IMS.RouteMismatch, RxNoAnswer: c.Rx.NoAnswer, Timers: c.Timers(), DNSTimeout: time.Duration(c.IMS.DNSTimeout)}
+	s.RxRegistration = c.Rx.Registration != nil && *c.Rx.Registration
 	if c.Rx.ReleaseWait != nil {
 		s.RxReleaseWait = time.Duration(*c.Rx.ReleaseWait)
 	}
@@ -305,6 +307,9 @@ func (c *Config) validateRx() error {
 	}
 	if c.Rx.ReleaseWait == nil || *c.Rx.ReleaseWait < 0 {
 		errs = append(errs, errors.New("rx.release_wait must be 0s or more"))
+	}
+	if c.Rx.Registration == nil {
+		errs = append(errs, errors.New("rx.registration must be true or false"))
 	}
 	// A response waits for the PCRF; the other side gives up after 64*T1
 	// (RFC 3261 §17.1.2.2 timer F).

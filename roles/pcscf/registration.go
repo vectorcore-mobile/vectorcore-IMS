@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"vectorcore-ims/internal/rx"
 	"vectorcore-ims/internal/sip"
 	"vectorcore-ims/internal/transport"
 )
@@ -33,7 +34,9 @@ type registration struct {
 	sub          *subscription
 	sets         []*saSet // IPsec; cur is used to send, next was not used yet
 	cur, next    *saSet
-	signedOff    bool // deregistered; kept until the last transaction is over
+	signal       *rx.Session // signalling path; nil when not watched
+	lost         bool        // the signalling bearer is lost
+	signedOff    bool        // deregistered; kept until the last transaction is over
 }
 
 // store holds all registrations and the calls that belong to them.
@@ -131,6 +134,7 @@ func (s *store) signOff(r *registration, wait time.Duration) {
 	defer s.mu.Unlock()
 	if !r.removed {
 		r.signedOff = true
+		r.endSignal() // TS 29.214 A.4
 		s.log.Info("phone signed off", "reg", short(r.token), "remote", r.source)
 		s.expire(r, wait)
 	}
@@ -152,6 +156,7 @@ func (s *store) remove(r *registration, why string) {
 		return
 	}
 	r.removed = true
+	r.endSignal()
 	s.log.Info("registration ended", "reg", short(r.token), "remote", r.source, "why", why)
 	if r.expiry != nil {
 		r.expiry.Stop()
@@ -170,6 +175,14 @@ func (s *store) remove(r *registration, why string) {
 	}
 	if s.byAddr[r.addr] == r {
 		delete(s.byAddr, r.addr)
+	}
+}
+
+// endSignal closes the signalling path session. Caller holds store.mu.
+func (r *registration) endSignal() {
+	if r.signal != nil {
+		r.signal.End() // does not block
+		r.signal = nil
 	}
 }
 
@@ -202,7 +215,7 @@ type dialog struct {
 	// Calls only.
 	media     *callMedia // set before the dialog is added; nil without Rx
 	cseq      uint32     // last CSeq sent by the phone
-	abort     func(code int)
+	abort     func(code int, reason string)
 	lost      *time.Timer // the PCRF aborted the session
 	releasing bool        // we are ending the call
 }

@@ -58,6 +58,7 @@ rx:                        # tells the PCRF about calls, so that they get a voic
   answer_timeout: 3s       # a call waits this long for the PCRF
   no_answer: reject        # reject or continue the call when no PCRF gives a decision
   release_wait: 0s         # after the PCRF aborts a call, wait this long before hanging up
+  registration: true       # also ask the PCRF to report when a phone's signalling bearer is lost
 
 diameter:
   local_fqdn: pcscf.ims.example.net

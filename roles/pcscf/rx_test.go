@@ -76,12 +76,16 @@ func (p *pcrf) abort(m *codec.Message) *codec.Message {
 }
 
 func newRxRig(t *testing.T, noAnswer string) (*rig, *pcrf) {
-	r := newRig(t, func(s *Settings) { s.RxNoAnswer, s.RxReleaseWait = noAnswer, time.Second })
+	return rxRig(t, func(s *Settings) { s.RxNoAnswer, s.RxReleaseWait = noAnswer, time.Second }, &pcrf{code: 2001})
+}
+
+func rxRig(t *testing.T, change func(*Settings), f *pcrf) (*rig, *pcrf) {
+	r := newRig(t, change)
 	c, err := rx.New(rx.Config{LocalFQDN: "pcscf", LocalRealm: "ims", DestinationRealm: "epc", AnswerTimeout: 3 * time.Second}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &pcrf{code: 2001, c: c}
+	f.c = c
 	c.Attach(f)
 	if err := r.p.UseRx(c); err != nil {
 		t.Fatal(err)
@@ -356,7 +360,7 @@ func TestRxAbortWhileRinging(t *testing.T) {
 		time.Sleep(1100 * time.Millisecond)
 		synctest.Wait()
 		out := callOnly(r.take())
-		if r.to(out, phone).StatusCode != 500 || r.to(out, sAddr).Method != "CANCEL" {
+		if c := r.to(out, sAddr); r.to(out, phone).StatusCode != 500 || c.Method != "CANCEL" || c.Get("Reason") != "SIP;cause=503" {
 			t.Error("not cancelled")
 		}
 		f.expect(t, 1, 1)

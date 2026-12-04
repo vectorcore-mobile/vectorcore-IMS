@@ -12,10 +12,11 @@
 | Only listed core servers are trusted or reached | - (not compared) | local policy |
 | Rx filters carry no source port; RTCP is its own Media-Sub-Component | Source ports; RTP and RTCP in one | TS 29.213 table 6.2.2 |
 | A cancelled or failed call closes its Rx session | Not seen | TS 29.214 §4.4.4 |
-| No Rx session for a registration | Opens one (two for one phone) | TS 29.214 A.4, A.8: optional |
 | No Authorization-Lifetime, Session-Timeout, Reservation-Priority | Sends them | TS 29.214 §5.6.1: not in the AA-Request or optional |
 | Bandwidth only from b=AS | Fixed values when absent | TS 29.213 table 6.2.1 |
-| Asks for no Specific-Action | Asks for seven | TS 29.214 §4.4.1: optional |
+| Calls: asks for no Specific-Action | Asks for seven | TS 29.214 §4.4.1: optional |
 | Know a phone by its IP address only | - (not compared) | TS 33.203 §N.2.1.1 NOTE 5 |
 | IPsec: list every suite in Security-Server, with q | One suite, chosen for the phone | RFC 3329 §2.3.1, TS 33.203 §7.2 |
 | IPsec: 4 associations per set | Tries to add 8 | TS 33.203 §7.1 |
+| Registration Rx: after the 200, one session, a refusal does not matter | Before each REGISTER is passed on, 403 on refusal | TS 29.213 §B.1 |
+| Registration Rx: no signalling flows, only loss and release of bearer | Flows and six Specific-Actions | TS 29.214 §4.4.5 |

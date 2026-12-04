@@ -64,10 +64,23 @@ const (
 	subscriptionSIPURI uint32 = 2
 	// TS 29.214 §5.3.22 — SEVERAL_DIALOGUES.
 	severalDialogues uint32 = 1
-	// TS 29.214 §5.3.12 — RTCP.
-	flowUsageRTCP uint32 = 1
+	// TS 29.214 §5.3.12 — RTCP, AF_SIGNALLING.
+	flowUsageRTCP         uint32 = 1
+	flowUsageAFSignalling uint32 = 2
 	// TS 29.214 §5.3.25 — FINAL_SERVICE_INFORMATION.
 	finalServiceInfo uint32 = 0
+)
+
+// Specific-Action values, TS 29.214 §5.3.13.
+const (
+	LossOfBearer    uint32 = 2
+	ReleaseOfBearer uint32 = 4
+)
+
+// Abort-Cause values, TS 29.214 §5.3.1.
+const (
+	BearerReleased              uint32 = 0
+	InsufficientBearerResources uint32 = 2
 )
 
 // FlowStatus values, TS 29.214 §5.3.11.
@@ -105,6 +118,8 @@ type Request struct {
 	AppID   string // AF-Application-Identifier, or ""
 	Media   []Media
 	Several bool // SIP-Forking-Indication
+	// Signalling asks for news about the signalling path; with UE only.
+	Signalling bool
 }
 
 // Sender sends a request and waits for its answer; diameter.Pool is one.
@@ -192,6 +207,7 @@ type Session struct {
 	c       *Client
 	id      string
 	aborted func(cause uint32)
+	event   func(actions []uint32)
 
 	// mu is held while a request waits for its answer.
 	// TS 29.214 §4.4.2, §4.4.4 — the next one is sent only after that.
@@ -209,6 +225,10 @@ type Session struct {
 func (c *Client) NewSession(aborted func(cause uint32)) *Session {
 	return &Session{c: c, id: codec.NewSessionID(c.cfg.LocalFQDN), aborted: aborted}
 }
+
+// OnEvent sets what is called when the server reports events (RAR). It must be
+// called before the first request.
+func (s *Session) OnEvent(f func(actions []uint32)) { s.event = f }
 
 func (s *Session) isEnded() bool {
 	s.state.Lock()
@@ -277,7 +297,18 @@ func (m Media) avps() *codec.AVP {
 	return group(avpMediaComponent, gpp, list)
 }
 
-func (r Request) avps() []*codec.AVP {
+// signallingAVPs is TS 29.214 §4.4.5: nothing else is used in the component.
+// §5.6.1 — Specific-Action comes as often as needed.
+func signallingAVPs() []*codec.AVP {
+	sub := group(avpMediaSub, gpp, []*codec.AVP{u32(avpFlowNumber, gpp, 0), u32(avpFlowUsage, gpp, flowUsageAFSignalling)})
+	return []*codec.AVP{
+		group(avpMediaComponent, gpp, []*codec.AVP{u32(avpMediaNumber, gpp, 0), sub}),
+		u32(avpSpecificAction, gpp, LossOfBearer),
+		u32(avpSpecificAction, gpp, ReleaseOfBearer),
+	}
+}
+
+func (r Request) serviceAVPs() []*codec.AVP {
 	var list []*codec.AVP
 	if r.AppID != "" {
 		list = append(list, str(avpAFApplicationID, gpp, r.AppID))
@@ -292,6 +323,16 @@ func (r Request) avps() []*codec.AVP {
 	if r.SIPURI != "" {
 		list = append(list, group(avpSubscriptionID, 0, []*codec.AVP{
 			u32(avpSubscriptionType, 0, subscriptionSIPURI), str(avpSubscriptionData, 0, r.SIPURI)}))
+	}
+	return list
+}
+
+func (r Request) avps() []*codec.AVP {
+	var list []*codec.AVP
+	if r.Signalling {
+		list = signallingAVPs()
+	} else {
+		list = r.serviceAVPs()
 	}
 	// TS 29.214 §4.4.1 — the full address of the UE.
 	if a := r.UE.Unmap(); a.Is4() {
@@ -458,12 +499,16 @@ func (c *Client) Handle(req *codec.Message) *codec.Message {
 		}
 		return ans.Build()
 	}
-	// No Specific-Action is asked for, so no RAR is expected.
 	var actions []uint32
 	for _, a := range req.FindAVPs(avpSpecificAction, gpp) {
 		v, _ := a.Uint32()
 		actions = append(actions, v)
 	}
-	c.log.Warn("rx notification ignored", "session", id, "known", s != nil, "actions", actions)
+	if s != nil && s.event != nil {
+		c.log.Info("rx notification", "session", id, "actions", actions)
+		go s.event(actions) // TS 29.214 §4.4.6.3 — the answer goes first
+	} else {
+		c.log.Warn("rx notification ignored", "session", id, "known", s != nil, "actions", actions)
+	}
 	return ans.Build()
 }

@@ -14,25 +14,26 @@ type respContext struct {
 	tx     *txn.Server
 	invite bool
 
-	mu          sync.Mutex
-	d           Decision
-	msg         *sip.Message // ready except for Via
-	next        int          // index of the next hop to try
-	client      *txn.Client
-	timers      txn.Timers
-	provisional bool // the current hop sent a provisional
-	wantCancel  bool
-	byCaller    bool // the caller asked for the cancel
-	cancelSent  bool
-	done        bool
-	lastErr     error
-	timerC      *time.Timer
-	giveUp      *time.Timer
-	answered    bool           // a 2xx is being passed on
-	aborted     bool           // given up by the role
-	held        []*sip.Message // responses waiting for Hold
-	heldFor     []int          // and the hop each belongs to
-	holding     bool
+	mu           sync.Mutex
+	d            Decision
+	msg          *sip.Message // ready except for Via
+	next         int          // index of the next hop to try
+	client       *txn.Client
+	timers       txn.Timers
+	provisional  bool // the current hop sent a provisional
+	wantCancel   bool
+	byCaller     bool // the caller asked for the cancel
+	cancelSent   bool
+	done         bool
+	lastErr      error
+	timerC       *time.Timer
+	giveUp       *time.Timer
+	answered     bool           // a 2xx is being passed on
+	aborted      bool           // given up by the role
+	cancelReason string         // Reason of our CANCEL
+	held         []*sip.Message // responses waiting for Hold
+	heldFor      []int          // and the hop each belongs to
+	holding      bool
 }
 
 func (c *respContext) run(m *sip.Message, d Decision) {
@@ -60,13 +61,13 @@ func (c *respContext) run(m *sip.Message, d Decision) {
 }
 
 // abort gives the request up (Decision.Started, Decision.Hold).
-func (c *respContext) abort(code int) {
+func (c *respContext) abort(code int, reason string) {
 	c.mu.Lock()
 	if c.done || c.answered {
 		c.mu.Unlock()
 		return
 	}
-	c.aborted, c.wantCancel = true, true
+	c.aborted, c.wantCancel, c.cancelReason = true, true, reason
 	cl := c.client
 	if c.invite && c.provisional {
 		c.sendCancel() // RFC 3261 §9.1
@@ -177,7 +178,11 @@ func (c *respContext) sendCancel() {
 	}
 	c.cancelSent = true
 	cl := c.client
-	_, err := c.p.layer.Send(txn.CancelFor(cl.Request()), cl.Dest(), c.timers,
+	m := txn.CancelFor(cl.Request())
+	if c.cancelReason != "" {
+		m.Add("Reason", c.cancelReason)
+	}
+	_, err := c.p.layer.Send(m, cl.Dest(), c.timers,
 		txn.Callbacks{Response: func(*sip.Message) {}, Failed: func(error) {}})
 	if err != nil {
 		c.p.log.Warn("cancel not sent", "err", err)
@@ -250,7 +255,7 @@ func (c *respContext) drain() {
 					c.cancelSent = true // too late to cancel
 					c.mu.Unlock()
 				}
-				c.abort(code)
+				c.abort(code, "")
 			}
 		}
 		c.handle(n, r)

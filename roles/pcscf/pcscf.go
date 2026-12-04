@@ -46,6 +46,8 @@ type Settings struct {
 	// With Rx only.
 	RxNoAnswer    string
 	RxReleaseWait time.Duration
+	// RxRegistration watches the signalling path of every registration.
+	RxRegistration bool
 }
 
 // Validate reports every problem at once.
@@ -418,6 +420,9 @@ func (p *PCSCF) registered(reg *registration, r *sip.Message, all bool, sr *secR
 	// §5.2.3 — once, after the first 200. Not for emergency registrations.
 	added := p.store.save(reg, serviceRoute, ids, life)
 	p.adopt(sr, reg.addr, life)
+	if _, sos := reg.contact.Params.Get("sos"); !sos { // TS 29.214 A.4 NOTE 2
+		p.watchSignalling(reg)
+	}
 	if added != nil {
 		if _, sos := reg.contact.Params.Get("sos"); !sos {
 			go p.subscribe(added)
@@ -515,7 +520,7 @@ func (p *PCSCF) startDialog(d *dialog, dec *proxy.Decision, routes func(*sip.Mes
 	// TS 24.229 §5.2.6.3.3 5), §5.2.6.4.3 4) and 5) — our address with its port.
 	dec.RecordRoute = p.recordRoute(d, !d.originated)
 	if d.media != nil {
-		dec.Started = func(abort func(int)) {
+		dec.Started = func(abort func(int, string)) {
 			p.store.mu.Lock()
 			d.abort = abort
 			p.store.mu.Unlock()
@@ -646,6 +651,12 @@ func (p *PCSCF) initialToUE(m *sip.Message, token string) proxy.Decision {
 		// OPEN: TS 24.229 §5.2.6.4.1 asks for 404 when HSS based P-CSCF
 		// restoration is supported. It gives no code for other networks.
 		return proxy.Decision{Reject: 404, Why: "no phone for this Path"}
+	}
+	p.store.mu.Lock()
+	lost := reg.lost
+	p.store.mu.Unlock()
+	if lost {
+		return proxy.Decision{Reject: 500, Why: "signalling bearer is lost"} // §5.2.6.4.3 1), §5.2.6.4.7 1)
 	}
 	icid, ioi := chargingParam(m, "icid-value"), chargingParam(m, "orig-ioi")
 	called, service, contact := m.Get("P-Called-Party-ID"), m.Get("P-Asserted-Service"), m.Get("Contact")

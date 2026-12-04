@@ -89,3 +89,47 @@ func TestOverDiameter(t *testing.T) {
 		t.Error("used after its end")
 	}
 }
+
+type slowServer struct {
+	release chan struct{}
+	got     chan uint32
+}
+
+func (s slowServer) Request(_ context.Context, m *codec.Message) (*codec.Message, error) {
+	s.got <- m.Header.CommandCode
+	if m.Header.CommandCode == cmdAA {
+		<-s.release
+	}
+	return codec.NewAnswer(m).Add(codec.NewUint32(codec.CodeResultCode, 0, 0x40, 2001)).Build(), nil
+}
+
+// A session that ends before its answer came is still closed, after the answer
+// (TS 29.214 §4.4.4). End does not block meanwhile.
+func TestEndWhileWaiting(t *testing.T) {
+	c, err := New(Config{"af", "r", "epc", time.Minute}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := slowServer{make(chan struct{}), make(chan uint32, 5)}
+	c.Attach(s)
+	x := c.NewSession(nil)
+	done := make(chan error, 1)
+	go func() { done <- x.Authorize(Request{UE: netip.MustParseAddr("198.18.0.1"), Signalling: true}) }()
+	if <-s.got != cmdAA {
+		t.Fatal("no AA-Request")
+	}
+	x.End()
+	if len(s.got) != 0 {
+		t.Error("closed before the answer")
+	}
+	close(s.release)
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c.Wait(ctx)
+	if len(s.got) != 1 || <-s.got != cmdST || c.Open() != 0 {
+		t.Error("not closed")
+	}
+}

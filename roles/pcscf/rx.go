@@ -23,7 +23,7 @@ const (
 )
 
 // OPEN: not done, because optional ("may"):
-//   - TS 29.214 A.4, A.8 — Rx for the signalling path of a registration.
+//   - TS 29.214 A.8 — signalling flow information for a registration.
 //   - TS 29.214 A.1 — AA-Request for an offer alone.
 //   - TS 29.214 A.2.1, A.2.2 — closing the gates before the 200.
 //   - TS 29.214 §4.4.1 — AF-Charging-Identifier. With the ICID as its value, two
@@ -253,7 +253,7 @@ func (p *PCSCF) release(d *dialog) {
 		p.store.mu.Unlock()
 		if abort != nil {
 			p.log.Warn("call being set up is cancelled", "call_id", d.callID)
-			abort(500) // §5.2.8.1.1
+			abort(500, "SIP;cause=503") // §5.2.8.1.1 1) b)
 		}
 		return
 	}

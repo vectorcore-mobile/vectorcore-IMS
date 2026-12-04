@@ -13,7 +13,7 @@
 | TS 23.167 | V17.2.0 |
 | TS 29.514 | V17.16.0 |
 
-Implemented for Rx: TS 29.214 §4.4.1, §4.4.2, §4.4.4, §4.4.6.1, §4.4.6.2, §5.3, §5.5, §5.6 and Annex A.1, A.2.0, A.3;
+Implemented for Rx: TS 29.214 §4.4.1, §4.4.2, §4.4.4, §4.4.5, §4.4.6.1, §4.4.6.2, §4.4.6.3, §5.3, §5.5, §5.6 and Annex A.1, A.2.0, A.3, A.4 (TS 29.213 §B.1);
 TS 29.213 §6.2 (UDP media); TS 24.229 §5.2.7.2, §5.2.8.1 (release by the P-CSCF).
 
 IPsec: TS 33.203 §7.1, §7.2, §7.4, Annex H and I; TS 24.229 §5.2.2.2; RFC 3329 (`internal/secagree`, `internal/xfrm/transport.go`, `roles/pcscf/ipsec.go`).

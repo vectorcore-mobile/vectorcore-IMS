@@ -51,8 +51,9 @@ type Decision struct {
 	// request was given up. It must acknowledge and end that dialog.
 	Abandoned func(m *sip.Message)
 	// Started gets a function that gives the request up with a code. It does
-	// nothing once the request has finished.
-	Started func(abort func(code int))
+	// nothing once the request has finished. reason, if not empty, is the Reason
+	// (RFC 3326) of the CANCEL.
+	Started func(abort func(code int, reason string))
 	// TryNext reports whether a final response means: try the next hop.
 	// A 503 always does.
 	TryNext func(code int) bool
