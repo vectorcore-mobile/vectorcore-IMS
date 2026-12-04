@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/netip"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -570,4 +571,42 @@ func TestIPsecShared(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The Sonim XP5800 gives up after a 401 that lists AES-GCM, which it does not
+// offer, and goes on when the list has only suites it offers (docs/quirks.md).
+// This replays its real REGISTER and the I-CSCF's real 401.
+// pcap: testdata/pcaps/volte-sonim-ipsec-gcm-gives-up.pcap frames 1-10 (it starts over)
+// pcap: testdata/pcaps/volte-sonim-ipsec-shared-suites.pcap frames 1-6 (it goes on)
+func TestSonimSharedSuites(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newSecRig(t)
+		msgs, src, network := load(t, "volte-sonim-ipsec-gcm-gives-up.pcap")
+		if !strings.Contains(msgs[0].Get("User-Agent"), "SONIM_XP5800") {
+			t.Fatal("not the Sonim's REGISTER")
+		}
+		fwd := r.to(r.at(src[0], 5060, network[0], msgs[0]), icscf1)
+		challenge := msgs[3].Clone()
+		v, _ := fwd.List("Via")
+		challenge.SetList("Via", v)
+		c := r.to(r.in(src[3], network[3], challenge), netip.AddrPortFrom(src[0].Addr(), 5060))
+		got, _ := c.List("Security-Server")
+		if c.StatusCode != 401 || len(got) != 2 {
+			t.Fatalf("%d %v", c.StatusCode, got)
+		}
+		// The suites of the 401 in the capture where the phone went on.
+		good, _, _ := load(t, "volte-sonim-ipsec-shared-suites.pcap")
+		want, _ := good[4].List("Security-Server")
+		suite := regexp.MustCompile(`q=[0-9.]+;alg=[^;]+;ealg=[^;]+`)
+		for i := range want {
+			if g, w := suite.FindString(got[i]), suite.FindString(want[i]); g == "" || g != w {
+				t.Errorf("suite %d: %q, want %q", i, g, w)
+			}
+		}
+		// In the other capture, our 401 listed AES-GCM and the phone started over.
+		bad, _ := msgs[4].List("Security-Server")
+		if !strings.Contains(bad[0], "ealg=aes-gcm") || msgs[5].Method != "REGISTER" || msgs[5].Get("Authorization") != msgs[0].Get("Authorization") {
+			t.Error("capture is not the one described")
+		}
+	})
 }

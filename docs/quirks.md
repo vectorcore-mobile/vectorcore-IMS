@@ -15,5 +15,9 @@ Each one needs an evidence pcap (CLAUDE.md §5).
 - Risk: if a phone's first message is cut to weaker suites on the way, the phone no
   longer sees the stronger ones in our list. The phone repeats its real list under
   IPsec and a difference is refused, so this relies on the integrity algorithm.
-- Evidence: lab captures of 2026-12-04, failing and working. Not in `testdata/pcaps/`
-  yet: they need anonymising first (CLAUDE.md §6).
+- Evidence: lab captures of 2026-12-04, anonymised, SIP only:
+  `testdata/pcaps/volte-sonim-ipsec-gcm-gives-up.pcap` (our 401 lists AES-GCM; the
+  phone starts over three times) and `testdata/pcaps/volte-sonim-ipsec-shared-suites.pcap`
+  (only shared suites; its protected REGISTER follows). The TCP close after each 401
+  is in the original captures only.
+- Test: `TestSonimSharedSuites` in `roles/pcscf/ipsec_test.go` replays the phone's REGISTER.

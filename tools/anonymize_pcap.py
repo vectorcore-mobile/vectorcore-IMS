@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Write an anonymised, SIP-only copy of a capture.
 
-    python3 -I tools/anonymize_pcap.py in.pcap out.pcap [OLD=NEW ...]
+    python3 -I tools/anonymize_pcap.py in.pcap out.pcap [OLD=NEW ...] [ng=PORT]
 
 OLD=NEW replaces an address prefix, for example 10.1.2.=198.18.2. ; every other
-address gets a random one.
+address gets a random one. ng=PORT also keeps rtpengine control messages
+(bencode over UDP to or from that port), with every string scrubbed like SIP.
 
 Keeps only SIP over UDP and TCP on IPv4. Each SIP message becomes one packet,
 so nothing can hide across a TCP segment boundary. All other packets (Diameter,
@@ -16,6 +17,7 @@ import hashlib, hmac, os, re, struct, sys
 
 KEY = os.urandom(32)
 NETS = []  # (old prefix, new prefix)
+NG = set()  # rtpengine control ports
 START = re.compile(rb'(?:[A-Z]+ [^\r\n ]+ SIP/2\.0|SIP/2\.0 \d{3} [^\r\n]*)\r\n')
 
 
@@ -62,6 +64,51 @@ def scrub(t):
     return re.sub(rb'\x00(\d+)\x01', lambda m: ips[int(m[1])], t)
 
 
+def bdecode(b, i=0):
+    c = b[i:i + 1]
+    if c == b'i':
+        e = b.index(b'e', i)
+        return int(b[i + 1:e]), e + 1
+    if c in (b'l', b'd'):
+        out, i = [], i + 1
+        while b[i:i + 1] != b'e':
+            v, i = bdecode(b, i)
+            out.append(v)
+        return (dict(zip(out[::2], out[1::2])) if c == b'd' else out), i + 1
+    colon = b.index(b':', i)
+    n = int(b[i:colon])
+    return b[colon + 1:colon + 1 + n], colon + 1 + n
+
+
+def bencode(v):
+    if isinstance(v, int):
+        return b'i%de' % v
+    if isinstance(v, bytes):
+        return b'%d:' % len(v) + v
+    if isinstance(v, list):
+        return b'l' + b''.join(bencode(x) for x in v) + b'e'
+    return b'd' + b''.join(bencode(k) + bencode(x) for k, x in v.items()) + b'e'
+
+
+def bscrub(v):
+    if isinstance(v, bytes):
+        return scrub(v)
+    if isinstance(v, list):
+        return [bscrub(x) for x in v]
+    if isinstance(v, dict):
+        return {k: bscrub(x) for k, x in v.items()}  # keys are names, not data
+    return v
+
+
+def control(t):
+    # rtpengine ng protocol: "cookie bencoded-dict". The cookie is random.
+    cookie, _, rest = t.partition(b' ')
+    v, end = bdecode(rest)
+    if end != len(rest):
+        raise ValueError('trailing bytes in a control message')
+    return cookie + b' ' + bencode(bscrub(v))
+
+
 def message(t):
     head, _, body = t.partition(b'\r\n\r\n')
     head, body = scrub(head), scrub(body)
@@ -103,6 +150,8 @@ def main(src, dst):
             del frags[k]
         if ip[9] == 17 and START.match(l4[8:]):
             out.append((ts, 17, a, b, l4[:4], l4[8:]))
+        elif ip[9] == 17 and NG & set(struct.unpack('>HH', l4[:4])):
+            out.append((ts, 17, a, b, l4[:4], (l4[8:],)))
         elif ip[9] == 6:
             data, seq = l4[(l4[12] >> 4) * 4:], struct.unpack('>I', l4[4:8])[0]
             if data:
@@ -135,7 +184,7 @@ def main(src, dst):
     with open(dst, 'wb') as f:
         f.write(struct.pack('<IHHiIII', 0xa1b2c3d4, 2, 4, 0, 0, 262144, 101))
         for ts, proto, a, b, ports, data in out:
-            data = message(data)
+            data = control(data[0]) if isinstance(data, tuple) else message(data)
             a, b = (bytes(int(x) for x in ip_bytes(b'.'.join(str(y).encode() for y in z)).split(b'.')) for z in (a, b))
             if proto == 17:
                 l4 = ports + struct.pack('>HH', 8 + len(data), 0) + data
@@ -146,9 +195,14 @@ def main(src, dst):
             p = struct.pack('>BBHHHBBH', 0x45, 0, 20 + len(l4), 0, 0, 64, proto, 0) + a + b + l4
             t = ts - t0
             f.write(struct.pack('<IIII', t // 1000000, t % 1000000, len(p), len(p)) + p)
-    print(len(out), 'messages')
+    print(len(out), 'messages,', sum(isinstance(x[5], tuple) for x in out), 'of them to or from rtpengine')
 
 
 if __name__ == '__main__':
-    NETS += [tuple(x.encode() for x in a.split('=')) for a in sys.argv[3:]]
+    for a in sys.argv[3:]:
+        k, v = a.split('=')
+        if k == 'ng':
+            NG.add(int(v))
+        else:
+            NETS.append((k.encode(), v.encode()))
     main(*sys.argv[1:3])

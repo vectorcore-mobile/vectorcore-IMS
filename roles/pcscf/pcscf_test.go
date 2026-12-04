@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -161,6 +162,9 @@ func answer(req *sip.Message, code int, extra ...string) *sip.Message {
 	return m
 }
 
+// ngPort is rtpengine's control port in captures; load gives nil for those frames.
+const ngPort = 2223
+
 func load(t *testing.T, name string) (out []*sip.Message, src []netip.AddrPort, network []string) {
 	t.Helper()
 	b, err := os.ReadFile("../../testdata/pcaps/" + name)
@@ -175,9 +179,12 @@ func load(t *testing.T, name string) (out []*sip.Message, src []netip.AddrPort, 
 		if ip[9] == 6 {
 			data, nw = ip[40:], "tcp"
 		}
-		m, err := sip.ParseDatagram(data)
-		if err != nil {
-			t.Fatal(err)
+		var m *sip.Message
+		if ports := []uint16{binary.BigEndian.Uint16(ip[20:22]), binary.BigEndian.Uint16(ip[22:24])}; !slices.Contains(ports, ngPort) {
+			var err error
+			if m, err = sip.ParseDatagram(data); err != nil {
+				t.Fatal(err)
+			}
 		}
 		a, _ := netip.AddrFromSlice(ip[12:16])
 		out, src, network = append(out, m), append(src, netip.AddrPortFrom(a, binary.BigEndian.Uint16(ip[20:22]))), append(network, nw)
