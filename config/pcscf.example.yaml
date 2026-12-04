@@ -41,7 +41,9 @@ ipsec:                     # needs root or CAP_NET_ADMIN
   server_port: 6100        # phones send here
   client_ports: [5100, 5101, 5102, 5103]   # we send from these; at least 3, as the port changes at renewal
   # integrity/encryption, best first. Phones use the first one they also have.
-  suites: ["null/aes-gcm", "hmac-sha-1-96/aes-cbc", "aes-gmac/null", "hmac-sha-1-96/null"]
+  # "null/aes-gcm" and "aes-gmac/null" also work here, but one phone in our lab
+  # could not register with either of them in the list (2026-12-03).
+  suites: ["hmac-sha-1-96/aes-cbc", "hmac-sha-1-96/null"]
   spi_min: 1000000000       # ten digits, TS 33.203 Annex H
   spi_max: 1001000000
   reg_await_auth: 4m       # TS 24.229 table 7.8.1
