@@ -15,7 +15,8 @@ import (
 // belongs to it lives here and goes away with it.
 type registration struct {
 	token     string     // user part of our Path URI
-	addr      netip.Addr // the phone's address; never changes
+	addr      netip.Addr // the source address: the phone's, or its NAT's; never changes
+	place     place      // how requests from the phone are known; never changes
 	privateID string
 
 	// Guarded by store.mu.
@@ -45,11 +46,9 @@ type store struct {
 	byToken map[string]*registration
 	// byAddr is the IP address check table (TS 33.203 §N.2.1.1). RFC 5626 is not
 	// used here, so the port is not part of it: NOTE 5 says that a phone must
-	// be able to open new connections.
-	//
-	// OPEN: TS 33.203 §Q — phones behind one NAT address cannot be told apart.
-	// Must a REGISTER from behind a NAT be refused here?
-	byAddr  map[netip.Addr]*registration
+	// be able to open new connections. Behind a NAT the phone's own address is
+	// part of it too (see place).
+	byAddr  map[place]*registration
 	dialogs map[string]*dialog
 	subs    map[string]*subscription
 	// dropSets ends the IPsec sets of a registration; nil without IPsec.
@@ -58,13 +57,27 @@ type store struct {
 }
 
 func newStore(log *slog.Logger) *store {
-	return &store{byToken: map[string]*registration{}, byAddr: map[netip.Addr]*registration{}, dialogs: map[string]*dialog{}, subs: map[string]*subscription{}, log: log}
+	return &store{byToken: map[string]*registration{}, byAddr: map[place]*registration{}, dialogs: map[string]*dialog{}, subs: map[string]*subscription{}, log: log}
 }
 
-func (s *store) source(a netip.AddrPort) *registration {
+// source is the registration of the phone a request came from.
+func (s *store) source(w place) *registration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.byAddr[a.Addr().Unmap()]
+	return s.byAddr[w]
+}
+
+// anyAt reports whether some phone is registered at a source address. It is for
+// responses, whose top Via is ours and so cannot tell phones behind a NAT apart.
+func (s *store) anyAt(a netip.Addr) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for w := range s.byAddr {
+		if w.addr == a.Unmap() {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *store) token(t string) *registration {
@@ -87,7 +100,7 @@ func (s *store) counts() (regs, dialogs int) {
 func (s *store) save(r *registration, serviceRoute []string, ids []sip.NameAddr, life time.Duration) (added *registration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	old := s.byAddr[r.addr]
+	old := s.byAddr[r.place]
 	if old != nil && old.token == r.token {
 		old.source, old.sentBy, old.contact, old.network, old.conn, old.agent = r.source, r.sentBy, r.contact, r.network, r.conn, r.agent
 		r = old
@@ -97,7 +110,7 @@ func (s *store) save(r *registration, serviceRoute []string, ids []sip.NameAddr,
 			s.remove(old, "replaced by another user")
 		}
 		r.dialogs = map[string]*dialog{}
-		s.byToken[r.token], s.byAddr[r.addr] = r, r
+		s.byToken[r.token], s.byAddr[r.place] = r, r
 		added = r
 	}
 	r.serviceRoute, r.identities, r.signedOff = serviceRoute, ids, false
@@ -173,8 +186,8 @@ func (s *store) remove(r *registration, why string) {
 	if s.byToken[r.token] == r {
 		delete(s.byToken, r.token)
 	}
-	if s.byAddr[r.addr] == r {
-		delete(s.byAddr, r.addr)
+	if s.byAddr[r.place] == r {
+		delete(s.byAddr, r.place)
 	}
 }
 

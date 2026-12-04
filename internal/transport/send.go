@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -17,6 +18,9 @@ type Dest struct {
 	Addr    netip.AddrPort
 	Conn    *Conn
 	From    uint16 // extra local port to send from; 0 is the main one
+	// NoDial never opens a TCP connection: Conn or another open one is used.
+	// A peer behind a NAT cannot be reached by a new connection.
+	NoDial bool
 }
 
 // Errors from Send.
@@ -43,7 +47,12 @@ type Conn struct {
 	mu     sync.Mutex // also guards sends on queue against close
 	nc     net.Conn
 	err    error
+	keep   atomic.Bool // not closed for being idle
 }
+
+// KeepOpen stops the connection from being closed for being idle. It still
+// closes when the peer closes it or a message takes too long.
+func (c *Conn) KeepOpen() { c.keep.Store(true) }
 
 // newConn registers a connection. nc is nil when it must be dialled first.
 // It returns nil when the server is closed or full.
@@ -186,6 +195,10 @@ func (s *Server) send(d Dest, m outgoing) error {
 			c = k
 			break
 		}
+	}
+	if c == nil && d.NoDial {
+		s.mu.Unlock()
+		return ErrClosed
 	}
 	if c == nil {
 		c = s.newConnLocked(d.Addr, d.From, nil)

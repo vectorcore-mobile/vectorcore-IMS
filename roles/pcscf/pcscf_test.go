@@ -233,7 +233,7 @@ func (r *rig) register() {
 }
 
 func (r *rig) path() string {
-	return "<sip:" + r.p.store.source(phone).token + "@" + self.String() + ";lr>"
+	return "<sip:" + r.p.store.source(at(phone)).token + "@" + self.String() + ";lr>"
 }
 
 // Replays the captured registration, subscription and outgoing call.
@@ -561,7 +561,7 @@ func TestOtherPort(t *testing.T) {
 		inv := r.to(r.in(other, "tcp", msgs[19]), sAddr)
 		r.to(r.in(sAddr, "tcp", answer(inv, 180)), phone) // no TCP connection in this rig: sent to the Via (RFC 3261 §18.2.2)
 		// A renewal from that port belongs to the same registration.
-		reg := r.p.store.source(phone)
+		reg := r.p.store.source(at(phone))
 		again := msgs[6].Clone()
 		again.Set("CSeq", "9 REGISTER")
 		again.Set("Via", "SIP/2.0/UDP "+other.String()+";rport;branch="+sip.NewBranch())
@@ -574,7 +574,7 @@ func TestOtherPort(t *testing.T) {
 		ok.SetList("Via", vias)
 		ok.Set("CSeq", "9 REGISTER")
 		r.to(r.in(icscf1, "tcp", ok), other)
-		if n, d := r.p.Counts(); n != 1 || d != 1 || r.p.store.source(phone) != reg {
+		if n, d := r.p.Counts(); n != 1 || d != 1 || r.p.store.source(at(phone)) != reg {
 			t.Errorf("%d registrations, %d dialogs", n, d)
 		}
 		// Another phone's address is still unknown.
@@ -622,3 +622,6 @@ func TestReplayNokia(t *testing.T) {
 		}
 	})
 }
+
+// at is how a phone that is not behind a NAT is known.
+func at(a netip.AddrPort) place { return place{addr: a.Addr()} }

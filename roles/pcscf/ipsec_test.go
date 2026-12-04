@@ -178,7 +178,7 @@ func (r *secRig) finish(c *sip.Message, uc string, n uint16) []string {
 func (r *secRig) cur() *saSet {
 	r.p.store.mu.Lock()
 	defer r.p.store.mu.Unlock()
-	if x := r.p.store.byAddr[phone.Addr()]; x != nil {
+	if x := r.p.store.byAddr[at(phone)]; x != nil {
 		return x.cur
 	}
 	return nil

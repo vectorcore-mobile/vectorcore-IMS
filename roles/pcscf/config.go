@@ -93,6 +93,10 @@ type Config struct {
 		Transcoding  *bool           `yaml:"transcoding"`
 		Codecs       []string        `yaml:"codecs"`
 	} `yaml:"rtpengine"`
+	NAT struct {
+		KeepaliveUDP config.Duration `yaml:"keepalive_udp"`
+		KeepaliveTCP config.Duration `yaml:"keepalive_tcp"`
+	} `yaml:"nat"`
 	Diameter struct {
 		LocalFQDN         string          `yaml:"local_fqdn"`
 		LocalRealm        string          `yaml:"local_realm"`
@@ -238,6 +242,7 @@ func (c *Config) Settings() (Settings, error) {
 		s.Transcode = c.RTPEngine.Codecs
 	}
 	s.RxRegistration = c.Rx.Registration != nil && *c.Rx.Registration
+	s.KeepUDP, s.KeepTCP = time.Duration(c.NAT.KeepaliveUDP), time.Duration(c.NAT.KeepaliveTCP)
 	if c.Rx.ReleaseWait != nil {
 		s.RxReleaseWait = time.Duration(*c.Rx.ReleaseWait)
 	}
@@ -294,6 +299,14 @@ func (c *Config) Validate() error {
 	}
 	if c.Log.Recent < 1 || c.Log.Recent > maxRecent {
 		errs = append(errs, fmt.Errorf("log.recent must be 1-%d", maxRecent))
+	}
+	// RFC 6223 §4.4 — whole seconds. A TCP connection must not close for being
+	// idle between two keep-alives.
+	if k := time.Duration(c.NAT.KeepaliveUDP); k < time.Second || k%time.Second != 0 {
+		errs = append(errs, errors.New("nat.keepalive_udp must be whole seconds, at least 1s"))
+	}
+	if k := time.Duration(c.NAT.KeepaliveTCP); k < time.Second || k%time.Second != 0 || k >= time.Duration(c.SIP.TCPIdleTimeout) {
+		errs = append(errs, errors.New("nat.keepalive_tcp must be whole seconds, at least 1s, and less than sip.tcp_idle_timeout"))
 	}
 	if c.ShutdownTimeout <= 0 {
 		errs = append(errs, errors.New("shutdown_timeout must be positive"))

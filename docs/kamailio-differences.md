@@ -28,3 +28,5 @@
 | rtpengine: can transcode; codecs are added to the end of the first offer, and used only when the answer has none of those offered | No transcoding in its config | TS 24.229 §6.7.2.8, annex T.2 |
 | Rx filters name rtpengine's address | - (not compared) | TS 29.213 table 6.2.2 NOTE 8 |
 | TCP connections to phones start from a random local port, and close after `sip.tcp_idle_timeout` | Starts them from port 5060; `tcp_connection_lifetime=5` closes them after 5 s | Lab capture 2026-12-04: an iPhone opens its TCP connections from its port 5060. While Kamailio's connection 5060 to 5060 was open, the iPhone's own got "Address already in use" and the call failed. With a random port the two never clash, so a short lifetime is not needed. |
+| Phones behind a NAT between the PGW and us are known by the NAT address plus their own address from Via, and the PCRF gets their own address | ims_ipsec_pcscf uses the source address; no IPsec through a NAT (transport mode only) | TS 24.229 annex F, TS 29.214 §4.4.1 NOTE 6 |
+| STUN and CRLF keep-alives are answered on the SIP port | Not answered in our config | RFC 5626 §8: our Path has `ob` |

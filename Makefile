@@ -26,6 +26,7 @@ fuzz:
 	go test -run xxx -fuzz FuzzParse -fuzztime 30s ./internal/secagree
 	go test -run xxx -fuzz FuzzMerge -fuzztime 30s ./internal/sdp
 	go test -run xxx -fuzz FuzzDecode -fuzztime 30s ./internal/rtpengine
+	go test -run xxx -fuzz FuzzAnswer -fuzztime 30s ./internal/stun
 	go test -run xxx -fuzz FuzzDecodeAVPs -fuzztime 30s ./internal/diameter/codec
 	go test -run xxx -fuzz FuzzDecodeMessage -fuzztime 30s ./internal/diameter/codec
 

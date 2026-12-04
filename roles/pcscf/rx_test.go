@@ -209,7 +209,7 @@ func TestRxIncomingCall(t *testing.T) {
 					t.Error(got)
 				}
 				// The registration ends: so does the Rx session.
-				r.p.store.end(r.p.store.source(phone), "test")
+				r.p.store.end(r.p.store.source(at(phone)), "test")
 				f.expect(t, 1, 1)
 				return
 			}

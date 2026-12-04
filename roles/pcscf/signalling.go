@@ -16,7 +16,7 @@ func (p *PCSCF) watchSignalling(reg *registration) {
 		return
 	}
 	p.store.mu.Lock()
-	r := p.store.byAddr[reg.addr]
+	r := p.store.byAddr[reg.place]
 	if r == nil || r.removed || r.signedOff || r.token != reg.token {
 		p.store.mu.Unlock()
 		return
@@ -38,7 +38,7 @@ func (p *PCSCF) watchSignalling(reg *registration) {
 		}
 	})
 	r.signal = s
-	q := rx.Request{UE: r.addr, Signalling: true}
+	q := rx.Request{UE: r.place.ueAddr(), Signalling: true}
 	p.store.mu.Unlock()
 	go func() {
 		err := s.Authorize(q)

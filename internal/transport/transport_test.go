@@ -249,3 +249,75 @@ func TestTCPDialsFromRandomPort(t *testing.T) {
 		t.Errorf("connection came from the main SIP port %d", src.Remote.Port())
 	}
 }
+
+// RFC 5626 §8 — STUN Binding requests on the SIP port get an answer.
+func TestUDPAnswersSTUN(t *testing.T) {
+	s, _ := server(t, limits)
+	c := dial(t, "udp", s)
+	req := []byte{0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+	_, _ = c.Write(req)
+	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	b := make([]byte, 100)
+	n, err := c.Read(b)
+	if err != nil || n != 32 || b[0] != 1 || b[1] != 1 || string(b[8:20]) != string(req[8:]) {
+		t.Fatalf("%x %v", b[:n], err)
+	}
+	if s.Counters.KeepAlives.Load() != 1 || s.Counters.ParseErrors.Load() != 0 {
+		t.Error("counters")
+	}
+}
+
+// RFC 5626 §4.4.1 — a double CRLF is answered with one CRLF, and keeps an idle
+// connection open.
+func TestTCPPing(t *testing.T) {
+	s, got := server(t, limits)
+	c := dial(t, "tcp", s)
+	for range 3 {
+		time.Sleep(limits.TCPIdleTimeout / 2)
+		_, _ = c.Write([]byte("\r\n\r\n"))
+		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		b := make([]byte, 10)
+		if n, err := c.Read(b); err != nil || string(b[:n]) != "\r\n" {
+			t.Fatalf("pong: %q %v", b[:n], err)
+		}
+	}
+	_, _ = c.Write([]byte(msg("after", "")))
+	expect(t, got, "after", "")
+}
+
+// A connection that is kept open survives being idle, but not a message that
+// stops half way.
+func TestTCPKeepOpen(t *testing.T) {
+	k := newSink()
+	s := serverWith(t, limits, k)
+	c := dial(t, "tcp", s)
+	_, _ = c.Write([]byte(msg("hello", "")))
+	expect(t, k.got, "hello", "")
+	(<-k.src).Conn.KeepOpen()
+	time.Sleep(3 * limits.TCPIdleTimeout)
+	_, _ = c.Write([]byte(msg("later", "")))
+	expect(t, k.got, "later", "")
+	_, _ = c.Write([]byte("OPTIONS sip:x SIP/2.0\r\n"))
+	if !closed(c) {
+		t.Fatal("half a message held the connection")
+	}
+}
+
+// NoDial sends over an open connection, and never opens one.
+func TestTCPNoDial(t *testing.T) {
+	ka, kb := newSink(), newSink()
+	a, b := serverWith(t, limits, ka), serverWith(t, limits, kb)
+	errs := make(chan error, 1)
+	a.Send(Dest{Network: "tcp", Addr: b.Addr(), NoDial: true}, []byte(msg("no", "")), func(err error) { errs <- err })
+	if err := <-errs; !errors.Is(err, ErrClosed) {
+		t.Fatal(err)
+	}
+	if b.Counters.TCPOpen.Load() != 0 {
+		t.Fatal("a connection was opened")
+	}
+	b.Send(Dest{Network: "tcp", Addr: a.Addr()}, []byte(msg("open", "")), func(err error) { t.Error(err) })
+	expect(t, ka.got, "open", "")
+	src := <-ka.src
+	a.Send(Dest{Network: "tcp", Addr: src.Remote, NoDial: true}, []byte(msg("back", "")), func(err error) { t.Error(err) })
+	expect(t, kb.got, "back", "")
+}

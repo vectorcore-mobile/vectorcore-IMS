@@ -65,7 +65,7 @@ func (l *Layer) Send(req *sip.Message, dest transport.Dest, timers Timers, cb Ca
 	}
 	c := &Client{l: l, key: clientKey(v.Branch(), req.Method), req: req, dest: dest, timers: timers, cb: cb,
 		invite: req.Method == "INVITE", data: req.Bytes()}
-	if dest.Network == "udp" && len(c.data) > maxUDPRequest {
+	if dest.Network == "udp" && len(c.data) > maxUDPRequest && !dest.NoDial {
 		c.canFallBack = true
 		c.useNetwork("tcp")
 	}

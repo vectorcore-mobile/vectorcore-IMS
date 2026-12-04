@@ -38,6 +38,8 @@ func TestExampleConfig(t *testing.T) {
 		"log level":     strings.Replace(s, "level: info ", "level: loud ", 1),
 		"no log file":   strings.Replace(s, "  file: \"\"", "", 1),
 		"no recent":     strings.Replace(s, "recent: 50", "recent: 0", 1),
+		"keep UDP":      strings.Replace(s, "keepalive_udp: 29s", "keepalive_udp: 1500ms", 1),
+		"keep TCP idle": strings.Replace(s, "keepalive_tcp: 120s", "keepalive_tcp: 300s", 1),
 		"recent big":    strings.Replace(s, "recent: 50", "recent: 1001", 1),
 		"unknown field": s + "\nextra: 1\n",
 		"bad API":       strings.Replace(s, "127.0.0.1:8080", "nowhere", 1),

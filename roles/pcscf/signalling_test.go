@@ -216,7 +216,7 @@ func TestSignallingOtherEvents(t *testing.T) {
 func TestSignallingLateNews(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r, f := sigRig(t, &pcrf{code: 2001})
-		reg := r.p.store.source(phone)
+		reg := r.p.store.source(at(phone))
 		old := reg.signal
 		r.refresh(200, "0")
 		r.refresh(200, "3600")

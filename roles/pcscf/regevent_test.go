@@ -52,7 +52,7 @@ func ends(version int, event string) string {
 }
 
 func (r *rig) ids() (out []string) {
-	for _, id := range r.p.store.source(phone).identities {
+	for _, id := range r.p.store.source(at(phone)).identities {
 		out = append(out, id.URI)
 	}
 	return
@@ -62,7 +62,7 @@ func TestSubscribe(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, nil)
 		sub := r.registerSub()
-		reg := r.p.store.source(phone)
+		reg := r.p.store.source(at(phone))
 		want := map[string]string{"Event": "reg", "To": "<sip:+00002940266@" + home + ">",
 			"P-Asserted-Identity": "<sip:" + reg.token + "@pcscf." + home + ":5060>", "Expires": "3840"}
 		for h, v := range want {

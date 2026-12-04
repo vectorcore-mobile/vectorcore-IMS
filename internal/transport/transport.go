@@ -9,11 +9,13 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"vectorcore-ims/internal/sip"
+	"vectorcore-ims/internal/stun"
 )
 
 // Limits bounds what one sender can use. Every field is required.
@@ -65,6 +67,7 @@ type Handler interface {
 // Counters are totals since start.
 type Counters struct {
 	UDPMessages, TCPMessages, ParseErrors, TCPRefused atomic.Uint64
+	KeepAlives                                        atomic.Uint64 // STUN and CRLF pings answered
 	TCPOpen                                           atomic.Int64
 }
 
@@ -167,6 +170,14 @@ func (s *Server) serveUDP(u *net.UDPConn) {
 		if len(sip.TrimLeadingCRLF(buf[:n])) == 0 {
 			continue // keepalive
 		}
+		if stun.Looks(buf[:n]) {
+			// RFC 5626 §8 — a SIP port also answers STUN keep-alives.
+			if reply, err := stun.Answer(buf[:n], from); err == nil {
+				s.Counters.KeepAlives.Add(1)
+				_, _ = u.WriteToUDPAddrPort(reply, from)
+			}
+			continue
+		}
 		if n > s.limits.MaxMessageBytes {
 			s.parseError("udp", from, errors.New("message too large"))
 			continue
@@ -213,8 +224,23 @@ func (s *Server) serveConn(conn *Conn, c net.Conn) {
 	_ = c.SetReadDeadline(time.Now().Add(s.limits.TCPIdleTimeout))
 	for {
 		n, err := c.Read(chunk)
+		if errors.Is(err, os.ErrDeadlineExceeded) && conn.keep.Load() && len(sip.TrimLeadingCRLF(buf)) == 0 {
+			// Kept open between messages; a message that is under way still
+			// has to arrive in time.
+			_ = c.SetReadDeadline(time.Now().Add(s.limits.TCPIdleTimeout))
+			continue
+		}
 		buf = append(buf, chunk[:n]...)
 		for {
+			// RFC 5626 §4.4.1 — a double CRLF between messages is a ping; the
+			// answer is a single CRLF.
+			if b := sip.TrimLeadingCRLF(buf); len(buf)-len(b) >= 4 && len(b) == 0 {
+				buf = buf[:0]
+				s.Counters.KeepAlives.Add(1)
+				_ = conn.send(outgoing{data: []byte("\r\n"), fail: func(error) {}})
+				_ = c.SetReadDeadline(time.Now().Add(s.limits.TCPIdleTimeout))
+				break
+			}
 			m, used, perr := s.next(buf)
 			if perr != nil {
 				// The stream cannot be resynchronised after a framing error.

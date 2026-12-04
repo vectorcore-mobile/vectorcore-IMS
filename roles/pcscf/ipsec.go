@@ -177,7 +177,7 @@ func (p *PCSCF) admit(src transport.Source, m *sip.Message) bool {
 			if m.Method == "REGISTER" || p.fromCore(src) {
 				return true
 			}
-			r := p.store.source(src.Remote)
+			r := p.store.source(placeOf(src.Remote, m))
 			return r == nil || !p.secured(r) // unknown phones are handled later
 		}
 		// An answer to something we sent protected must come back protected.
@@ -283,7 +283,7 @@ type secReg struct {
 // clash returns the registration at addr that already uses a protected client
 // port or an SPI of m. Caller holds mu.
 func (p *PCSCF) clash(addr netip.Addr, m secagree.Mechanism) *registration {
-	r := p.store.byAddr[addr]
+	r := p.store.byAddr[place{addr: addr}] // IPsec is never behind a NAT (dropBehindNAT)
 	if r == nil {
 		return nil
 	}
@@ -633,7 +633,7 @@ func (p *PCSCF) adopt(sr *secReg, addr netip.Addr, life time.Duration) {
 	}
 	p.store.mu.Lock()
 	defer p.store.mu.Unlock()
-	r := p.store.byAddr[addr]
+	r := p.store.byAddr[place{addr: addr}] // IPsec is never behind a NAT (dropBehindNAT)
 	if r == nil {
 		return
 	}

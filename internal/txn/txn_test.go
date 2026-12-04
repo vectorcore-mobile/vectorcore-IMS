@@ -395,3 +395,19 @@ func TestFindInvite(t *testing.T) {
 		}
 	})
 }
+
+// A peer that cannot be dialled (behind a NAT) gets large requests over UDP.
+func TestLargeRequestStaysOnUDPWithNoDial(t *testing.T) {
+	run(t, coreTimers, func(r *rig) {
+		m, _ := sip.ParseDatagram([]byte(text("MESSAGE", "X: "+strings.Repeat("x", 1300)+"\r\n")))
+		v := r.l.Via(transport.Dest{Network: "udp"}, sip.NewBranch())
+		m.SetTopVia(&v)
+		if _, err := r.l.Send(m, transport.Dest{Network: "udp", Addr: peer, NoDial: true}, coreTimers, r.cb()); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if len(r.out) == 0 || r.out[0].dest.Network != "udp" {
+			t.Fatalf("%+v", r.out)
+		}
+	})
+}

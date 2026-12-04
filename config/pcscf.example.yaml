@@ -63,6 +63,10 @@ rx:                        # tells the PCRF about calls, so that they get a voic
   release_wait: 0s         # after the PCRF aborts a call, wait this long before hanging up
   registration: true       # also ask the PCRF to report when a phone's signalling bearer is lost
 
+nat:                       # phones behind a NAT between the PGW and us (TS 24.229 annex F)
+  keepalive_udp: 29s       # keep-alive frequency offered on UDP; RFC 5626 §4.4.2 uses 24-29 s
+  keepalive_tcp: 120s      # on TCP; RFC 5626 §4.4.1 upper bound; below sip.tcp_idle_timeout
+
 rtpengine:                 # media goes through rtpengine
   enabled: true
   servers: ["192.0.2.60:2223"]  # its listen-ng address; with several, the first that works takes the call

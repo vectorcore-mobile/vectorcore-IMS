@@ -48,6 +48,9 @@ type Settings struct {
 	RxNoAnswer    string
 	RxReleaseWait time.Duration
 	RelayNoAnswer string // with rtpengine only
+	// KeepUDP and KeepTCP are the keep-alive frequencies offered to phones
+	// behind a NAT (RFC 6223 §4.4). Zero offers no frequency.
+	KeepUDP, KeepTCP time.Duration
 	// Transcode lists the codecs that may be added to offers.
 	Transcode []string
 	// RxRegistration watches the signalling path of every registration.
@@ -145,10 +148,23 @@ func (p *PCSCF) HandleSIP(src transport.Source, m *sip.Message) {
 		p.log.Info("message not allowed on this port discarded", "method", m.Method, "status", m.StatusCode, "remote", src.Remote, "local_port", src.Local.Port())
 		return
 	}
-	if m.IsRequest() && m.Method != "REGISTER" && !p.fromCore(src) && p.store.source(src.Remote) == nil {
-		p.Discarded.Add(1)
-		p.log.Info("request from an unregistered source discarded", "method", m.Method, "remote", src.Remote)
-		return
+	if m.IsRequest() && !p.fromCore(src) {
+		w := placeOf(src.Remote, m)
+		if m.Method == "REGISTER" && p.dropBehindNAT(src, w, m) {
+			p.Discarded.Add(1)
+			p.log.Warn("REGISTER with IPsec from behind a NAT dropped", "remote", src.Remote, "phone", w.own)
+			return
+		}
+		if m.Method != "REGISTER" && p.store.source(w) == nil {
+			p.Discarded.Add(1)
+			p.log.Info("request from an unregistered source discarded", "method", m.Method, "remote", src.Remote)
+			return
+		}
+		if w.behindNAT() && src.Conn != nil && createsDialog(m.Method) {
+			// TS 24.229 F.4.3.2 c) — a connection a phone behind a NAT opened
+			// for a dialog stays up: we cannot open one to it.
+			src.Conn.KeepOpen()
+		}
 	}
 	p.layer.HandleSIP(src, m)
 }
@@ -158,7 +174,11 @@ func (p *PCSCF) HandleTruncated(src transport.Source, m *sip.Message) {
 	if !p.admit(src, m) {
 		return
 	}
-	if m.Method == "REGISTER" || p.fromCore(src) || p.store.source(src.Remote) != nil {
+	known := p.store.anyAt(src.Remote.Addr())
+	if m.IsRequest() {
+		known = p.store.source(placeOf(src.Remote, m)) != nil
+	}
+	if m.Method == "REGISTER" || p.fromCore(src) || known {
 		p.layer.HandleTruncated(src, m)
 	}
 }
@@ -203,7 +223,7 @@ func (p *PCSCF) route(req *proxy.Request) proxy.Decision {
 	}
 	var reg *registration
 	if !core {
-		if reg = p.store.source(req.Src.Remote); reg == nil {
+		if reg = p.store.source(placeOf(req.Src.Remote, req.Msg)); reg == nil {
 			return proxy.Decision{Reject: 403, Why: "phone is not registered any more"} // ended while the request was on its way
 		}
 		if d := p.checkVerify(req); d != nil {
@@ -308,7 +328,8 @@ func (p *PCSCF) register(req *proxy.Request) proxy.Decision {
 	if refused != nil {
 		return *refused
 	}
-	existing := p.store.source(req.Src.Remote)
+	w := placeOf(req.Src.Remote, m)
+	existing := p.store.source(w)
 	if existing != nil && p.secured(existing) && (sr == nil || sr.set == nil) {
 		existing = nil // without protection it proves nothing
 	}
@@ -337,7 +358,7 @@ func (p *PCSCF) register(req *proxy.Request) proxy.Decision {
 	p.charge(m, newICID())                                                                             // 3)
 	m.Set("P-Visited-Network-ID", p.set.VisitedNetwork)                                                // 4)
 
-	reg := &registration{token: token, addr: req.Src.Remote.Addr().Unmap(), source: req.Src.Remote, privateID: privateID, contact: contact,
+	reg := &registration{token: token, addr: req.Src.Remote.Addr().Unmap(), place: w, source: req.Src.Remote, privateID: privateID, contact: contact,
 		network: req.Src.Network, conn: req.Src.Conn, agent: m.Get("User-Agent")}
 	if v, err := m.TopVia(); err == nil {
 		reg.sentBy = v.SentBy()
@@ -369,6 +390,7 @@ func (p *PCSCF) register(req *proxy.Request) proxy.Decision {
 			if r.StatusCode >= 300 && r.StatusCode != 401 {
 				p.secFailed(sr)
 			}
+			p.keepAlive(r, w, req.Src.Network)
 			p.log.Info("register answered", "status", r.StatusCode, "by_us", local, "remote", req.Src.Remote)
 			switch {
 			case r.StatusCode == 200 && !local:
@@ -401,7 +423,7 @@ func (p *PCSCF) registered(reg *registration, r *sip.Message, all bool, sr *secR
 		}
 	}
 	if err != nil || !found || life == 0 {
-		if cur := p.store.source(reg.source); cur != nil && cur.token == reg.token {
+		if cur := p.store.source(reg.place); cur != nil && cur.token == reg.token {
 			wait := 64 * p.set.Timers.T1 // timer J, RFC 3261 §17.2.2
 			if sr != nil && sr.set != nil && sr.set.radio {
 				wait = 64 * p.sec.set.Timers.T1
@@ -424,6 +446,11 @@ func (p *PCSCF) registered(reg *registration, r *sip.Message, all bool, sr *secR
 	}
 	// §5.2.3 — once, after the first 200. Not for emergency registrations.
 	added := p.store.save(reg, serviceRoute, ids, life)
+	if reg.place.behindNAT() && reg.conn != nil {
+		// TS 24.229 F.4.3.3 — requests to the phone use the connection it
+		// registered over; we cannot open one to it.
+		reg.conn.KeepOpen()
+	}
 	p.adopt(sr, reg.addr, life)
 	if _, sos := reg.contact.Params.Get("sos"); !sos { // TS 29.214 A.4 NOTE 2
 		p.watchSignalling(reg)
@@ -842,6 +869,14 @@ func (p *PCSCF) ueHop(reg *registration) proxy.Hop {
 		return h
 	}
 	addr, network := reg.source, reg.network
+	if reg.place.behindNAT() {
+		// TS 24.229 F.4.3.3 — to the NAT's address and port the REGISTER came
+		// from, over the phone's own TCP connection, or else UDP. A new TCP
+		// connection cannot pass the NAT, so even large requests stay on UDP.
+		h := p.hop(network, addr, reg.conn)
+		h.Dest.NoDial = true
+		return h
+	}
 	if a, err := netip.ParseAddr(reg.contact.Host); err == nil && a.Unmap() == reg.source.Addr().Unmap() {
 		port := reg.contact.Port
 		if port == 0 {
