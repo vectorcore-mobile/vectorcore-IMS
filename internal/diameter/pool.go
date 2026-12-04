@@ -62,7 +62,6 @@ func (p *Pool) Start(ctx context.Context) {
 	wg.Wait()
 }
 
-// Status returns every peer's status in order of preference.
 // Up reports whether at least one peer is open.
 func (p *Pool) Up() bool {
 	for _, x := range p.peers {
@@ -73,6 +72,7 @@ func (p *Pool) Up() bool {
 	return false
 }
 
+// Status returns every peer's status in order of preference.
 func (p *Pool) Status() []Status {
 	out := make([]Status, len(p.peers))
 	for i, peer := range p.peers {
