@@ -27,3 +27,4 @@
 | rtpengine: only addresses, ports and RTCP are taken from its reply; codecs stay as sent unless the call is transcoded | Takes the whole reply | rtpengine removes EVS from answers; lab test 10 |
 | rtpengine: can transcode; codecs are added to the end of the first offer, and used only when the answer has none of those offered | No transcoding in its config | TS 24.229 §6.7.2.8, annex T.2 |
 | Rx filters name rtpengine's address | - (not compared) | TS 29.213 table 6.2.2 NOTE 8 |
+| TCP connections to phones start from a random local port, and close after `sip.tcp_idle_timeout` | Starts them from port 5060; `tcp_connection_lifetime=5` closes them after 5 s | Lab capture 2026-12-04: an iPhone opens its TCP connections from its port 5060. While Kamailio's connection 5060 to 5060 was open, the iPhone's own got "Address already in use" and the call failed. With a random port the two never clash, so a short lifetime is not needed. |

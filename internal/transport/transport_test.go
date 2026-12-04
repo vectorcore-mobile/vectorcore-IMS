@@ -235,3 +235,17 @@ type sourceSink chan Source
 
 func (s sourceSink) HandleSIP(src Source, _ *sip.Message)       { s <- src }
 func (s sourceSink) HandleTruncated(src Source, _ *sip.Message) { s <- src }
+
+// A connection we open starts from a random local port, never from the main
+// SIP port. A peer that opens its own connections from its SIP port to ours can
+// then always connect, even while our connection to it is open: the two
+// connections differ in our port.
+func TestTCPDialsFromRandomPort(t *testing.T) {
+	ka, kb := newSink(), newSink()
+	a, b := serverWith(t, limits, ka), serverWith(t, limits, kb)
+	a.Send(Dest{Network: "tcp", Addr: b.Addr()}, []byte(msg("req", "")), func(err error) { t.Error(err) })
+	expect(t, kb.got, "req", "")
+	if src := <-kb.src; src.Remote.Port() == a.Addr().Port() {
+		t.Errorf("connection came from the main SIP port %d", src.Remote.Port())
+	}
+}

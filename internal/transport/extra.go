@@ -41,6 +41,10 @@ func (s *Server) closeExtra() {
 	}
 }
 
+// With from 0 the local port is random, never the main SIP port. A peer that
+// connects from its own SIP port to ours would otherwise get "address already
+// in use" while our connection to it is open: both would be the same four
+// numbers (addresses and ports). Lab capture 2026-12-04, Kamailio and an iPhone.
 func (s *Server) dial(remote netip.AddrPort, from uint16) (net.Conn, error) {
 	d := net.Dialer{Timeout: s.limits.TCPConnectTimeout}
 	if from != 0 {
