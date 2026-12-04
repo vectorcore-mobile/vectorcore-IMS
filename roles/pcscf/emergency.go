@@ -15,11 +15,12 @@ import (
 // Emergency holds the operator's emergency settings (TS 24.229 §5.2.10).
 //
 // Built: requests from registered phones (§5.2.10.3, §5.2.10.4) sent straight
-// to an E-CSCF (§5.2.10.4 1B), and the 380 answer of §5.2.10.5.
+// to an E-CSCF (§5.2.10.4 1B), the 380 answer of §5.2.10.5, and, when
+// Unregistered is set, emergency requests from phones that are not registered
+// (§5.2.10.2, §5.2.10.2A).
 //
-// OPEN: §5.2.10.2 — emergency requests from phones that are not registered.
-// They are discarded like every request from an unknown address (NOTE 1 of
-// §5.2.10.1: networks that only allow registered users).
+// OPEN: §5.2.10.2 5) — EPS-level identities (IMSI, IMEI, MSISDN) from the
+// PCRF for phones that are not registered. Not built.
 //
 // OPEN: §5.2.10.4 1A — operator policy that sends emergency requests through
 // the S-CSCF, with the E-CSCF as the last Route. Not built.
@@ -32,6 +33,11 @@ import (
 // a target refresh to that GRUU cannot be routed.
 type Emergency struct {
 	Enabled bool
+	// Unregistered lets phones that are not registered make emergency
+	// requests (§5.2.10.1: networks where registration is not required).
+	// Otherwise they are discarded like every request from an unknown
+	// address (NOTE 1 of §5.2.10.1).
+	Unregistered bool
 	// Numbers maps each emergency number to its service URN: the local list and
 	// the roaming partners' list of §5.2.10.1 together. §5.2.10.4 associates all
 	// lists when the country cannot be told, and it cannot be here.
@@ -74,6 +80,7 @@ func (e Emergency) Validate() error {
 		bad(!slices.Contains(e.URNs, u), "emergency.numbers: "+u+" is not in emergency.urns")
 	}
 	bad(e.Reason == "", "emergency.reject.reason is required")
+	bad(e.Unregistered && !e.Enabled, "emergency.unregistered needs emergency.enabled")
 	bad(e.Action != "" && e.Action != actionEmergency, "emergency.reject.action must be empty or emergency-registration")
 	if !e.Enabled {
 		return errors.Join(errs...)
@@ -137,17 +144,26 @@ func (e Emergency) match(ruri string, strip bool) (string, bool) {
 // service is the URN without "urn:service:", for Service-URN (TS 29.214 A.1).
 func service(urn string) string { return strings.TrimPrefix(urn, urnPrefix) }
 
-// emergencyRoute is §5.2.10.4 1B) b): every E-CSCF is a hop, and each hop
-// gets a Route list naming only that E-CSCF.
-func (p *PCSCF) emergencyRoute(m *sip.Message, dec proxy.Decision) proxy.Decision {
+// emergencyRoute sends to the E-CSCFs: every E-CSCF is a hop with its own
+// Route list. §5.2.10.4 1B) b) removes the phone's Route list first (keep
+// false); §5.2.10.2 2) puts the E-CSCF on top of it (keep true).
+//
+// OPEN: §5.2.10.2 2) says only "include a topmost Route header field". The
+// phone's other entries are kept under it; a phone that is not registered has
+// no Service-Route, so there are rarely any.
+func (p *PCSCF) emergencyRoute(m *sip.Message, dec proxy.Decision, keep bool) proxy.Decision {
 	if dec.Reject != 0 {
 		return dec
+	}
+	var rest []string
+	if keep {
+		rest, _ = m.List("Route")
 	}
 	m.Del("Route")
 	for _, v := range p.set.Emergency.ECSCF {
 		u, _ := sip.ParseURI(v) // checked by Validate
 		for _, h := range p.resolve(u) {
-			h.Route = []string{"<" + v + ">"}
+			h.Route = append([]string{"<" + v + ">"}, rest...)
 			dec.Hops = append(dec.Hops, h)
 		}
 	}

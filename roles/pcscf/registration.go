@@ -38,6 +38,10 @@ type registration struct {
 	signal       *rx.Session // signalling path; nil when not watched
 	lost         bool        // the signalling bearer is lost
 	signedOff    bool        // deregistered; kept until the last transaction is over
+	// guest is a phone that is not registered and makes an emergency request
+	// (TS 24.229 §5.2.10.2). It is not in byToken or byAddr; it holds its
+	// dialogs and goes away with the last one.
+	guest bool
 }
 
 // store holds all registrations and the calls that belong to them.
@@ -49,6 +53,7 @@ type store struct {
 	// be able to open new connections. Behind a NAT the phone's own address is
 	// part of it too (see place).
 	byAddr  map[place]*registration
+	guests  map[place]*registration
 	dialogs map[string]*dialog
 	subs    map[string]*subscription
 	// dropSets ends the IPsec sets of a registration; nil without IPsec.
@@ -57,7 +62,7 @@ type store struct {
 }
 
 func newStore(log *slog.Logger) *store {
-	return &store{byToken: map[string]*registration{}, byAddr: map[place]*registration{}, dialogs: map[string]*dialog{}, subs: map[string]*subscription{}, log: log}
+	return &store{byToken: map[string]*registration{}, byAddr: map[place]*registration{}, guests: map[place]*registration{}, dialogs: map[string]*dialog{}, subs: map[string]*subscription{}, log: log}
 }
 
 // source is the registration of the phone a request came from.
@@ -77,7 +82,48 @@ func (s *store) anyAt(a netip.Addr) bool {
 			return true
 		}
 	}
+	for w := range s.guests {
+		if w.addr == a.Unmap() {
+			return true
+		}
+	}
 	return false
+}
+
+// guest returns the guest at a place, or nil.
+func (s *store) guest(w place) *registration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.guests[w]
+}
+
+// guestFor returns the guest at a place, made from the request if there is none.
+func (s *store) guestFor(w place, src transport.Source, contact sip.URI) *registration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if g := s.guests[w]; g != nil {
+		return g
+	}
+	g := &registration{token: "g" + sip.NewTag(), addr: w.addr, place: w, guest: true, source: src.Remote,
+		network: src.Network, conn: src.Conn, contact: contact, dialogs: map[string]*dialog{}}
+	s.guests[w] = g
+	s.log.Info("emergency guest", "reg", short(g.token), "remote", src.Remote)
+	return g
+}
+
+// dropGuest removes a guest that has no dialog left. Caller holds mu.
+func (s *store) dropGuest(g *registration) {
+	if g.guest && len(g.dialogs) == 0 && s.guests[g.place] == g {
+		delete(s.guests, g.place)
+		s.log.Info("emergency guest gone", "reg", short(g.token))
+	}
+}
+
+// endGuest is dropGuest for callers without mu.
+func (s *store) endGuest(g *registration) {
+	s.mu.Lock()
+	s.dropGuest(g)
+	s.mu.Unlock()
 }
 
 func (s *store) token(t string) *registration {
@@ -278,6 +324,7 @@ func (s *store) removeDialog(d *dialog, why string) {
 	}
 	delete(s.dialogs, d.token)
 	delete(d.reg.dialogs, d.token)
+	s.dropGuest(d.reg)
 }
 
 func (s *store) isAnswered(d *dialog) bool {

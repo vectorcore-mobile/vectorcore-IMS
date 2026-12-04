@@ -69,8 +69,11 @@ nat:                       # phones behind a NAT between the PGW and us (TS 24.2
   keepalive_udp: 29s       # keep-alive frequency offered on UDP; RFC 5626 §4.4.2 uses 24-29 s
   keepalive_tcp: 120s      # on TCP; RFC 5626 §4.4.1 upper bound; below sip.tcp_idle_timeout
 
-emergency:                 # emergency calls (TS 24.229 5.2.10); only from registered phones
+emergency:                 # emergency calls (TS 24.229 5.2.10)
   enabled: true            # false: emergency calls get a 380 answer, so the phone tries another way
+  # true: phones that are not registered (no SIM, not signed in) may make emergency calls
+  # too (5.2.10.2). Anyone who can reach this P-CSCF can then call the E-CSCF.
+  unregistered: false
   numbers:                 # emergency numbers, here and at roaming partners, and the service each means
     "911": urn:service:sos
     "112": urn:service:sos

@@ -101,6 +101,7 @@ type Config struct {
 	} `yaml:"nat"`
 	Emergency struct {
 		Enabled          *bool             `yaml:"enabled"`
+		Unregistered     *bool             `yaml:"unregistered"`
 		Numbers          map[string]string `yaml:"numbers"`
 		URNs             []string          `yaml:"urns"`
 		ECSCF            []string          `yaml:"ecscf"`
@@ -291,7 +292,7 @@ func (c *Config) Settings() (Settings, error) {
 // emergency maps the emergency section; Validate reports what is missing.
 func (c *Config) emergency() Emergency {
 	e := c.Emergency
-	out := Emergency{Enabled: e.Enabled != nil && *e.Enabled, Numbers: map[string]string{}, ECSCF: e.ECSCF,
+	out := Emergency{Enabled: e.Enabled != nil && *e.Enabled, Unregistered: e.Unregistered != nil && *e.Unregistered, Numbers: map[string]string{}, ECSCF: e.ECSCF,
 		RxNoAnswer: e.RxNoAnswer, Reason: e.Reject.Reason, Contact: e.Reject.Contact != nil && *e.Reject.Contact}
 	for n, u := range e.Numbers {
 		out.Numbers[n] = strings.ToLower(u)
@@ -353,8 +354,8 @@ func (c *Config) Validate() error {
 		errs = append(errs, errors.New("nat.keepalive_tcp must be whole seconds, at least 1s, and less than sip.tcp_idle_timeout"))
 	}
 	e := c.Emergency
-	if e.Enabled == nil || e.Reject.Contact == nil || e.Reject.Action == nil || e.Enabled != nil && *e.Enabled && e.ResourcePriority == nil {
-		errs = append(errs, errors.New("emergency.enabled, emergency.reject.action and emergency.reject.contact are required, and emergency.resource_priority when enabled"))
+	if e.Enabled == nil || e.Unregistered == nil || e.Reject.Contact == nil || e.Reject.Action == nil || e.Enabled != nil && *e.Enabled && e.ResourcePriority == nil {
+		errs = append(errs, errors.New("emergency.enabled, emergency.unregistered, emergency.reject.action and emergency.reject.contact are required, and emergency.resource_priority when enabled"))
 	}
 	if c.ShutdownTimeout <= 0 {
 		errs = append(errs, errors.New("shutdown_timeout must be positive"))

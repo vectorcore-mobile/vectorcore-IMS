@@ -166,7 +166,7 @@ func (p *PCSCF) HandleSIP(src transport.Source, m *sip.Message) {
 			p.log.Warn("REGISTER with IPsec from behind a NAT dropped", "remote", src.Remote, "phone", w.own)
 			return
 		}
-		if m.Method != "REGISTER" && p.store.source(w) == nil {
+		if m.Method != "REGISTER" && p.store.source(w) == nil && !p.mayBeGuest(w, m) {
 			p.Discarded.Add(1)
 			p.log.Info("request from an unregistered source discarded", "method", m.Method, "remote", src.Remote)
 			return
@@ -187,7 +187,8 @@ func (p *PCSCF) HandleTruncated(src transport.Source, m *sip.Message) {
 	}
 	known := p.store.anyAt(src.Remote.Addr())
 	if m.IsRequest() {
-		known = p.store.source(placeOf(src.Remote, m)) != nil
+		w := placeOf(src.Remote, m)
+		known = p.store.source(w) != nil || p.mayBeGuest(w, m)
 	}
 	if m.Method == "REGISTER" || p.fromCore(src) || known {
 		p.layer.HandleTruncated(src, m)
@@ -234,10 +235,12 @@ func (p *PCSCF) route(req *proxy.Request) proxy.Decision {
 	}
 	var reg *registration
 	if !core {
-		if reg = p.store.source(placeOf(req.Src.Remote, req.Msg)); reg == nil {
-			return proxy.Decision{Reject: 403, Why: "phone is not registered any more"} // ended while the request was on its way
-		}
-		if d := p.checkVerify(req); d != nil {
+		w := placeOf(req.Src.Remote, req.Msg)
+		if reg = p.store.source(w); reg == nil {
+			if reg = p.guestOf(req, w); reg == nil {
+				return proxy.Decision{Reject: 403, Why: "phone is not registered any more"} // ended while the request was on its way
+			}
+		} else if d := p.checkVerify(req); d != nil {
 			return *d
 		}
 	}
@@ -481,15 +484,17 @@ func (p *PCSCF) initialFromUE(m *sip.Message, reg *registration) proxy.Decision 
 	p.store.mu.Lock()
 	serviceRoute, ids, off := reg.serviceRoute, reg.identities, reg.signedOff
 	p.store.mu.Unlock()
-	if off || len(ids) == 0 {
+	if !reg.guest && (off || len(ids) == 0) {
 		return proxy.Decision{Reject: 403, Why: "phone is signed off"} // signed off
 	}
-	// TS 24.229 §5.2.10.3, §5.2.10.4 — the Request-URI is looked at first,
-	// whatever the Route list says.
+	// TS 24.229 §5.2.10.2, §5.2.10.3, §5.2.10.4 — the Request-URI is looked at
+	// first, whatever the Route list says.
 	_, sosReg := reg.contact.Params.Get("sos")
-	urn, sos := p.set.Emergency.match(m.RequestURI, sosReg)
+	urn, sos := p.set.Emergency.match(m.RequestURI, sosReg || reg.guest)
 	phoneSentURN := strings.HasPrefix(strings.ToLower(m.RequestURI), "urn:")
 	switch {
+	case !sos && reg.guest:
+		return proxy.Decision{Reject: 403, Why: "not registered"} // HandleSIP lets only emergency requests through
 	case !sos && sosReg:
 		return proxy.Decision{Reject: 403, Why: "only emergency requests on an emergency registration"} // §5.2.10.3
 	case sos && !p.set.Emergency.Enabled:
@@ -502,13 +507,22 @@ func (p *PCSCF) initialFromUE(m *sip.Message, reg *registration) proxy.Decision 
 	case !p.checkRoute(m, serviceRoute):
 		return proxy.Decision{Reject: 400, Why: "Route does not match Service-Route"}
 	}
-	p.assert(m, ids)
 	icid := newICID()
+	if reg.guest {
+		// §5.2.10.2 3) — P-Preferred-Identity stays and no P-Asserted-Identity is
+		// added; one from the phone is not trusted (RFC 3325 §5).
+		m.Del("P-Asserted-Identity")
+	} else {
+		p.assert(m, ids)
+	}
 	p.charge(m, icid)
 	if sos {
-		// 1B) a) — no type 1 orig-ioi; 1C) the other kind of identity; 3).
+		// §5.2.10.2 3), §5.2.10.4 1B) a) — no type 1 orig-ioi; 1C) the other
+		// kind of identity; 3B), 3) Resource-Priority.
 		m.Set("P-Charging-Vector", "icid-value="+icid)
-		secondIdentity(m, ids)
+		if !reg.guest {
+			secondIdentity(m, ids)
+		}
 		p.priority(m)
 	}
 	m.Set("P-Visited-Network-ID", p.set.VisitedNetwork) // §5.2.1 6)
@@ -548,11 +562,24 @@ func (p *PCSCF) initialFromUE(m *sip.Message, reg *registration) proxy.Decision 
 		inner := dec.OnResponse
 		dec.OnResponse = func(r *sip.Message, local bool) { inner(r, local); toUE(r) }
 	}
+	if sos && reg.guest {
+		// The guest goes when the request is over, unless a dialog holds it.
+		done := dec.OnDone
+		dec.OnDone = func() {
+			if done != nil {
+				done()
+			}
+			p.store.endGuest(reg)
+		}
+		// §5.2.10.2 2) — the E-CSCF goes on top of the Route list. §5.2.10.2 has
+		// no 380 for failures: the answer is passed on.
+		return p.emergencyRoute(m, dec, true)
+	}
 	if sos {
 		inner := dec.OnResponse
 		answers := p.emergencyAnswers(reg, urn, phoneSentURN)
 		dec.OnResponse = func(r *sip.Message, local bool) { inner(r, local); answers(r, local) }
-		return p.emergencyRoute(m, dec)
+		return p.emergencyRoute(m, dec, false)
 	}
 	return p.toCore(m, dec)
 }
@@ -1006,4 +1033,37 @@ func endReason(code int) string {
 // Emergency calls go on (emergency.rx_no_answer).
 func (p *PCSCF) noPCRF(m *sip.Message, emergency bool) bool {
 	return m.Method == "INVITE" && p.rx != nil && !emergency && p.set.RxNoAnswer == rxReject && !p.rx.Reachable()
+}
+
+// mayBeGuest reports whether a request from a place with no registration may
+// pass: it belongs to a guest, or it may make one (guestOf).
+func (p *PCSCF) mayBeGuest(w place, m *sip.Message) bool {
+	return p.store.guest(w) != nil || p.newGuest(m)
+}
+
+// newGuest reports whether a request from a phone that is not registered
+// starts an emergency request (TS 24.229 §5.2.10.2): an initial request, not
+// REGISTER, ACK or CANCEL, whose Request-URI is an emergency identifier.
+func (p *PCSCF) newGuest(m *sip.Message) bool {
+	if !p.set.Emergency.Unregistered || m.Method == "REGISTER" || m.Method == "ACK" || m.Method == "CANCEL" || tagOf(m, "To") != "" {
+		return false
+	}
+	_, ok := p.set.Emergency.match(m.RequestURI, true)
+	return ok
+}
+
+// guestOf returns the guest a request belongs to, made for it if it starts an
+// emergency request, or nil.
+func (p *PCSCF) guestOf(req *proxy.Request, w place) *registration {
+	if g := p.store.guest(w); g != nil {
+		return g
+	}
+	if !p.newGuest(req.Msg) {
+		return nil
+	}
+	var contact sip.URI
+	if n, err := sip.ParseNameAddr(req.Msg.Get("Contact")); err == nil {
+		contact, _ = sip.ParseURI(n.URI)
+	}
+	return p.store.guestFor(w, req.Src, contact)
 }
