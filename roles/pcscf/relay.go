@@ -38,7 +38,16 @@ func (p *PCSCF) UseRTPEngine(c *rtpengine.Client) error {
 func (p *PCSCF) relayed(d *dialog, m *sip.Message, answer, fromUE bool, offerer, other string) ([]sdp.Media, error) {
 	before := p.body(m)
 	c := d.media
-	if c == nil || c.relay == nil {
+	if c == nil {
+		return before, nil
+	}
+	plain := func() {
+		if v := firstSpeech(before); answer && v != "" {
+			c.agreed(v, v, false)
+		}
+	}
+	if c.relay == nil {
+		plain()
 		return before, nil
 	}
 	if before == nil {
@@ -54,6 +63,7 @@ func (p *PCSCF) relayed(d *dialog, m *sip.Message, answer, fromUE bool, offerer,
 	direct := c.direct
 	c.mu.Unlock()
 	if direct {
+		plain()
 		return before, nil
 	}
 	// Repeats are known by the sender's CSeq.
@@ -66,10 +76,24 @@ func (p *PCSCF) relayed(d *dialog, m *sip.Message, answer, fromUE bool, offerer,
 			return c.codecs.offer(t, m.Body, before, offerer, other, p.set.Transcode)
 		}
 		out, used, err := c.codecs.answer(t, m.Body, before, offerer, other)
-		if err == nil && used[0] != "" {
+		if err != nil {
+			return nil, err
+		}
+		if used[0] == "" {
+			if list, err := sdp.Parse(out); err == nil {
+				if v := firstSpeech(list); v != "" {
+					c.agreed(v, v, false)
+				}
+			}
+		} else {
+			if fromUE { // the phone answered
+				c.agreed(used[1], used[0], true)
+			} else {
+				c.agreed(used[0], used[1], true)
+			}
 			p.log.Info("call is transcoded", "call_id", d.callID, "offerer", used[0], "answerer", used[1])
 		}
-		return out, err
+		return out, nil
 	})
 	if err != nil {
 		p.log.Error("rtpengine did not handle the media", "call_id", d.callID, "answer", answer, "err", err)

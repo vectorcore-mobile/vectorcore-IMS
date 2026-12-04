@@ -196,3 +196,13 @@ func speech(m sdp.Media) string {
 	}
 	return ""
 }
+
+// firstSpeech returns the first speech codec of the media in use.
+func firstSpeech(list []sdp.Media) string {
+	for _, m := range list {
+		if v := speech(m); m.Type == "audio" && m.Port != 0 && v != "" {
+			return v
+		}
+	}
+	return ""
+}

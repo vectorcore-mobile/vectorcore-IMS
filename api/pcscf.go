@@ -118,6 +118,41 @@ type Phone struct {
 	Session      *IPsecSession `json:"ipsec_session,omitempty"`
 }
 
+// Call is one active call.
+type Call struct {
+	ID         string     `json:"id"`
+	Direction  string     `json:"direction" enum:"outgoing,incoming" doc:"Seen from the phone."`
+	Number     string     `json:"number" doc:"The phone here."`
+	Far        string     `json:"far" doc:"The other side. Empty if withheld or not known."`
+	Withheld   bool       `json:"withheld" doc:"The caller asked for privacy."`
+	State      string     `json:"state" enum:"setup,answered"`
+	Started    time.Time  `json:"started"`
+	Answered   *time.Time `json:"answered,omitempty"`
+	PhoneCodec string     `json:"phone_codec" doc:"First speech codec of the last answer. Empty until there is one."`
+	FarCodec   string     `json:"far_codec"`
+	Transcoded bool       `json:"transcoded"`
+	RTPEngine  bool       `json:"rtpengine"`
+}
+
+func (p PCSCF) calls() []Call {
+	out := []Call{}
+	if p.Core == nil {
+		return out
+	}
+	for _, x := range p.Core.Calls() {
+		y := Call{ID: x.ID, Direction: "incoming", Number: x.Number, Far: x.Far, Withheld: x.Withheld, State: "setup", Started: x.Started,
+			PhoneCodec: x.PhoneCodec, FarCodec: x.FarCodec, Transcoded: x.Transcoded, RTPEngine: x.RTPEngine}
+		if x.Outgoing {
+			y.Direction = "outgoing"
+		}
+		if !x.Answered.IsZero() {
+			y.State, y.Answered = "answered", &x.Answered
+		}
+		out = append(out, y)
+	}
+	return out
+}
+
 func (p PCSCF) phones() []Phone {
 	out := []Phone{}
 	if p.Core == nil {
@@ -195,6 +230,9 @@ func (p PCSCF) Register(a huma.API) {
 	})
 	huma.Get(a, mgmt.BasePath+"/registrations", func(context.Context, *struct{}) (*struct{ Body []Phone }, error) {
 		return &struct{ Body []Phone }{p.phones()}, nil
+	})
+	huma.Get(a, mgmt.BasePath+"/calls", func(context.Context, *struct{}) (*struct{ Body []Call }, error) {
+		return &struct{ Body []Call }{p.calls()}, nil
 	})
 }
 

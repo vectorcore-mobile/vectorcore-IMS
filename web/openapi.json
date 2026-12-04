@@ -1,6 +1,76 @@
 {
   "components": {
     "schemas": {
+      "Call": {
+        "additionalProperties": false,
+        "properties": {
+          "answered": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "direction": {
+            "description": "Seen from the phone.",
+            "enum": [
+              "outgoing",
+              "incoming"
+            ],
+            "type": "string"
+          },
+          "far": {
+            "description": "The other side. Empty if withheld or not known.",
+            "type": "string"
+          },
+          "far_codec": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "number": {
+            "description": "The phone here.",
+            "type": "string"
+          },
+          "phone_codec": {
+            "description": "First speech codec of the last answer. Empty until there is one.",
+            "type": "string"
+          },
+          "rtpengine": {
+            "type": "boolean"
+          },
+          "started": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "setup",
+              "answered"
+            ],
+            "type": "string"
+          },
+          "transcoded": {
+            "type": "boolean"
+          },
+          "withheld": {
+            "description": "The caller asked for privacy.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "direction",
+          "number",
+          "far",
+          "withheld",
+          "state",
+          "started",
+          "phone_codec",
+          "far_codec",
+          "transcoded",
+          "rtpengine"
+        ],
+        "type": "object"
+      },
       "DiameterPeer": {
         "additionalProperties": false,
         "properties": {
@@ -506,6 +576,40 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/calls": {
+      "get": {
+        "operationId": "list-api-v1-calls",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Call"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List API v1 calls"
+      }
+    },
     "/api/v1/health": {
       "get": {
         "operationId": "get-api-v1-health",

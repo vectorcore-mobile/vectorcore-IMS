@@ -460,6 +460,7 @@ func (p *PCSCF) initialFromUE(m *sip.Message, reg *registration) proxy.Decision 
 			icid: icid, legs: map[string]*leg{}}
 		p.store.sentCSeq(d, m)
 		if m.Method == "INVITE" {
+			d.call = called(m)
 			p.startMedia(d)
 		}
 		p.startDialog(d, &dec, func(r *sip.Message) []string {
@@ -673,6 +674,7 @@ func (p *PCSCF) initialToUE(m *sip.Message, token string) proxy.Decision {
 	if err != nil {
 		return proxy.Decision{Reject: 400, Why: "Via is not readable"}
 	}
+	info := caller(m) // before toUE takes headers away
 	toUE(m)
 	newDialog := createsDialog(m.Method)
 	answer := func(r *sip.Message, local bool) {
@@ -701,6 +703,7 @@ func (p *PCSCF) initialToUE(m *sip.Message, token string) proxy.Decision {
 		}
 		d := &dialog{token: "d" + sip.NewTag(), reg: reg, callID: m.Get("Call-ID"), icid: icid, legs: map[string]*leg{}}
 		if m.Method == "INVITE" {
+			d.call = info
 			p.startMedia(d)
 		}
 		dec.OnResponse = func(r *sip.Message, local bool) {

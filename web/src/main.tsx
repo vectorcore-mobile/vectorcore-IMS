@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { StrictMode } from "react";
+import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, NavLink, Route, Routes } from "react-router";
 import type { components } from "./api.gen";
@@ -7,6 +7,7 @@ import "./style.css";
 
 type Status = components["schemas"]["Status"];
 type Phone = components["schemas"]["Phone"];
+type Call = components["schemas"]["Call"];
 
 const roleNames: Record<Status["role"], string> = {
   pcscf: "P-CSCF",
@@ -129,6 +130,77 @@ function Phones() {
   );
 }
 
+async function getCalls(): Promise<{ calls: Call[]; skew: number }> {
+  const r = await fetch("/api/v1/calls");
+  if (!r.ok) throw new Error(`Server answered ${r.status}`);
+  // The browser's clock may differ from the server's.
+  const server = Date.parse(r.headers.get("Date") ?? "");
+  return { calls: await r.json(), skew: Number.isNaN(server) ? 0 : server - Date.now() };
+}
+
+function duration(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`;
+}
+
+function codec(c: Call): string {
+  if (!c.phone_codec) return "–";
+  return c.transcoded ? `${c.phone_codec} (phone) ↔ ${c.far_codec} (other side)` : c.phone_codec;
+}
+
+function Calls() {
+  const { data, error } = useQuery({ queryKey: ["calls"], queryFn: getCalls, refetchInterval: 2000 });
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  if (error) return <p role="alert">Cannot read the calls: {error.message}</p>;
+  if (!data) return null;
+  const { calls, skew } = data;
+  if (calls.length === 0) return <p>No active calls.</p>;
+  return (
+    <>
+      <p>{calls.length === 1 ? "1 active call." : `${calls.length} active calls.`}</p>
+      <table>
+        <thead>
+          <tr>
+            <th>Phone</th>
+            <th>Direction</th>
+            <th>Other side</th>
+            <th>State</th>
+            <th>Started</th>
+            <th>Talk time</th>
+            <th>Codec</th>
+            <th>Transcoded</th>
+            <th>rtpengine</th>
+          </tr>
+        </thead>
+        <tbody>
+          {calls.map((c) => (
+            <tr key={c.id}>
+              <td>{c.number || "–"}</td>
+              <td>{c.direction === "outgoing" ? "Out" : "In"}</td>
+              <td>{c.withheld ? "Withheld" : c.far || "–"}</td>
+              <td>{c.state === "answered" ? "Answered" : "Setting up"}</td>
+              <td>{new Date(c.started).toLocaleTimeString()}</td>
+              <td>{c.answered ? duration(now + skew - Date.parse(c.answered)) : "–"}</td>
+              <td>{codec(c)}</td>
+              <td>
+                <span className={c.transcoded ? "on" : "off"}>{c.transcoded ? "Yes" : "No"}</span>
+              </td>
+              <td>
+                <span className={c.rtpengine ? "on" : "off"}>{c.rtpengine ? "Yes" : "No"}</span>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </>
+  );
+}
+
 function App() {
   const { data, error } = useStatus();
   return (
@@ -138,6 +210,7 @@ function App() {
         <nav>
           <NavLink to="/">Overview</NavLink>
           <NavLink to="/phones">Phones</NavLink>
+          <NavLink to="/calls">Calls</NavLink>
         </nav>
       </header>
       <main>
@@ -146,6 +219,7 @@ function App() {
           <Routes>
             <Route path="/" element={<Overview s={data} />} />
             <Route path="/phones" element={<Phones />} />
+            <Route path="/calls" element={<Calls />} />
             <Route path="*" element={<p>Page not found.</p>} />
           </Routes>
         )}

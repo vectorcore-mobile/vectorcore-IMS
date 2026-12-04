@@ -213,6 +213,7 @@ type dialog struct {
 	removed bool
 	expiry  *time.Timer // subscriptions only
 	// Calls only.
+	call      *callInfo  // set before the dialog is added
 	media     *callMedia // set before the dialog is added; nil without Rx and rtpengine
 	cseq      uint32     // last CSeq sent by the phone
 	abort     func(code int, reason string)
@@ -342,6 +343,9 @@ func (s *store) setLeg(d *dialog, tag string, routes []string, confirmed bool) {
 	// RFC 3261 §13.2.2.4 — the 2xx sets the final route set.
 	if confirmed && !l.confirmed {
 		l.routes, l.confirmed, d.answers = routes, true, true
+		if d.call != nil && d.call.answered.IsZero() {
+			d.call.answered = time.Now()
+		}
 		s.log.Info("dialog answered", "dialog", short(d.token), "call_id", d.callID)
 	}
 }

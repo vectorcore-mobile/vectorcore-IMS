@@ -40,12 +40,14 @@ type callMedia struct {
 	codecs  *transcoding    // with relay
 	appID   string
 
-	mu      sync.Mutex
-	both    map[uint32]bool
-	offers  map[string][]sdp.Media // offers made in a response, by far tag
-	answers map[string][]rx.Media  // last result, by far tag
-	several bool                   // SEVERAL_DIALOGUES was sent
-	direct  bool                   // no media server took the call; it goes on without
+	mu                   sync.Mutex
+	both                 map[uint32]bool
+	offers               map[string][]sdp.Media // offers made in a response, by far tag
+	answers              map[string][]rx.Media  // last result, by far tag
+	several              bool                   // SEVERAL_DIALOGUES was sent
+	phoneCodec, farCodec string                 // of the last answer, for the API
+	transcoded           bool
+	direct               bool // no media server took the call; it goes on without
 }
 
 // end is run however the call ends.

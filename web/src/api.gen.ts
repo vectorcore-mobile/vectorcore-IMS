@@ -4,6 +4,23 @@
  */
 
 export interface paths {
+    "/api/v1/calls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List API v1 calls */
+        get: operations["list-api-v1-calls"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/health": {
         parameters: {
             query?: never;
@@ -59,6 +76,31 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        Call: {
+            /** Format: date-time */
+            answered?: string;
+            /**
+             * @description Seen from the phone.
+             * @enum {string}
+             */
+            direction: "outgoing" | "incoming";
+            /** @description The other side. Empty if withheld or not known. */
+            far: string;
+            far_codec: string;
+            id: string;
+            /** @description The phone here. */
+            number: string;
+            /** @description First speech codec of the last answer. Empty until there is one. */
+            phone_codec: string;
+            rtpengine: boolean;
+            /** Format: date-time */
+            started: string;
+            /** @enum {string} */
+            state: "setup" | "answered";
+            transcoded: boolean;
+            /** @description The caller asked for privacy. */
+            withheld: boolean;
+        };
         DiameterPeer: {
             name: string;
             remote: string;
@@ -241,6 +283,35 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    "list-api-v1-calls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Call"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "get-api-v1-health": {
         parameters: {
             query?: never;
