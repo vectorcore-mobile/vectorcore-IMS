@@ -29,6 +29,7 @@ var (
 	cmdRE   = regexp.MustCompile(`7:command\d+:(offer|answer|delete)`)
 	connRE  = regexp.MustCompile(`(?m)^c=IN IP4 [0-9.]+`)
 	mediaRE = regexp.MustCompile(`(?m)^m=audio \d+`)
+	codecRE = regexp.MustCompile(`(?m)^a=(rtpmap|fmtp):.*\r\n`)
 	rtcpRE  = regexp.MustCompile(`(?m)^a=rtcp:.*\r\n`)
 )
 
@@ -54,6 +55,7 @@ func (e *engine) Exchange(_ context.Context, _ netip.AddrPort, b []byte) ([]byte
 	e.port += 2
 	body := connRE.ReplaceAllString(s[i:i+n], "c=IN IP4 198.18.9.9")
 	body = rtcpRE.ReplaceAllString(body, "")
+	body = codecRE.ReplaceAllString(body, "") // edits codecs
 	body = mediaRE.ReplaceAllString(body, "m=audio "+strconv.Itoa(30000+e.port))
 	return []byte("d6:result2:ok3:sdp" + strconv.Itoa(len(body)) + ":" + body + "e"), nil
 }
@@ -94,6 +96,9 @@ func through(t *testing.T, m *sip.Message, port string) {
 	t.Helper()
 	if s := string(m.Body); !strings.Contains(s, "c=IN IP4 198.18.9.9") || !strings.Contains(s, "m=audio "+port+" ") {
 		t.Errorf("media does not use rtpengine:\n%s", s)
+	}
+	if !strings.Contains(string(m.Body), "a=rtpmap:104 AMR-WB") {
+		t.Error("codecs are not as sent")
 	}
 	if m.Get("Content-Length") != strconv.Itoa(len(m.Body)) {
 		t.Error("wrong Content-Length")

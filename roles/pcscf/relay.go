@@ -69,6 +69,13 @@ func (p *PCSCF) relayed(d *dialog, m *sip.Message, answer, fromUE bool, offerer,
 		c.mu.Unlock()
 		return before, nil
 	}
+	// Only the transport is taken. rtpengine also edits codecs, even without
+	// transcoding: 13.2.1.1 removes EVS from an answer with hf-only=1.
+	// TS 24.229 §6.7.2.1 — the address and port come from the IMS-AGW.
+	if out, err = sdp.Merge(m.Body, out); err != nil {
+		p.log.Error("rtpengine sent a description that does not fit", "call_id", d.callID, "err", err)
+		return nil, err
+	}
 	m.Body = out
 	after := p.body(m)
 	if after == nil {

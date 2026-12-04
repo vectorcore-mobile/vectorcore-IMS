@@ -1,5 +1,5 @@
 // Package sdp reads the parts of a session description that describe media
-// flows (RFC 4566). It does not change or write descriptions.
+// flows (RFC 4566), and can put the addresses of a media server into one.
 package sdp
 
 import (
