@@ -276,6 +276,8 @@ type secReg struct {
 	radio  bool
 	// restart: the phone reuses what its old registration has, over TCP.
 	restart bool
+	// shared are the suites that we and the phone both have.
+	shared []secagree.Suite
 }
 
 // clash returns the registration at addr that already uses a protected client
@@ -393,6 +395,7 @@ func (p *PCSCF) secRegister(req *proxy.Request, privateID string) (*secReg, *pro
 	}
 	if err == nil {
 		sr.phone, err = secagree.Select(p.sec.set.Suites, offered)
+		sr.shared = secagree.Shared(p.sec.set.Suites, offered)
 	}
 	if errors.Is(err, secagree.ErrNone) {
 		// TS 33.203 §7.3.2.1 — an error; the code is ours to choose. This one
@@ -505,9 +508,14 @@ func (p *PCSCF) challenged(sr *secReg, addr netip.Addr, privateID, ckHex, ikHex 
 	}
 	p.sec.pending[addr] = s
 	p.lifetime(s, p.sec.set.AwaitAuth) // §5.2.2.2 4)
-	// TS 33.203 §7.2 SM6 — the whole list, in our order. RFC 3329 §2.3.1: it does
-	// not depend on what the phone offered, and the highest q wins.
-	for i, x := range p.sec.set.Suites {
+	// The suites we share with the phone, in our order; the highest q wins.
+	//
+	// This departs from RFC 3329 §2.3.1 (our list must not depend on the phone's),
+	// TS 24.229 §5.2.2.2 3) (static list) and TS 33.203 §7.2 SM6 (all we support).
+	// Operator decision 2026-12-04, always on: see docs/quirks.md. A phone's list
+	// that was cut on the way is still caught, as the phone repeats it under IPsec
+	// (TS 33.203 Annex H, checked in secRegister).
+	for i, x := range sr.shared {
 		m := s.ours
 		m.Suite = x
 		s.server = append(s.server, strings.Replace(m.String(), "ipsec-3gpp;", fmt.Sprintf("ipsec-3gpp;q=0.%d;", 9-i), 1))

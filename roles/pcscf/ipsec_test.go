@@ -193,7 +193,8 @@ func TestIPsecRegister(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newSecRig(t)
 		server := r.up("7002", 7002)
-		if len(server) != 3 || !strings.Contains(server[0], "q=0.9") || !strings.Contains(server[1], "hmac-sha-1-96;ealg=aes-cbc") {
+		// Not the AES-GCM that only we have, nor the MD5 that only the phone has.
+		if len(server) != 2 || !strings.Contains(server[0], "q=0.9;alg=hmac-sha-1-96;ealg=aes-cbc") || !strings.Contains(server[1], "q=0.8;alg=hmac-sha-1-96;ealg=null") {
 			t.Errorf("Security-Server: %v", server)
 		}
 		s := r.cur()
@@ -538,4 +539,35 @@ func TestIPsecClash(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A phone that has AES-GCM gets it, and all that we share (docs/quirks.md). When
+// its list is cut on the way, the list it repeats under IPsec gives that away.
+func TestIPsecShared(t *testing.T) {
+	full := client("7002") + ",ipsec-3gpp;alg=null;ealg=aes-gcm;spi-c=1234;spi-s=1235;port-c=7002;port-s=7003"
+	for _, cut := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			r := newSecRig(t)
+			first := full
+			if cut {
+				first = client("7002")
+			}
+			f := r.to(r.at(phone, 5060, "udp", r.reg(false, "Security-Client", first)), icscf1)
+			c := r.to(r.in(icscf1, "udp", r.challenge(f)), phone)
+			list, _ := c.List("Security-Server")
+			gcm := len(list) == 3 && strings.Contains(list[0], "q=0.9;alg=null;ealg=aes-gcm")
+			if c.StatusCode != 401 || gcm == cut {
+				t.Fatalf("%v", list)
+			}
+			out := r.at(netip.AddrPortFrom(phone.Addr(), 7002), protPort, "udp", r.reg(true, "Security-Client", full, "Security-Verify", strings.Join(list, ", ")))
+			passed, refused := false, false
+			for _, x := range out {
+				passed = passed || x.m.Method == "REGISTER"
+				refused = refused || x.m.StatusCode >= 400
+			}
+			if passed == cut || refused != cut || cut && r.cur() != nil {
+				t.Errorf("cut %v: passed %v, refused %v", cut, passed, refused)
+			}
+		})
+	}
 }

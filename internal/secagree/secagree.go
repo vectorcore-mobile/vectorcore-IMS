@@ -126,6 +126,16 @@ func Select(ours []Suite, offered []Mechanism) (Mechanism, error) {
 	return Mechanism{}, ErrNone
 }
 
+// Shared returns those of our suites that were also offered, in our order.
+func Shared(ours []Suite, offered []Mechanism) (out []Suite) {
+	for _, s := range ours {
+		if s.Supported() && slices.ContainsFunc(offered, func(m Mechanism) bool { return m.Suite == s }) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // check applies the phone-side rules of TS 33.203 §7.1.
 func (m Mechanism) check() error {
 	for _, p := range []uint16{m.PortC, m.PortS} {

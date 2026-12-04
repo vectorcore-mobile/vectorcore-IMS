@@ -41,10 +41,9 @@ ipsec:                     # needs root or CAP_NET_ADMIN
   server_port: 6100        # phones send here
   client_ports: [5100, 5101, 5102, 5103]   # we send from these; at least 3, as the port changes at renewal
   # integrity/encryption, best first. Phones use the first one they also have.
-  # The admin chooses the list. Supported: "null/aes-gcm", "hmac-sha-1-96/aes-cbc",
-  # "aes-gmac/null", "hmac-sha-1-96/null". Every phone is sent the same list. A
-  # Sonim XP5800 does not register when aes-gcm or aes-gmac is in it.
-  suites: ["hmac-sha-1-96/aes-cbc", "hmac-sha-1-96/null"]
+  # The admin chooses the list; these four are supported. A phone is sent only those
+  # that it offers too.
+  suites: ["null/aes-gcm", "hmac-sha-1-96/aes-cbc", "aes-gmac/null", "hmac-sha-1-96/null"]
   spi_min: 1000000000       # ten digits, TS 33.203 Annex H
   spi_max: 1001000000
   reg_await_auth: 4m       # TS 24.229 table 7.8.1
