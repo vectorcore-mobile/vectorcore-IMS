@@ -68,7 +68,8 @@ rtpengine:                 # media goes through rtpengine
   ping_interval: 10s       # look this often whether a server works
   no_answer: reject        # reject or continue a new call when no server takes it
   # The control port has no login: let only this P-CSCF reach it.
-  # Not built yet: calls are not transcoded. True only tests which of these codecs rtpengine has.
+  # With true, the codecs that rtpengine supports are added to the end of offers. A call
+  # is transcoded only when the answer has none of the codecs first offered.
   transcoding: true
   codecs: [AMR-WB, AMR, EVS, PCMA, PCMU, G722, opus, G729]
 

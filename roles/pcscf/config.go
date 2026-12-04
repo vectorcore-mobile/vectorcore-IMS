@@ -230,6 +230,9 @@ func (c *Config) ProxyConfig() proxy.Config {
 func (c *Config) Settings() (Settings, error) {
 	s := Settings{Host: c.IMS.Host, VisitedNetwork: c.IMS.VisitedNetwork, IOI: c.IMS.IOI, ICSCFURI: c.IMS.ICSCFURI,
 		RouteMismatch: c.IMS.RouteMismatch, RxNoAnswer: c.Rx.NoAnswer, RelayNoAnswer: c.RTPEngine.NoAnswer, Timers: c.Timers(), DNSTimeout: time.Duration(c.IMS.DNSTimeout)}
+	if t := c.RTPEngine.Transcoding; c.RTPEngineEnabled() && t != nil && *t {
+		s.Transcode = c.RTPEngine.Codecs
+	}
 	s.RxRegistration = c.Rx.Registration != nil && *c.Rx.Registration
 	if c.Rx.ReleaseWait != nil {
 		s.RxReleaseWait = time.Duration(*c.Rx.ReleaseWait)
@@ -350,7 +353,8 @@ func (c *Config) validateRTPEngine() error {
 	errs = append(errs, err)
 	// The other side of a transaction gives up after 64*T1 (RFC 3261 §17.1.2.2
 	// timer F). A message waits for every server in turn and then for the PCRF.
-	wait := rc.Timeout * time.Duration(len(rc.Servers))
+	// An answer may need an offer before it (TS 24.229 §6.7.2.8).
+	wait := rc.Timeout * time.Duration(max(len(rc.Servers), 2))
 	if c.RxEnabled() {
 		wait += time.Duration(c.Rx.AnswerTimeout)
 	}

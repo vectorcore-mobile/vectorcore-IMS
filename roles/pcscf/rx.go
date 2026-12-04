@@ -37,6 +37,7 @@ const (
 type callMedia struct {
 	session *rx.Session     // nil without Rx
 	relay   *rtpengine.Call // nil without rtpengine
+	codecs  *transcoding    // with relay
 	appID   string
 
 	mu      sync.Mutex
@@ -68,6 +69,7 @@ func (p *PCSCF) startMedia(d *dialog) {
 	}
 	if p.relay != nil {
 		// Not the Call-ID alone: a call between two phones here passes twice.
+		d.media.codecs = newTranscoding()
 		d.media.relay = p.relay.NewCall(d.callID + "/" + d.token)
 	}
 }

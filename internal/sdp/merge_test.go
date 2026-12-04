@@ -37,7 +37,7 @@ func TestMerge(t *testing.T) {
 		"no address":  {answerEVS, rep("c=IN IP4 198.18.9.9\r\n", "").Replace(relayedEVS), ""},
 		"unreadable":  {answerEVS, "x", ""},
 	} {
-		got, err := Merge([]byte(c[0]), []byte(c[1]))
+		got, err := Merge([]byte(c[0]), []byte(c[1]), nil)
 		if string(got) != c[2] || (err != nil) != (c[2] == "") {
 			t.Errorf("%s: %v\n%s", name, err, got)
 		}
@@ -48,7 +48,16 @@ func TestMerge(t *testing.T) {
 func FuzzMerge(f *testing.F) {
 	f.Add([]byte(answerEVS), []byte(relayedEVS))
 	f.Fuzz(func(t *testing.T, a, b []byte) {
-		out, err := Merge(a, b)
+		for _, how := range []Codecs{Keep, Append, Replace} {
+			fuzzMerge(t, a, b, how)
+		}
+		_, _ = Strip(a, func(int, Format) bool { return true })
+	})
+}
+
+func fuzzMerge(t *testing.T, a, b []byte, how Codecs) {
+	{
+		out, err := Merge(a, b, func(int) Codecs { return how })
 		if err != nil {
 			return
 		}
@@ -63,5 +72,28 @@ func FuzzMerge(f *testing.F) {
 				t.Fatalf("media %d: %v %d, want %v %d\n%q", i, g.Addr, g.Port, w.Addr, w.Port, out)
 			}
 		}
-	})
+	}
+}
+
+func TestCodecs(t *testing.T) {
+	offer := "v=0\r\nm=audio 1 RTP/AVP 104 96\r\nc=IN IP4 198.18.1.1\r\na=rtpmap:104 AMR-WB/16000/1\r\na=fmtp:104 x\r\na=rtpmap:96 telephone-event/16000\r\na=sendrecv\r\n"
+	server := "v=0\r\nm=audio 2 RTP/AVP 104 0 98 96\r\nc=IN IP4 198.18.9.9\r\na=rtpmap:104 AMR-WB/16000\r\na=rtpmap:0 PCMU/8000\r\na=rtpmap:98 opus/48000/2\r\na=fmtp:98 y\r\na=rtpmap:96 telephone-event/16000\r\n"
+	got, err := Merge([]byte(offer), []byte(server), func(int) Codecs { return Append })
+	want := "v=0\r\nm=audio 2 RTP/AVP 104 96 0 98\r\nc=IN IP4 198.18.9.9\r\na=rtpmap:104 AMR-WB/16000/1\r\na=fmtp:104 x\r\na=rtpmap:96 telephone-event/16000\r\na=sendrecv\r\na=rtpmap:0 PCMU/8000\r\na=rtpmap:98 opus/48000/2\r\na=fmtp:98 y\r\n"
+	if err != nil || string(got) != want {
+		t.Errorf("append: %v\n%s", err, got)
+	}
+	back, err := Strip(got, func(_ int, f Format) bool { return f.Name == "PCMU" || f.Name == "opus" })
+	if w := strings.NewReplacer("audio 1", "audio 2", "198.18.1.1", "198.18.9.9").Replace(offer); err != nil || string(back) != w {
+		t.Errorf("strip: %v\n%s", err, back)
+	}
+	answer := "v=0\r\nm=audio 3 RTP/AVP 0\r\nc=IN IP4 198.18.1.2\r\na=rtpmap:0 PCMU/8000\r\na=ptime:20\r\n"
+	mine := "v=0\r\nm=audio 4 RTP/AVP 104\r\nc=IN IP4 198.18.9.9\r\na=rtpmap:104 AMR-WB/16000\r\n"
+	got, err = Merge([]byte(answer), []byte(mine), func(int) Codecs { return Replace })
+	if err != nil || string(got) != "v=0\r\nm=audio 4 RTP/AVP 104\r\nc=IN IP4 198.18.9.9\r\na=ptime:20\r\na=rtpmap:104 AMR-WB/16000\r\n" {
+		t.Errorf("replace: %v\n%s", err, got)
+	}
+	if all, err := Strip([]byte(answer), func(int, Format) bool { return true }); err != nil || string(all) != answer {
+		t.Errorf("strip all: %v\n%s", err, all)
+	}
 }

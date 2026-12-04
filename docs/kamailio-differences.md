@@ -24,5 +24,6 @@
 | rtpengine: RTP or SRTP and ICE stay as offered, except that ICE is removed on both sides | Rewrites the profile; forces ICE on some sides | TS 24.229 §6.7.2.7.1 (candidates are not forwarded) |
 | rtpengine: call named by Call-ID and our dialog token; no loop-protect | extra_id mo or mt; loop-protect | a call between two phones here passes twice |
 | rtpengine: no answer means the call fails (`no_answer: reject`) | Not seen | local policy, decision 2026-12-04 |
-| rtpengine: only addresses, ports and RTCP are taken from its reply; codecs stay as sent | Takes the whole reply | rtpengine removes EVS from answers; lab test 10 |
+| rtpengine: only addresses, ports and RTCP are taken from its reply; codecs stay as sent unless the call is transcoded | Takes the whole reply | rtpengine removes EVS from answers; lab test 10 |
+| rtpengine: can transcode; codecs are added to the end of the first offer, and used only when the answer has none of those offered | No transcoding in its config | TS 24.229 §6.7.2.8, annex T.2 |
 | Rx filters name rtpengine's address | - (not compared) | TS 29.213 table 6.2.2 NOTE 8 |

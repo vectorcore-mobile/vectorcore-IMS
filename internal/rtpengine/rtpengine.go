@@ -249,8 +249,77 @@ type Media struct {
 	SDP   []byte
 }
 
+// Transcode asks for codecs to be added to an offer.
+type Transcode struct {
+	Offered []string // codecs in the offer
+	Add     []string // codecs to add, in order
+}
+
+// Turn sends the commands for one description.
+type Turn struct {
+	x *Call
+	m Media
+}
+
+// Offer sends an offer. Codecs are added only as far as the server supports
+// them, and only if it also supports one that is offered.
+func (t *Turn) Offer(sdp []byte, tr Transcode) ([]byte, error) {
+	return t.x.send(t.dict("offer", sdp), tr)
+}
+
+// Answer sends an answer.
+func (t *Turn) Answer(sdp []byte) ([]byte, error) {
+	return t.x.send(t.dict("answer", sdp), Transcode{})
+}
+
+func (t *Turn) dict(command string, sdp []byte) dict {
+	d := dict{"command": command, "call-id": t.x.id, "from-tag": t.m.From, "sdp": string(sdp),
+		"replace": []string{"origin"}, "ICE": "remove"}
+	if t.m.To != "" {
+		d["to-tag"] = t.m.To
+	}
+	return d
+}
+
+// codec returns the codec option for a server, or nil.
+func (tr Transcode) codec(s *server) dict {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	can := func(name string) bool {
+		for n, state := range s.codecs {
+			if state == codecSupported && strings.EqualFold(n, name) {
+				return true
+			}
+		}
+		return false
+	}
+	var add []string
+	for _, n := range tr.Add {
+		if can(n) {
+			add = append(add, n)
+		}
+	}
+	for _, n := range tr.Offered {
+		if len(add) > 0 && can(n) {
+			return dict{"transcode": add}
+		}
+	}
+	return nil
+}
+
 // Change lets the server put itself into a session description.
 func (x *Call) Change(m Media) ([]byte, error) {
+	return x.Do(m, func(t *Turn) ([]byte, error) {
+		if m.Answer {
+			return t.Answer(m.SDP)
+		}
+		return t.Offer(m.SDP, Transcode{})
+	})
+}
+
+// Do runs f for a description that is not a repeat, one at a time for a call,
+// and remembers what it returns.
+func (x *Call) Do(m Media, f func(*Turn) ([]byte, error)) ([]byte, error) {
 	x.lock <- struct{}{}
 	defer func() { <-x.lock }()
 	key := sha256.Sum256(fmt.Appendf(nil, "%t %q %q %q %q", m.Answer, m.From, m.To, m.Trans, m.SDP))
@@ -262,15 +331,7 @@ func (x *Call) Change(m Media) ([]byte, error) {
 	if x.ended.Load() {
 		return nil, ErrEnded
 	}
-	d := dict{"command": "offer", "call-id": x.id, "from-tag": m.From, "sdp": string(m.SDP),
-		"replace": []string{"origin"}, "ICE": "remove"}
-	if m.Answer {
-		d["command"] = "answer"
-	}
-	if m.To != "" {
-		d["to-tag"] = m.To
-	}
-	out, err := x.send(d)
+	out, err := f(&Turn{x, m})
 	if err != nil {
 		x.c.Counters.Failed.Add(1)
 		return nil, err
@@ -290,8 +351,11 @@ func (x *Call) Started() bool {
 }
 
 // send uses the call's server, or looks for one at the first offer.
-func (x *Call) send(d dict) ([]byte, error) {
+func (x *Call) send(d dict, tr Transcode) ([]byte, error) {
 	if x.server != nil {
+		if c := tr.codec(x.server); c != nil {
+			d["codec"] = c
+		}
 		return x.ask(x.server, d)
 	}
 	if d["command"] != "offer" {
@@ -307,6 +371,10 @@ func (x *Call) send(d dict) ([]byte, error) {
 				x.c.open.Add(1)
 			}
 			x.tried = append(x.tried, s)
+			delete(d, "codec")
+			if c := tr.codec(s); c != nil {
+				d["codec"] = c
+			}
 			out, err := x.ask(s, d)
 			if err == nil {
 				x.server = s

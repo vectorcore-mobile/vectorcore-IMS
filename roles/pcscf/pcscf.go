@@ -48,6 +48,8 @@ type Settings struct {
 	RxNoAnswer    string
 	RxReleaseWait time.Duration
 	RelayNoAnswer string // with rtpengine only
+	// Transcode lists the codecs that may be added to offers.
+	Transcode []string
 	// RxRegistration watches the signalling path of every registration.
 	RxRegistration bool
 }

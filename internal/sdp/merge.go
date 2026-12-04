@@ -10,9 +10,10 @@ var ErrMerge = errors.New("sdp: descriptions do not fit together")
 
 // Merge returns the description orig with the transport of relayed, which a
 // media server made from orig: addresses, ports, RTCP and no ICE. Codecs and all
-// else stay as in orig. Where the server ends encryption, relayed is returned,
-// as the keys in it are the server's.
-func Merge(orig, relayed []byte) ([]byte, error) {
+// else stay as in orig, unless codecs says otherwise for a media; nil means Keep.
+// Where the server ends encryption, relayed is returned, as the keys in it are
+// the server's.
+func Merge(orig, relayed []byte, codecs func(media int) Codecs) ([]byte, error) {
 	from, err := Parse(orig)
 	if err != nil {
 		return nil, err
@@ -45,6 +46,7 @@ func Merge(orig, relayed []byte) ([]byte, error) {
 	}
 	var out []string
 	media, hadSession, own := -1, false, false
+	how := Keep
 	// finish ends a media description: RTCP comes from the server.
 	finish := func() {
 		if media < 0 {
@@ -52,6 +54,9 @@ func Merge(orig, relayed []byte) ([]byte, error) {
 		}
 		m := to[media]
 		for _, l := range m.Lines {
+			if pt := formatOf(l); pt != "" && (how == Replace || how == Append && !has(from[media], pt)) {
+				out = append(out, l)
+			}
 			if v, ok := strings.CutPrefix(l, "a="); ok && isRTCP(v) {
 				out = append(out, l)
 			}
@@ -77,7 +82,21 @@ func Merge(orig, relayed []byte) ([]byte, error) {
 			media++
 			own, pending = hasOwn(orig, media), true
 			f := strings.Fields(line[2:])
-			f[1] = strings.Fields(to[media].Line[2:])[1]
+			g := strings.Fields(to[media].Line[2:])
+			f[1] = g[1]
+			how = Keep
+			if codecs != nil {
+				how = codecs(media)
+			}
+			if how == Replace {
+				f = append(f[:3:3], g[3:]...)
+			} else if how == Append {
+				for _, pt := range g[3:] {
+					if !has(from[media], pt) {
+						f = append(f, pt)
+					}
+				}
+			}
 			out = append(out, "m="+strings.Join(f, " "))
 			continue
 		case media < 0 && strings.HasPrefix(line, "o="):
@@ -93,6 +112,8 @@ func Merge(orig, relayed []byte) ([]byte, error) {
 				line = connLine(to[media])
 			}
 		case strings.HasPrefix(line, "a=") && (isICE(line[2:]) || media >= 0 && isRTCP(line[2:])):
+			continue
+		case media >= 0 && how == Replace && formatOf(line) != "":
 			continue
 		}
 		connect(line)
