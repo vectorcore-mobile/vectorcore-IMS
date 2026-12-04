@@ -2,7 +2,10 @@
 # With rx.enabled false, the rest of rx and all of diameter may be left out.
 # With ipsec.enabled or rtpengine.enabled false, the rest of that section may be left out.
 # Limits and timeouts here are local choices, not values from a 3GPP spec.
-log_level: info          # debug, info, warn, error
+log:
+  level: info             # debug, info, warn, error
+  file: ""                # path of a log file (JSON lines), or "" for none
+  recent: 50              # records shown on the web UI Logs page, 1-1000
 shutdown_timeout: 5s
 
 sip:

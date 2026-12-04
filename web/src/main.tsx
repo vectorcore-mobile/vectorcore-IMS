@@ -8,6 +8,7 @@ import "./style.css";
 type Status = components["schemas"]["Status"];
 type Phone = components["schemas"]["Phone"];
 type Call = components["schemas"]["Call"];
+type LogLine = components["schemas"]["LogLine"];
 
 const roleNames: Record<Status["role"], string> = {
   pcscf: "P-CSCF",
@@ -201,6 +202,60 @@ function Calls() {
   );
 }
 
+async function getLogs(): Promise<LogLine[]> {
+  const r = await fetch("/api/v1/logs");
+  if (!r.ok) throw new Error(`Server answered ${r.status}`);
+  return r.json();
+}
+
+function Logs() {
+  const [paused, setPaused] = useState(false);
+  const { data, error } = useQuery({ queryKey: ["logs"], queryFn: getLogs, refetchInterval: paused ? false : 2000 });
+  if (error) return <p role="alert">Cannot read the logs: {error.message}</p>;
+  if (!data) return null;
+  const lines = [...data].reverse(); // newest first
+  return (
+    <>
+      <p>
+        {paused ? "Paused." : "Updates every 2 seconds."} The {data.length} most recent records, newest first.{" "}
+        <button onClick={() => setPaused(!paused)}>{paused ? "Resume" : "Pause"}</button>
+      </p>
+      {lines.length === 0 ? (
+        <p>No records yet.</p>
+      ) : (
+        <table className="logs">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Level</th>
+              <th>Message</th>
+              <th>Details</th>
+            </tr>
+          </thead>
+          <tbody>
+            {lines.map((l, i) => (
+              <tr key={`${l.time}-${data.length - i}`}>
+                <td>{new Date(l.time).toLocaleTimeString()}</td>
+                <td>
+                  <span className={`level ${l.level.toLowerCase().replace(/[^a-z].*/, "")}`}>{l.level}</span>
+                </td>
+                <td>{l.message}</td>
+                <td>
+                  {l.fields.map((f) => (
+                    <span key={f.key} className="field">
+                      {f.key}=<code>{f.value}</code>
+                    </span>
+                  ))}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
+
 function App() {
   const { data, error } = useStatus();
   return (
@@ -211,6 +266,7 @@ function App() {
           <NavLink to="/">Overview</NavLink>
           <NavLink to="/phones">Phones</NavLink>
           <NavLink to="/calls">Calls</NavLink>
+          <NavLink to="/logs">Logs</NavLink>
         </nav>
       </header>
       <main>
@@ -220,6 +276,7 @@ function App() {
             <Route path="/" element={<Overview s={data} />} />
             <Route path="/phones" element={<Phones />} />
             <Route path="/calls" element={<Calls />} />
+            <Route path="/logs" element={<Logs />} />
             <Route path="*" element={<p>Page not found.</p>} />
           </Routes>
         )}

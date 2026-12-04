@@ -35,6 +35,10 @@ func TestExampleConfig(t *testing.T) {
 	}
 	for name, bad := range map[string]string{
 		"empty":         "",
+		"log level":     strings.Replace(s, "level: info ", "level: loud ", 1),
+		"no log file":   strings.Replace(s, "  file: \"\"", "", 1),
+		"no recent":     strings.Replace(s, "recent: 50", "recent: 0", 1),
+		"recent big":    strings.Replace(s, "recent: 50", "recent: 1001", 1),
 		"unknown field": s + "\nextra: 1\n",
 		"bad API":       strings.Replace(s, "127.0.0.1:8080", "nowhere", 1),
 		"bad duration":  strings.Replace(s, "shutdown_timeout: 5s", "shutdown_timeout: 5", 1),

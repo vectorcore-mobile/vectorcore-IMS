@@ -26,7 +26,11 @@ import (
 // only one of ims.icscf_uri and ims.icscf is set, and that diameter and the rest
 // of rx, rtpengine and ipsec are not read when they are off.
 type Config struct {
-	LogLevel        string          `yaml:"log_level"`
+	Log struct {
+		Level  string  `yaml:"level"`
+		File   *string `yaml:"file"`   // "" for none
+		Recent int     `yaml:"recent"` // records kept for the web UI
+	} `yaml:"log"`
 	ShutdownTimeout config.Duration `yaml:"shutdown_timeout"`
 	SIP             struct {
 		Listen            string          `yaml:"listen"`
@@ -268,18 +272,28 @@ func (c *Config) APILimits() mgmt.Limits {
 	return mgmt.Limits{ReadTimeout: time.Duration(c.API.ReadTimeout), IdleTimeout: time.Duration(c.API.IdleTimeout)}
 }
 
+// maxRecent bounds log.recent; each record is kept in memory and sent to the
+// web UI every few seconds. A local choice.
+const maxRecent = 1000
+
 // Level returns the log level of a validated Config.
 func (c *Config) Level() slog.Level {
 	var l slog.Level
-	_ = l.UnmarshalText([]byte(c.LogLevel))
+	_ = l.UnmarshalText([]byte(c.Log.Level))
 	return l
 }
 
 // Validate reports every problem at once.
 func (c *Config) Validate() error {
 	var errs []error
-	if err := new(slog.Level).UnmarshalText([]byte(c.LogLevel)); err != nil {
-		errs = append(errs, errors.New("log_level must be debug, info, warn or error"))
+	if err := new(slog.Level).UnmarshalText([]byte(c.Log.Level)); err != nil || c.Log.Level == "" {
+		errs = append(errs, errors.New("log.level must be debug, info, warn or error"))
+	}
+	if c.Log.File == nil {
+		errs = append(errs, errors.New(`log.file must be a path, or "" for none`))
+	}
+	if c.Log.Recent < 1 || c.Log.Recent > maxRecent {
+		errs = append(errs, fmt.Errorf("log.recent must be 1-%d", maxRecent))
 	}
 	if c.ShutdownTimeout <= 0 {
 		errs = append(errs, errors.New("shutdown_timeout must be positive"))

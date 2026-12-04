@@ -251,6 +251,51 @@
         ],
         "type": "object"
       },
+      "LogField": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "value"
+        ],
+        "type": "object"
+      },
+      "LogLine": {
+        "additionalProperties": false,
+        "properties": {
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/LogField"
+            },
+            "type": "array"
+          },
+          "level": {
+            "description": "DEBUG, INFO, WARN or ERROR.",
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "time": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "time",
+          "level",
+          "message",
+          "fields"
+        ],
+        "type": "object"
+      },
       "Phone": {
         "additionalProperties": false,
         "properties": {
@@ -636,6 +681,41 @@
           }
         },
         "summary": "Get API v1 health"
+      }
+    },
+    "/api/v1/logs": {
+      "get": {
+        "description": "The most recent log records, oldest first.",
+        "operationId": "list-api-v1-logs",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/LogLine"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List API v1 logs"
       }
     },
     "/api/v1/registrations": {

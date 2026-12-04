@@ -10,6 +10,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"vectorcore-ims/internal/diameter"
+	"vectorcore-ims/internal/logs"
 	"vectorcore-ims/internal/mgmt"
 	"vectorcore-ims/internal/rtpengine"
 	"vectorcore-ims/internal/rx"
@@ -118,6 +119,35 @@ type Phone struct {
 	Session      *IPsecSession `json:"ipsec_session,omitempty"`
 }
 
+// LogLine is one log record.
+type LogLine struct {
+	Time    time.Time  `json:"time"`
+	Level   string     `json:"level" doc:"DEBUG, INFO, WARN or ERROR."`
+	Message string     `json:"message"`
+	Fields  []LogField `json:"fields" nullable:"false"`
+}
+
+// LogField is one detail of a log record, in the order it was logged.
+type LogField struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+func (p PCSCF) logLines() []LogLine {
+	out := []LogLine{}
+	if p.Logs == nil {
+		return out
+	}
+	for _, e := range p.Logs.Recent() {
+		l := LogLine{Time: e.Time, Level: e.Level.String(), Message: e.Message, Fields: []LogField{}}
+		for _, f := range e.Fields {
+			l.Fields = append(l.Fields, LogField{f.Key, f.Value})
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
 // Call is one active call.
 type Call struct {
 	ID         string     `json:"id"`
@@ -179,6 +209,7 @@ type PCSCF struct {
 	Rx                 *rx.Client
 	Diameter           *diameter.Pool
 	Relay              *rtpengine.Client // nil when rtpengine is off
+	Logs               *logs.Ring        // nil: no records shown
 }
 
 func (p PCSCF) status() Status {
@@ -231,6 +262,9 @@ func (p PCSCF) Register(a huma.API) {
 	huma.Get(a, mgmt.BasePath+"/registrations", func(context.Context, *struct{}) (*struct{ Body []Phone }, error) {
 		return &struct{ Body []Phone }{p.phones()}, nil
 	})
+	huma.Get(a, mgmt.BasePath+"/logs", func(context.Context, *struct{}) (*struct{ Body []LogLine }, error) {
+		return &struct{ Body []LogLine }{p.logLines()}, nil
+	}, func(o *huma.Operation) { o.Description = "The most recent log records, oldest first." })
 	huma.Get(a, mgmt.BasePath+"/calls", func(context.Context, *struct{}) (*struct{ Body []Call }, error) {
 		return &struct{ Body []Call }{p.calls()}, nil
 	})

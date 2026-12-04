@@ -12,3 +12,9 @@ th, td { text-align: left; padding: 0.4rem 0.6rem; border-bottom: 1px solid Gray
 .on, .off { padding: 0.1rem 0.5rem; border-radius: 0.5rem; font-weight: 600; color: #fff; }
 .on { background: #1a7f37; }
 .off { background: #6e7781; }
+.level { padding: 0.1rem 0.5rem; border-radius: 0.5rem; font-weight: 600; color: #fff; background: #6e7781; }
+.level.info { background: #0969da; }
+.level.warn { background: #9a6700; }
+.level.error { background: #cf222e; }
+.logs td { vertical-align: top; }
+.field { display: inline-block; margin-right: 0.8rem; overflow-wrap: anywhere; }

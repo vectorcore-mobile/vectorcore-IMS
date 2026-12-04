@@ -9,12 +9,14 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"vectorcore-ims/api"
 	"vectorcore-ims/internal/config"
 	"vectorcore-ims/internal/diameter"
+	"vectorcore-ims/internal/logs"
 	"vectorcore-ims/internal/mgmt"
 	"vectorcore-ims/internal/proxy"
 	"vectorcore-ims/internal/rtpengine"
@@ -34,12 +36,13 @@ var (
 func main() {
 	path := flag.String("c", "", "configuration file")
 	openapi := flag.Bool("openapi", false, "print the API description and exit")
+	debug := flag.Bool("d", false, "log to the console as well")
 	flag.Parse()
 	var err error
 	if *openapi {
 		err = printOpenAPI()
 	} else {
-		err = run(*path)
+		err = run(*path, *debug)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "pcscf:", err)
@@ -60,12 +63,41 @@ func printOpenAPI() error {
 	return enc.Encode(a.OpenAPI())
 }
 
-func run(path string) error {
+// openLog opens the log file for appending, and makes its directory if needed.
+// Appending lets logrotate's copytruncate rotate it.
+func openLog(path string) (*os.File, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return nil, fmt.Errorf("log.file: %w", err)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o640)
+	if err != nil {
+		return nil, fmt.Errorf("log.file: %w", err)
+	}
+	return f, nil
+}
+
+func run(path string, debug bool) error {
+	if !debug {
+		fmt.Println("Starting VectorCore P-CSCF")
+	}
 	var cfg pcscf.Config
 	if err := config.Load(path, &cfg); err != nil {
 		return err
 	}
-	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.Level()}))
+	recent := logs.NewRing(cfg.Log.Recent)
+	handlers := []slog.Handler{recent.Handler(cfg.Level())}
+	if debug {
+		handlers = append(handlers, slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.Level()}))
+	}
+	if *cfg.Log.File != "" {
+		f, err := openLog(*cfg.Log.File)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		handlers = append(handlers, slog.NewJSONHandler(f, &slog.HandlerOptions{Level: cfg.Level()}))
+	}
+	log := slog.New(slog.NewMultiHandler(handlers...))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -178,7 +210,7 @@ func run(path string) error {
 			}
 		}
 	}
-	role := api.PCSCF{Version: version, BuildDate: buildDate, StartedAt: time.Now(), SIP: sipServer, Core: core, Rx: rxClient, Relay: relay, Diameter: pool}
+	role := api.PCSCF{Version: version, BuildDate: buildDate, StartedAt: time.Now(), SIP: sipServer, Core: core, Rx: rxClient, Relay: relay, Diameter: pool, Logs: recent}
 	h, _ := mgmt.New(mgmt.Options{Title: "VectorCore P-CSCF", Version: version, UI: web.Files(),
 		Metrics: role.Metrics, Register: role.Register})
 	srv, err := mgmt.Start(cfg.API.Listen, h, cfg.APILimits(), log)

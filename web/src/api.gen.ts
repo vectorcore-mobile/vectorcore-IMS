@@ -38,6 +38,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List API v1 logs
+         * @description The most recent log records, oldest first.
+         */
+        get: operations["list-api-v1-logs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/registrations": {
         parameters: {
             query?: never;
@@ -179,6 +199,18 @@ export interface components {
             phone_server_port: number;
             /** @description A newer set exists that the phone has not used yet. */
             renewal_waiting: boolean;
+        };
+        LogField: {
+            key: string;
+            value: string;
+        };
+        LogLine: {
+            fields: components["schemas"]["LogField"][];
+            /** @description DEBUG, INFO, WARN or ERROR. */
+            level: string;
+            message: string;
+            /** Format: date-time */
+            time: string;
         };
         Phone: {
             address: string;
@@ -328,6 +360,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Health"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-api-v1-logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogLine"][] | null;
                 };
             };
             /** @description Error */
