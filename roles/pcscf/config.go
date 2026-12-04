@@ -82,6 +82,8 @@ type Config struct {
 		NoAnswer      string           `yaml:"no_answer"`
 		ReleaseWait   *config.Duration `yaml:"release_wait"`
 		Registration  *bool            `yaml:"registration"`
+		RetryInterval config.Duration  `yaml:"retry_interval"`
+		RetryFor      *config.Duration `yaml:"retry_for"`
 	} `yaml:"rx"`
 	RTPEngine struct {
 		Enabled      *bool           `yaml:"enabled"`
@@ -161,8 +163,12 @@ func (c *Config) RxEnabled() bool { return c.Rx.Enabled != nil && *c.Rx.Enabled 
 // RxConfig returns the Rx settings.
 func (c *Config) RxConfig() rx.Config {
 	d := c.Diameter
-	return rx.Config{LocalFQDN: d.LocalFQDN, LocalRealm: d.LocalRealm, DestinationRealm: d.DestinationRealm,
-		AnswerTimeout: time.Duration(c.Rx.AnswerTimeout)}
+	rc := rx.Config{LocalFQDN: d.LocalFQDN, LocalRealm: d.LocalRealm, DestinationRealm: d.DestinationRealm,
+		AnswerTimeout: time.Duration(c.Rx.AnswerTimeout), RetryInterval: time.Duration(c.Rx.RetryInterval)}
+	if c.Rx.RetryFor != nil {
+		rc.RetryFor = time.Duration(*c.Rx.RetryFor)
+	}
+	return rc
 }
 
 // PeerConfigs returns the Diameter peers, in order of preference.
@@ -443,6 +449,9 @@ func (c *Config) validateRx() error {
 	}
 	if c.Rx.Registration == nil {
 		errs = append(errs, errors.New("rx.registration must be true or false"))
+	}
+	if c.Rx.RetryFor == nil || *c.Rx.RetryFor < 0 || c.Rx.RetryInterval <= 0 {
+		errs = append(errs, errors.New("rx.retry_for must be 0s or more, and rx.retry_interval positive"))
 	}
 	// A response waits for the PCRF; the other side gives up after 64*T1
 	// (RFC 3261 §17.1.2.2 timer F).

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -24,7 +25,10 @@ type pcrf struct {
 	err  error
 	wait time.Duration
 	c    *rx.Client
+	down bool // no connection to it
 }
+
+func (p *pcrf) Up() bool { p.mu.Lock(); defer p.mu.Unlock(); return !p.down }
 
 func (p *pcrf) Request(ctx context.Context, m *codec.Message) (*codec.Message, error) {
 	p.mu.Lock()
@@ -528,4 +532,41 @@ func TestRxRefusedAtAnswer(t *testing.T) {
 			t.Errorf("%q", kinds)
 		}
 	})
+}
+
+// With rx.no_answer reject and no PCRF connected, a new call is turned away
+// before it rings, both ways; an emergency call and a continue policy go on.
+func TestRxDownTurnsCallsAway(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, f := rxRig(t, func(s *Settings) { emergencyOn(s); s.RxNoAnswer = rxReject }, &pcrf{code: 2001, down: true})
+		out := r.in(phone, "udp", request("INVITE", phone.String(), "Route", "<"+scscf+">", "Contact", "<sip:198.18.3.50>"))
+		if got := r.to(out, phone); got == nil || got.StatusCode != 500 || sentTo(out, sAddr) {
+			t.Errorf("call from the phone: %v", got)
+		}
+		mt := request("INVITE", sAddr.String(), "Route", r.path(), "Contact", "<sip:198.18.25.105>")
+		mt.RequestURI = "sip:198.18.3.50:5060"
+		out = r.in(sAddr, "udp", mt)
+		if got := r.to(out, sAddr); got == nil || got.StatusCode != 500 || sentTo(out, phone) {
+			t.Errorf("call to the phone: %v", got)
+		}
+		if r.to(sosCall(r, "tel:911"), ecscf1) == nil {
+			t.Error("emergency call turned away")
+		}
+		f.mu.Lock()
+		f.down = false
+		f.mu.Unlock()
+		if r.to(r.in(phone, "udp", request("INVITE", phone.String(), "Route", "<"+scscf+">", "Contact", "<sip:198.18.3.50>")), sAddr) == nil {
+			t.Error("call turned away with the PCRF back")
+		}
+	})
+}
+
+// sentTo reports whether a request went to a.
+func sentTo(out []sent, a netip.AddrPort) bool {
+	for _, x := range out {
+		if x.m.IsRequest() && x.d.Addr == a {
+			return true
+		}
+	}
+	return false
 }

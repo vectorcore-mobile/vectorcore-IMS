@@ -22,6 +22,6 @@
 | Answers lacked Session-Id and Proxy-Info | Copied (RFC 6733 §6.2) |
 | Error (E) bit could be copied to answers | Only P is copied |
 
-Added locally: `pool.go` (several peers, backup or round robin, failover) and the REOPEN state.
+Added locally: `pool.go` (several peers, backup or round robin, failover; `Up` tells whether any peer is open) and the REOPEN state.
 
 SMSC-only applications, commands and SMS code were not copied.

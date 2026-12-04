@@ -135,6 +135,9 @@ type Sender interface {
 type Config struct {
 	LocalFQDN, LocalRealm, DestinationRealm string
 	AnswerTimeout                           time.Duration
+	// A Session-Termination that gets no final answer is sent again every
+	// RetryInterval, for at most RetryFor. RetryFor 0 never sends it again.
+	RetryInterval, RetryFor time.Duration
 }
 
 // Validate reports every problem at once.
@@ -145,6 +148,9 @@ func (c Config) Validate() error {
 	}
 	if c.AnswerTimeout <= 0 {
 		errs = append(errs, errors.New("answer timeout must be positive"))
+	}
+	if c.RetryFor < 0 || c.RetryFor > 0 && c.RetryInterval <= 0 {
+		errs = append(errs, errors.New("retry time must not be negative, and the retry interval must be positive when it is set"))
 	}
 	return errors.Join(errs...)
 }
@@ -462,17 +468,53 @@ func (s *Session) End() {
 		if !s.opened {
 			return
 		}
-		ans, err := s.request(s.base(cmdST).Add(u32(avpTerminationCause, 0, terminationLogout)).Build())
-		if err == nil && result(ans)/1000 != 2 {
-			err = fmt.Errorf("result %d", result(ans))
+		m := s.base(cmdST).Add(u32(avpTerminationCause, 0, terminationLogout)).Build()
+		give := time.Now().Add(s.c.cfg.RetryFor)
+		for try := 1; ; try++ {
+			ans, err := s.request(m)
+			again := err != nil
+			if err == nil {
+				switch code := result(ans); code / 1000 {
+				case 2:
+					s.c.log.Info("rx closed", "session", s.id, "try", try)
+					return
+				case 3, 4:
+					// RFC 6733 §7.1.3 — not delivered; §7.1.4 — may work later.
+					err, again = fmt.Errorf("result %d", code), true
+				default:
+					err = fmt.Errorf("result %d", code) // §7.1.5: permanent
+				}
+			}
+			if !again || s.c.cfg.RetryFor == 0 || time.Now().Add(s.c.cfg.RetryInterval).After(give) {
+				s.c.TerminateFailed.Add(1)
+				s.c.log.Warn("rx session not closed at the server", "session", s.id, "err", err, "tries", try)
+				return
+			}
+			if try == 1 {
+				s.c.log.Warn("rx session not closed yet; trying again", "session", s.id, "err", err, "every", s.c.cfg.RetryInterval)
+			}
+			time.Sleep(s.c.cfg.RetryInterval)
+			// RFC 6733 §3, §5.5.4 — a request that may have been sent before is
+			// sent with the T flag and the same End-to-End Identifier, with a
+			// new Hop-by-Hop Identifier.
+			c := *m
+			c.Header.Flags |= codec.FlagRetransmit
+			c.Header.HopByHop = codec.NextHopByHop()
+			m = &c
 		}
-		if err != nil {
-			s.c.TerminateFailed.Add(1)
-			s.c.log.Warn("rx session not closed at the server", "session", s.id, "err", err)
-			return
-		}
-		s.c.log.Info("rx closed", "session", s.id)
 	}()
+}
+
+// upper is a Sender that can tell whether a server is connected.
+type upper interface{ Up() bool }
+
+// Reachable reports whether a request can be sent now. It is true when the
+// Sender cannot tell.
+func (c *Client) Reachable() bool {
+	if u, ok := c.send.(upper); ok {
+		return u.Up()
+	}
+	return true
 }
 
 // Handle answers a request from the server. It is a diameter.RequestHandler.

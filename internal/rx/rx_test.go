@@ -41,7 +41,7 @@ func TestOverDiameter(t *testing.T) {
 			_ = server.RunInbound(ctx, c)
 		}
 	}()
-	client, err := New(Config{"af", "r", "epc", 2 * time.Second}, log)
+	client, err := New(Config{LocalFQDN: "af", LocalRealm: "r", DestinationRealm: "epc", AnswerTimeout: 2 * time.Second}, log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func (s slowServer) Request(_ context.Context, m *codec.Message) (*codec.Message
 // A session that ends before its answer came is still closed, after the answer
 // (TS 29.214 §4.4.4). End does not block meanwhile.
 func TestEndWhileWaiting(t *testing.T) {
-	c, err := New(Config{"af", "r", "epc", time.Minute}, slog.New(slog.DiscardHandler))
+	c, err := New(Config{LocalFQDN: "af", LocalRealm: "r", DestinationRealm: "epc", AnswerTimeout: time.Minute}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

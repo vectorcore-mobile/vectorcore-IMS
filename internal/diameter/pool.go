@@ -63,6 +63,16 @@ func (p *Pool) Start(ctx context.Context) {
 }
 
 // Status returns every peer's status in order of preference.
+// Up reports whether at least one peer is open.
+func (p *Pool) Up() bool {
+	for _, x := range p.peers {
+		if x.Status().State == StateOpen.String() {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *Pool) Status() []Status {
 	out := make([]Status, len(p.peers))
 	for i, peer := range p.peers {

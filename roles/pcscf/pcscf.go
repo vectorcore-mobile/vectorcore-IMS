@@ -512,6 +512,9 @@ func (p *PCSCF) initialFromUE(m *sip.Message, reg *registration) proxy.Decision 
 		p.priority(m)
 	}
 	m.Set("P-Visited-Network-ID", p.set.VisitedNetwork) // §5.2.1 6)
+	if p.noPCRF(m, sos) {
+		return proxy.Decision{Reject: 500, Why: "no PCRF connected"}
+	}
 	dec := proxy.Decision{OnResponse: func(r *sip.Message, _ bool) { toUE(r) }}
 	if createsDialog(m.Method) {
 		from, err := sip.ParseNameAddr(m.Get("From"))
@@ -746,6 +749,9 @@ func (p *PCSCF) initialToUE(m *sip.Message, token string) proxy.Decision {
 	vias, err := m.List("Via")
 	if err != nil {
 		return proxy.Decision{Reject: 400, Why: "Via is not readable"}
+	}
+	if p.noPCRF(m, false) {
+		return proxy.Decision{Reject: 500, Why: "no PCRF connected"}
 	}
 	info := caller(m) // before toUE takes headers away
 	toUE(m)
@@ -990,4 +996,14 @@ func endReason(code int) string {
 		return "cancelled"
 	}
 	return "refused " + strconv.Itoa(code)
+}
+
+// noPCRF reports whether a new call is turned away before it rings: with
+// rx.no_answer reject, a call fails at its answer when no PCRF gives a
+// decision, and with no PCRF connected none can. Local policy (operator
+// decision 2026-12-04), so that the other side does not answer a call that is
+// then dropped; the 500 is the one of TS 24.229 §5.2.7.2 for a refusal.
+// Emergency calls go on (emergency.rx_no_answer).
+func (p *PCSCF) noPCRF(m *sip.Message, emergency bool) bool {
+	return m.Method == "INVITE" && p.rx != nil && !emergency && p.set.RxNoAnswer == rxReject && !p.rx.Reachable()
 }

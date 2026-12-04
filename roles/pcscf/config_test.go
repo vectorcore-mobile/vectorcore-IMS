@@ -80,6 +80,8 @@ func TestExampleConfig(t *testing.T) {
 		"no transport":   strings.Replace(s, "transport: tcp", "transport: udp", 1),
 		"no answer":      strings.Replace(s, "no_answer: reject", "no_answer: maybe", 1),
 		"no watch":       strings.Replace(s, "  registration: true", "", 1),
+		"no retry time":  strings.Replace(s, "  retry_for: 10m", "", 1),
+		"no retry gap":   strings.Replace(s, "retry_interval: 30s", "retry_interval: 0s", 1),
 		"no wait":        strings.Replace(s, "  release_wait: 0s", "", 1),
 	} {
 		if load(bad) == nil {
