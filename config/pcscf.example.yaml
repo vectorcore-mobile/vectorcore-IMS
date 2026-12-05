@@ -74,6 +74,11 @@ nat:                       # phones behind a NAT between the PGW and us (TS 24.2
   keepalive_udp: 29s       # keep-alive frequency offered on UDP; RFC 5626 §4.4.2 uses 24-29 s
   keepalive_tcp: 120s      # on TCP; RFC 5626 §4.4.1 upper bound; below sip.tcp_idle_timeout
 
+flood:                     # new requests (no To tag) per source address; core servers are not counted
+  enabled: true
+  window: 2s               # counting window   (our Kamailio's pike: sampling_time_unit 2)
+  limit: 16                # requests allowed per window; one more bans (pike: reqs_density_per_unit 16)
+  ban: 5m                  # banned sources are dropped without an answer, emergency included (ipban: 300 s)
 emergency:                 # emergency calls (TS 24.229 5.2.10)
   enabled: true            # false: emergency calls get a 380 answer, so the phone tries another way
   # true: phones that are not registered (no SIM, not signed in) may make emergency calls

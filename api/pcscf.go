@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -92,6 +94,7 @@ type Status struct {
 	IPsecSets     int         `json:"ipsec_sets"`
 	Dialogs       int         `json:"dialogs"`
 	Discarded     uint64      `json:"discarded"`
+	Flood         FloodStatus `json:"flood"`
 
 	Rx       RxStatus       `json:"rx"`
 	Diameter []DiameterPeer `json:"diameter" nullable:"false"`
@@ -253,8 +256,27 @@ func (p PCSCF) status() Status {
 	if p.Core != nil {
 		s.Registrations, s.Dialogs = p.Core.Counts()
 		s.Discarded = p.Core.Discarded.Load()
+		s.Flood.Dropped, s.Flood.Bans = p.Core.Flooded.Load(), p.Core.FloodBans.Load()
+		s.Flood.Banned = []BannedSource{}
+		for a, until := range p.Core.Banned() {
+			s.Flood.Banned = append(s.Flood.Banned, BannedSource{a.String(), until})
+		}
+		slices.SortFunc(s.Flood.Banned, func(x, y BannedSource) int { return strings.Compare(x.Address, y.Address) })
 	}
 	return s
+}
+
+// FloodStatus is the flood limit's work since start.
+type FloodStatus struct {
+	Dropped uint64         `json:"dropped" doc:"New requests dropped from banned sources."`
+	Bans    uint64         `json:"bans" doc:"Sources banned."`
+	Banned  []BannedSource `json:"banned" nullable:"false"`
+}
+
+// BannedSource is one source banned now.
+type BannedSource struct {
+	Address string    `json:"address"`
+	Until   time.Time `json:"until"`
 }
 
 // Register adds the routes.
@@ -290,6 +312,9 @@ func (p PCSCF) Metrics(w io.Writer) {
 	one("pcscf_registrations", "gauge", "Registered phones.", "", s.Registrations)
 	one("pcscf_dialogs", "gauge", "Calls and subscriptions.", "", s.Dialogs)
 	one("pcscf_discarded_total", "counter", "Requests from unregistered sources.", "", s.Discarded)
+	one("pcscf_flood_dropped_total", "counter", "New requests dropped from banned sources.", "", s.Flood.Dropped)
+	one("pcscf_flood_bans_total", "counter", "Sources banned for too many requests.", "", s.Flood.Bans)
+	one("pcscf_flood_banned", "gauge", "Sources banned now.", "", len(s.Flood.Banned))
 	one("pcscf_ipsec_sets", "gauge", "IPsec association sets up.", "", s.IPsecSets)
 	one("pcscf_rx_sessions", "gauge", "Rx sessions open.", "", s.Rx.Sessions)
 	one("pcscf_rx_requests_total", "counter", "AA-Requests sent.", "", s.Rx.Requests)

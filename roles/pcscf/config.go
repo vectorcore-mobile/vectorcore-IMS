@@ -12,6 +12,7 @@ import (
 	"vectorcore-ims/internal/config"
 	"vectorcore-ims/internal/diameter"
 	"vectorcore-ims/internal/diameter/codec"
+	"vectorcore-ims/internal/flood"
 	"vectorcore-ims/internal/mgmt"
 	"vectorcore-ims/internal/proxy"
 	"vectorcore-ims/internal/resolve"
@@ -101,6 +102,12 @@ type Config struct {
 		KeepaliveUDP config.Duration `yaml:"keepalive_udp"`
 		KeepaliveTCP config.Duration `yaml:"keepalive_tcp"`
 	} `yaml:"nat"`
+	Flood struct {
+		Enabled *bool           `yaml:"enabled"`
+		Window  config.Duration `yaml:"window"`
+		Limit   int             `yaml:"limit"`
+		Ban     config.Duration `yaml:"ban"`
+	} `yaml:"flood"`
 	Emergency struct {
 		Enabled          *bool             `yaml:"enabled"`
 		Unregistered     *bool             `yaml:"unregistered"`
@@ -269,6 +276,9 @@ func (c *Config) Settings() (Settings, error) {
 	s.RxRestoration, s.APN = c.Rx.Restoration != nil && *c.Rx.Restoration, c.Rx.APN
 	s.KeepUDP, s.KeepTCP = time.Duration(c.NAT.KeepaliveUDP), time.Duration(c.NAT.KeepaliveTCP)
 	s.Emergency = c.emergency()
+	if f := c.Flood; f.Enabled != nil && *f.Enabled {
+		s.Flood = &flood.Config{Window: time.Duration(f.Window), Limit: f.Limit, Ban: time.Duration(f.Ban)}
+	}
 	if c.Rx.ReleaseWait != nil {
 		s.RxReleaseWait = time.Duration(*c.Rx.ReleaseWait)
 	}
@@ -356,6 +366,9 @@ func (c *Config) Validate() error {
 	}
 	if k := time.Duration(c.NAT.KeepaliveTCP); k < time.Second || k%time.Second != 0 || k >= time.Duration(c.SIP.TCPIdleTimeout) {
 		errs = append(errs, errors.New("nat.keepalive_tcp must be whole seconds, at least 1s, and less than sip.tcp_idle_timeout"))
+	}
+	if f := c.Flood; f.Enabled == nil || *f.Enabled && (f.Window <= 0 || f.Limit < 1 || f.Ban <= 0) {
+		errs = append(errs, errors.New("flood.enabled is required; when true, flood.window, flood.limit and flood.ban must be positive"))
 	}
 	e := c.Emergency
 	if e.Enabled == nil || e.Unregistered == nil || e.Reject.Contact == nil || e.Reject.Action == nil || e.Enabled != nil && *e.Enabled && e.ResourcePriority == nil {

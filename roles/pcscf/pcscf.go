@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"vectorcore-ims/internal/flood"
 	"vectorcore-ims/internal/proxy"
 	"vectorcore-ims/internal/resolve"
 	"vectorcore-ims/internal/rtpengine"
@@ -61,6 +62,8 @@ type Settings struct {
 	RxRestoration bool
 	APN           string
 	Emergency     Emergency
+	// Flood limits new requests per source; nil means no limit.
+	Flood *flood.Config
 }
 
 // Validate reports every problem at once.
@@ -105,6 +108,9 @@ func (s Settings) Validate() error {
 type PCSCF struct {
 	// Discarded counts requests from phones that are not registered.
 	Discarded atomic.Uint64
+	// Flooded counts new requests dropped from banned sources; FloodBans the bans.
+	Flooded, FloodBans atomic.Uint64
+	flood              *flood.Limiter // nil when off
 
 	set   Settings
 	dns   resolve.DNS
@@ -127,6 +133,13 @@ func New(set Settings, dns resolve.DNS, log *slog.Logger) (*PCSCF, error) {
 	}
 	p := &PCSCF{set: set, dns: dns, log: log, store: newStore(log), key: make([]byte, 32), core: map[netip.Addr]bool{}}
 	_, _ = rand.Read(p.key)
+	if set.Flood != nil {
+		l, err := flood.New(*set.Flood)
+		if err != nil {
+			return nil, err
+		}
+		p.flood = l
+	}
 	for _, a := range set.Core {
 		p.core[a.Unmap()] = true
 	}
@@ -154,10 +167,44 @@ func (p *PCSCF) UseRx(c *rx.Client) error {
 
 func (p *PCSCF) fromCore(src transport.Source) bool { return p.core[src.Remote.Addr().Unmap()] }
 
+// flooded counts a new request (no To tag) from a source outside the core and
+// reports whether it must be dropped. No spec sets flood limits: local policy,
+// operator decision 2026-12-05 — the limits of our Kamailio's pike settings,
+// drop without an answer, and emergency requests are treated like any other.
+// ref: lab Kamailio pcscf.cfg WITH_ANTIFLOOD (pike, ipban htable; informational)
+func (p *PCSCF) flooded(src transport.Source, m *sip.Message) bool {
+	if p.flood == nil || !m.IsRequest() || tagOf(m, "To") != "" || p.fromCore(src) {
+		return false
+	}
+	switch p.flood.Count(src.Remote.Addr()) {
+	case flood.NewBan:
+		p.FloodBans.Add(1)
+		p.Flooded.Add(1)
+		p.log.Warn("too many requests: source banned; its new requests, emergency included, are dropped",
+			"remote", src.Remote.Addr(), "for", p.set.Flood.Ban.String(), "method", m.Method)
+		return true
+	case flood.StillBanned:
+		p.Flooded.Add(1)
+		return true
+	}
+	return false
+}
+
+// Banned lists the sources banned for flooding, with the end of each ban.
+func (p *PCSCF) Banned() map[netip.Addr]time.Time {
+	if p.flood == nil {
+		return nil
+	}
+	return p.flood.Banned()
+}
+
 // HandleSIP implements transport.Handler.
 // TS 24.229 §5.2.6.3.2A — other requests from a phone that is not registered
 // are thrown away: no answer, not even 100 Trying.
 func (p *PCSCF) HandleSIP(src transport.Source, m *sip.Message) {
+	if p.flooded(src, m) {
+		return
+	}
 	if !p.admit(src, m) {
 		p.Discarded.Add(1)
 		p.log.Info("message not allowed on this port discarded", "method", m.Method, "status", m.StatusCode, "remote", src.Remote, "local_port", src.Local.Port())
@@ -186,7 +233,7 @@ func (p *PCSCF) HandleSIP(src transport.Source, m *sip.Message) {
 
 // HandleTruncated implements transport.Handler.
 func (p *PCSCF) HandleTruncated(src transport.Source, m *sip.Message) {
-	if !p.admit(src, m) {
+	if p.flooded(src, m) || !p.admit(src, m) {
 		return
 	}
 	known := p.store.anyAt(src.Remote.Addr())

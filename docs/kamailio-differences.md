@@ -20,6 +20,7 @@
 | IPsec: 4 associations per set | Tries to add 8 | TS 33.203 §7.1 |
 | Registration Rx: after the 200, one session, a refusal does not matter | Before each REGISTER is passed on, 403 on refusal | TS 29.213 §B.1 |
 | Registration Rx: no signalling flows, only loss and release of bearer | Flows and six Specific-Actions | TS 29.214 §4.4.5 |
+| Flood limit on: more than 16 new requests (no To tag) in 2 s from one address outside the core bans it for 5 min; dropped without an answer, emergency included. Fixed 2 s windows | pike (smoothed counting over sampling units) and an ipban table, switched off (WITH_ANTIFLOOD); also bans a source that sends INVITE or REGISTER with our own address as Request-URI | local policy, operator decision 2026-12-05; the "own address" ban is not copied (a REGISTER Request-URI may name us) |
 | rtpengine: every unencrypted call uses it | FORCE_RTPRELAY is commented out in pcscf.cfg; calls outside NAT handling do not | TS 24.229 §6.7.2.1 |
 | rtpengine: an encrypted call (SAVP) does not use it, and this is logged; an encrypted offer in a call that already uses it gets 488 | Sends it to rtpengine, which adds its own keys | TS 24.229 §6.7.2.2 (no "mediasec": end-to-end); rtpengine tests 2026-12-05, operator decision |
 | rtpengine: RTP and ICE stay as offered, except that ICE is removed on both sides | Rewrites the profile; forces ICE on some sides | TS 24.229 §6.7.2.7.1 (candidates are not forwarded) |
