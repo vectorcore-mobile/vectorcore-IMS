@@ -221,7 +221,8 @@ func (p *PCSCF) holdInitial(d *dialog, offer []sdp.Media, farTag func(*sip.Messa
 // sent the request.
 //
 // OPEN: TS 24.229 §5.2.7.2 — does its 500 also apply to a re-INVITE or UPDATE
-// in a call that is up? The change is let through for now; the PCRF still has
+// in a call that is up? (Re-read 2026-12-05: it speaks only of an INVITE for a
+// session "being established".) The change is let through for now; the PCRF still has
 // what it accepted before (TS 29.214 §4.4.2).
 func (p *PCSCF) subsequentMedia(m *sip.Message, d *dialog, tag string, fromUE bool, dec *proxy.Decision) {
 	if d.media == nil || p.store.isReleasing(d) {

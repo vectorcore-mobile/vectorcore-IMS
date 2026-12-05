@@ -208,8 +208,8 @@ func (s *store) end(r *registration, why string) {
 
 // remove is the only way a registration ends. Caller holds mu.
 //
-// OPEN: TS 24.229 §5.2.8.1.4 — the P-CSCF must also send BYE for calls still
-// up. That comes with call release (Milestone 3).
+// TS 24.229 §5.2.8.1.4 — calls still up are dropped "without performing any
+// further SIP transactions": no BYE. Ending their media tells the PCRF (NOTE).
 func (s *store) remove(r *registration, why string) {
 	if r.removed {
 		return

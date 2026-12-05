@@ -570,3 +570,30 @@ func sentTo(out []sent, a netip.AddrPort) bool {
 	}
 	return false
 }
+
+// TS 24.229 §5.2.8.1.4 — calls still up when the registration ends are
+// dropped without any SIP transaction (no BYE); the PCRF is told (NOTE).
+func TestRegistrationEndDropsCalls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, f := newRxRig(t, rxContinue)
+		inv := outgoing(r)
+		ring := withSDP(answer(inv, 183, "Contact", "<sip:198.18.25.105:5060>"), farSDP)
+		r.to(r.in(sAddr, "tcp", ring), phone)
+		r.to(r.in(sAddr, "tcp", okFor(inv)), phone)
+		f.expect(t, 1, 0)
+		if _, d := r.p.Counts(); d == 0 {
+			t.Fatal("no call")
+		}
+		time.Sleep(48 * time.Hour) // longer than any registration in the capture
+		synctest.Wait()
+		for _, x := range r.take() {
+			if x.m.IsRequest() && x.m.Method == "BYE" {
+				t.Errorf("BYE sent to %s", x.d.Addr)
+			}
+		}
+		if regs, d := r.p.Counts(); regs != 0 || d != 0 {
+			t.Fatalf("%d registrations, %d calls left", regs, d)
+		}
+		f.expect(t, 1, 1)
+	})
+}

@@ -315,8 +315,10 @@ func (p *PCSCF) pathToken(privateID string, src netip.AddrPort) string {
 func (p *PCSCF) register(req *proxy.Request) proxy.Decision {
 	m := req.Msg
 	contacts, err := m.List("Contact")
-	// OPEN: TS 24.229 §5.2.2.1 — what must we do with several Contacts in one
-	// REGISTER? One phone has one contact here, so more are refused.
+	// OPEN: TS 24.229 §5.1.1.1 NOTE 1 (and §5.4.1.2.3 NOTE 1 for the S-CSCF) — a
+	// phone may register several Contact values with the same IP address and
+	// port. §5.2.2 gives the P-CSCF no rule for them. One contact is kept per
+	// registration here, so more are refused (400) for now.
 	to, terr := sip.ParseNameAddr(m.Get("To"))
 	if err != nil || terr != nil || len(contacts) > 1 {
 		return proxy.Decision{Reject: 400, Why: "To or Contact is not usable"}
