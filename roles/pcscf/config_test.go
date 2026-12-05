@@ -85,6 +85,7 @@ func TestExampleConfig(t *testing.T) {
 		"no retry gap":   strings.Replace(s, "retry_interval: 30s", "retry_interval: 0s", 1),
 		"no restoration": strings.Replace(s, "  restoration: false", "", 1),
 		"no apn":         strings.Replace(strings.Replace(s, "restoration: false", "restoration: true", 1), "  apn: ims ", "  apn: \"\" ", 1),
+		"no guest limit": strings.Replace(strings.Replace(s, "unregistered: false", "unregistered: true", 1), "  guest_call_limit: 2h", "", 1),
 		"no wait":        strings.Replace(s, "  release_wait: 0s", "", 1),
 	} {
 		if load(bad) == nil {

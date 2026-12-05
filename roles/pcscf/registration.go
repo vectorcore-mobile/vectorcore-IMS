@@ -278,6 +278,7 @@ type dialog struct {
 	cseq      uint32     // last CSeq sent by the phone
 	abort     func(code int, reason string)
 	lost      *time.Timer // the PCRF aborted the session
+	limit     *time.Timer // the longest call of a guest (Emergency.GuestLimit)
 	releasing bool        // we are ending the call
 }
 
@@ -318,6 +319,9 @@ func (s *store) removeDialog(d *dialog, why string) {
 	}
 	if d.lost != nil {
 		d.lost.Stop()
+	}
+	if d.limit != nil {
+		d.limit.Stop()
 	}
 	if d.media != nil {
 		d.media.end()

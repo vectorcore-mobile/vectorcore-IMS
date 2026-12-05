@@ -79,6 +79,7 @@ emergency:                 # emergency calls (TS 24.229 5.2.10)
   # true: phones that are not registered (no SIM, not signed in) may make emergency calls
   # too (5.2.10.2). Anyone who can reach this P-CSCF can then call the E-CSCF.
   unregistered: false
+  guest_call_limit: 2h     # longest emergency call from such a phone; needed when unregistered is true
   numbers:                 # emergency numbers, here and at roaming partners, and the service each means
     "911": urn:service:sos
     "112": urn:service:sos

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"vectorcore-ims/internal/proxy"
 	"vectorcore-ims/internal/sip"
@@ -38,6 +39,10 @@ type Emergency struct {
 	// Otherwise they are discarded like every request from an unknown
 	// address (NOTE 1 of §5.2.10.1).
 	Unregistered bool
+	// GuestLimit is the longest call of a phone that is not registered. A
+	// registered phone's calls end with its registration; a guest has none, so
+	// a call it never ends would stay. Local policy (operator, 2026-12-05).
+	GuestLimit time.Duration
 	// Numbers maps each emergency number to its service URN: the local list and
 	// the roaming partners' list of §5.2.10.1 together. §5.2.10.4 associates all
 	// lists when the country cannot be told, and it cannot be here.
@@ -81,6 +86,7 @@ func (e Emergency) Validate() error {
 	}
 	bad(e.Reason == "", "emergency.reject.reason is required")
 	bad(e.Unregistered && !e.Enabled, "emergency.unregistered needs emergency.enabled")
+	bad(e.Unregistered && e.GuestLimit <= 0, "emergency.guest_call_limit must be positive when emergency.unregistered is true")
 	bad(e.Action != "" && e.Action != actionEmergency, "emergency.reject.action must be empty or emergency-registration")
 	if !e.Enabled {
 		return errors.Join(errs...)
@@ -263,4 +269,23 @@ func (p *PCSCF) priority(m *sip.Message) {
 // pathURI is our URI in the Path of a registration (§5.2.2.1 1)).
 func (p *PCSCF) pathURI(token string) string {
 	return fmt.Sprintf("sip:%s@%s:%d;lr;ob", token, p.set.Host, p.set.Addr.Port())
+}
+
+// limitGuest ends a guest's call after Emergency.GuestLimit, with the release
+// steps of TS 24.229 §5.2.8.1.1 and §5.2.8.1.2 (not one of their triggers: local
+// policy).
+//
+// OPEN: §5.2.8.1.2 gives Reason values only for its own triggers; release uses
+// "SIP;cause=503" here too.
+func (p *PCSCF) limitGuest(d *dialog) {
+	d.limit = time.AfterFunc(p.set.Emergency.GuestLimit, func() {
+		p.store.mu.Lock()
+		gone := d.removed
+		p.store.mu.Unlock()
+		if gone {
+			return
+		}
+		p.log.Warn("emergency call from an unregistered phone reached its time limit", "call_id", d.callID, "limit", p.set.Emergency.GuestLimit)
+		p.release(d)
+	})
 }

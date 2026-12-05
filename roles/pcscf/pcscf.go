@@ -545,6 +545,9 @@ func (p *PCSCF) initialFromUE(m *sip.Message, reg *registration) proxy.Decision 
 		if m.Method == "INVITE" {
 			d.call = called(m)
 			p.startMedia(d)
+			if reg.guest {
+				p.limitGuest(d)
+			}
 		}
 		p.startDialog(d, &dec, func(r *sip.Message) []string {
 			// The phone builds its Route list from the reversed Record-Route

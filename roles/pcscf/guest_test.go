@@ -4,9 +4,13 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 )
 
-func guestsOn(s *Settings) { emergencyOn(s); s.Emergency.Unregistered = true }
+func guestsOn(s *Settings) {
+	emergencyOn(s)
+	s.Emergency.Unregistered, s.Emergency.GuestLimit = true, 2*time.Hour
+}
 
 func guestCount(r *rig) int {
 	r.p.store.mu.Lock()
@@ -123,6 +127,33 @@ func TestGuestMessage(t *testing.T) {
 		r.to(r.in(ecscf1, "udp", answer(got, 200)), phone)
 		if guestCount(r) != 0 {
 			t.Errorf("%d guests after the MESSAGE", guestCount(r))
+		}
+	})
+}
+
+// A guest's answered call is ended after Emergency.GuestLimit: BYE to the
+// E-CSCF (TS 24.229 §5.2.8.1.2 steps), then the guest goes.
+func TestGuestCallLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, guestsOn)
+		inv := r.to(guestCall(r, "tel:911"), ecscf1)
+		ok := answer(inv, 200, "Contact", "<sip:198.18.25.70:5060>")
+		ok.Prepend("Record-Route", "<sip:e@198.18.25.70;lr>")
+		r.to(r.in(ecscf1, "udp", ok), phone)
+		time.Sleep(2*time.Hour - time.Minute)
+		synctest.Wait()
+		if out := r.take(); sentTo(out, ecscf1) {
+			t.Fatal("released before the limit")
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		bye := r.to(r.take(), ecscf1)
+		if bye.Method != "BYE" {
+			t.Fatalf("sent %s, want BYE", bye.Method)
+		}
+		r.in(ecscf1, "udp", answer(bye, 200))
+		if guestCount(r) != 0 {
+			t.Errorf("%d guests after the limit", guestCount(r))
 		}
 	})
 }

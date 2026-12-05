@@ -104,6 +104,7 @@ type Config struct {
 	Emergency struct {
 		Enabled          *bool             `yaml:"enabled"`
 		Unregistered     *bool             `yaml:"unregistered"`
+		GuestCallLimit   config.Duration   `yaml:"guest_call_limit"`
 		Numbers          map[string]string `yaml:"numbers"`
 		URNs             []string          `yaml:"urns"`
 		ECSCF            []string          `yaml:"ecscf"`
@@ -295,7 +296,7 @@ func (c *Config) Settings() (Settings, error) {
 // emergency maps the emergency section; Validate reports what is missing.
 func (c *Config) emergency() Emergency {
 	e := c.Emergency
-	out := Emergency{Enabled: e.Enabled != nil && *e.Enabled, Unregistered: e.Unregistered != nil && *e.Unregistered, Numbers: map[string]string{}, ECSCF: e.ECSCF,
+	out := Emergency{Enabled: e.Enabled != nil && *e.Enabled, Unregistered: e.Unregistered != nil && *e.Unregistered, GuestLimit: time.Duration(e.GuestCallLimit), Numbers: map[string]string{}, ECSCF: e.ECSCF,
 		RxNoAnswer: e.RxNoAnswer, Reason: e.Reject.Reason, Contact: e.Reject.Contact != nil && *e.Reject.Contact}
 	for n, u := range e.Numbers {
 		out.Numbers[n] = strings.ToLower(u)

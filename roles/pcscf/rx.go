@@ -336,7 +336,7 @@ func (p *PCSCF) release(d *dialog) {
 	}
 	icid := d.icid
 	p.store.mu.Unlock()
-	if d.media.session != nil {
+	if d.media != nil && d.media.session != nil { // no media without Rx (limitGuest)
 		d.media.session.End()
 	}
 	p.log.Warn("call released", "call_id", d.callID)
