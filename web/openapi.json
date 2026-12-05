@@ -1,6 +1,23 @@
 {
   "components": {
     "schemas": {
+      "BannedSource": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "until": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "address",
+          "until"
+        ],
+        "type": "object"
+      },
       "Call": {
         "additionalProperties": false,
         "properties": {
@@ -174,6 +191,35 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "FloodStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "banned": {
+            "items": {
+              "$ref": "#/components/schemas/BannedSource"
+            },
+            "type": "array"
+          },
+          "bans": {
+            "description": "Sources banned.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "dropped": {
+            "description": "New requests dropped from banned sources.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "dropped",
+          "bans",
+          "banned"
+        ],
         "type": "object"
       },
       "Health": {
@@ -467,6 +513,21 @@
             "minimum": 0,
             "type": "integer"
           },
+          "restore_failed": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "restore_unsupported": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "restores": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "sessions": {
             "format": "int64",
             "type": "integer"
@@ -484,7 +545,10 @@
           "refused",
           "no_answer",
           "aborts",
-          "terminate_failed"
+          "terminate_failed",
+          "restores",
+          "restore_failed",
+          "restore_unsupported"
         ],
         "type": "object"
       },
@@ -555,6 +619,9 @@
             "minimum": 0,
             "type": "integer"
           },
+          "flood": {
+            "$ref": "#/components/schemas/FloodStatus"
+          },
           "ipsec_enabled": {
             "type": "boolean"
           },
@@ -607,6 +674,7 @@
           "ipsec_sets",
           "dialogs",
           "discarded",
+          "flood",
           "rx",
           "diameter",
           "rtpengine"

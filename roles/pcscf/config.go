@@ -11,7 +11,6 @@ import (
 
 	"vectorcore-ims/internal/config"
 	"vectorcore-ims/internal/diameter"
-	"vectorcore-ims/internal/diameter/codec"
 	"vectorcore-ims/internal/flood"
 	"vectorcore-ims/internal/mgmt"
 	"vectorcore-ims/internal/proxy"
@@ -27,31 +26,11 @@ import (
 // only one of ims.icscf_uri and ims.icscf is set, and that diameter and the rest
 // of rx, rtpengine and ipsec are not read when they are off.
 type Config struct {
-	Log struct {
-		Level  string  `yaml:"level"`
-		File   *string `yaml:"file"`   // "" for none
-		Recent int     `yaml:"recent"` // records kept for the web UI
-	} `yaml:"log"`
-	ShutdownTimeout config.Duration `yaml:"shutdown_timeout"`
-	SIP             struct {
-		Listen            string          `yaml:"listen"`
-		MaxMessageBytes   int             `yaml:"max_message_bytes"`
-		MaxTCPConnections int             `yaml:"max_tcp_connections"`
-		TCPIdleTimeout    config.Duration `yaml:"tcp_idle_timeout"`
-		TCPConnectTimeout config.Duration `yaml:"tcp_connect_timeout"`
-		TCPWriteTimeout   config.Duration `yaml:"tcp_write_timeout"`
-		TCPQueue          int             `yaml:"tcp_queue"`
-		Trace             *bool           `yaml:"trace"`
-	} `yaml:"sip"`
-	Transactions struct {
-		Max    int             `yaml:"max"`
-		T1     config.Duration `yaml:"t1"`
-		T2     config.Duration `yaml:"t2"`
-		T4     config.Duration `yaml:"t4"`
-		TimerD config.Duration `yaml:"timer_d"`
-		TimerC config.Duration `yaml:"timer_c"`
-	} `yaml:"transactions"`
-	IMS struct {
+	Log             config.Log          `yaml:"log"`
+	ShutdownTimeout config.Duration     `yaml:"shutdown_timeout"`
+	SIP             config.SIP          `yaml:"sip"`
+	Transactions    config.Transactions `yaml:"transactions"`
+	IMS             struct {
 		Host           string          `yaml:"host"`
 		VisitedNetwork string          `yaml:"visited_network"`
 		IOI            string          `yaml:"ioi"`
@@ -123,34 +102,12 @@ type Config struct {
 			Contact *bool   `yaml:"contact"`
 		} `yaml:"reject"`
 	} `yaml:"emergency"`
-	Diameter struct {
-		LocalFQDN         string          `yaml:"local_fqdn"`
-		LocalRealm        string          `yaml:"local_realm"`
-		DestinationRealm  string          `yaml:"destination_realm"`
-		Policy            string          `yaml:"policy"`
-		Peers             []DiameterPeer  `yaml:"peers"`
-		DialTimeout       config.Duration `yaml:"dial_timeout"`
-		CapabilityTimeout config.Duration `yaml:"capability_timeout"`
-		DisconnectTimeout config.Duration `yaml:"disconnect_timeout"`
-		ReconnectInterval config.Duration `yaml:"reconnect_interval"`
-		WatchdogInterval  config.Duration `yaml:"watchdog_interval"`
-		MaxMessageBytes   uint32          `yaml:"max_message_bytes"`
-		QueueLength       int             `yaml:"queue_length"`
-	} `yaml:"diameter"`
-	API struct {
-		Listen      string          `yaml:"listen"`
-		ReadTimeout config.Duration `yaml:"read_timeout"`
-		IdleTimeout config.Duration `yaml:"idle_timeout"`
-	} `yaml:"api"`
+	Diameter config.Diameter `yaml:"diameter"`
+	API      config.API      `yaml:"api"`
 }
 
 // DiameterPeer is one DRA or PCRF to connect to.
-type DiameterPeer struct {
-	Name      string `yaml:"name"`
-	FQDN      string `yaml:"fqdn"`
-	Address   string `yaml:"address"`
-	Transport string `yaml:"transport"`
-}
+type DiameterPeer = config.DiameterPeer
 
 // IPsecEnabled reports whether IPsec is on, for a validated Config.
 func (c *Config) IPsecEnabled() bool { return c.IPsec.Enabled != nil && *c.IPsec.Enabled }
@@ -183,17 +140,8 @@ func (c *Config) RxConfig() rx.Config {
 }
 
 // PeerConfigs returns the Diameter peers, in order of preference.
-func (c *Config) PeerConfigs() (out []diameter.Config) {
-	d := c.Diameter
-	for _, p := range d.Peers {
-		out = append(out, diameter.Config{Name: p.Name, Address: p.Address, Transport: p.Transport, PeerFQDN: p.FQDN,
-			LocalFQDN: d.LocalFQDN, LocalRealm: d.LocalRealm, ProductName: "VectorCore P-CSCF",
-			VendorID: codec.Vendor3GPP, AppIDs: []uint32{rx.AppID}, // TS 29.214 §5.2
-			DialTimeout: time.Duration(d.DialTimeout), CapabilityTimeout: time.Duration(d.CapabilityTimeout),
-			DisconnectTimeout: time.Duration(d.DisconnectTimeout), ReconnectInterval: time.Duration(d.ReconnectInterval),
-			WatchdogInterval: time.Duration(d.WatchdogInterval), MaxMessageBytes: d.MaxMessageBytes, QueueLength: d.QueueLength})
-	}
-	return out
+func (c *Config) PeerConfigs() []diameter.Config {
+	return c.Diameter.PeerConfigs(productName, []uint32{rx.AppID}) // TS 29.214 §5.2
 }
 
 // RTPEngineEnabled reports whether rtpengine is on, for a validated Config.
@@ -222,15 +170,7 @@ func (c *Config) NewDiameter(log *slog.Logger) (*rx.Client, *diameter.Pool, erro
 	if err != nil {
 		return nil, nil, err
 	}
-	var peers []*diameter.Peer
-	for _, pc := range c.PeerConfigs() {
-		p, err := diameter.NewPeer(pc, client.Handle, log)
-		if err != nil {
-			return nil, nil, err
-		}
-		peers = append(peers, p)
-	}
-	pool, err := diameter.NewPool(log, diameter.Policy(c.Diameter.Policy), peers...)
+	pool, err := c.Diameter.NewPool(productName, []uint32{rx.AppID}, client.Handle, log) // TS 29.214 §5.2
 	if err != nil {
 		return nil, nil, err
 	}
@@ -239,20 +179,13 @@ func (c *Config) NewDiameter(log *slog.Logger) (*rx.Client, *diameter.Pool, erro
 }
 
 // SIPAddr returns the SIP listen address of a validated Config.
-func (c *Config) SIPAddr() netip.AddrPort { return netip.MustParseAddrPort(c.SIP.Listen) }
+func (c *Config) SIPAddr() netip.AddrPort { return c.SIP.Addr() }
 
 // SIPLimits returns the SIP limits.
-func (c *Config) SIPLimits() transport.Limits {
-	return transport.Limits{MaxMessageBytes: c.SIP.MaxMessageBytes, MaxTCPConnections: c.SIP.MaxTCPConnections,
-		TCPIdleTimeout: time.Duration(c.SIP.TCPIdleTimeout), TCPConnectTimeout: time.Duration(c.SIP.TCPConnectTimeout),
-		TCPWriteTimeout: time.Duration(c.SIP.TCPWriteTimeout), TCPQueue: c.SIP.TCPQueue}
-}
+func (c *Config) SIPLimits() transport.Limits { return c.SIP.Limits() }
 
 // Timers returns the transaction timers.
-func (c *Config) Timers() txn.Timers {
-	t := c.Transactions
-	return txn.Timers{T1: time.Duration(t.T1), T2: time.Duration(t.T2), T4: time.Duration(t.T4), D: time.Duration(t.TimerD)}
-}
+func (c *Config) Timers() txn.Timers { return c.Transactions.Timers() }
 
 // ProxyConfig returns the proxy settings. Without IPsec no option tags are
 // supported: a phone that demands sec-agree gets 420 (RFC 3261 §16.3 item 5).
@@ -332,33 +265,17 @@ func (c *Config) Resolver() resolve.DNS {
 }
 
 // APILimits returns the management API limits.
-func (c *Config) APILimits() mgmt.Limits {
-	return mgmt.Limits{ReadTimeout: time.Duration(c.API.ReadTimeout), IdleTimeout: time.Duration(c.API.IdleTimeout)}
-}
+func (c *Config) APILimits() mgmt.Limits { return c.API.Limits() }
 
-// maxRecent bounds log.recent; each record is kept in memory and sent to the
-// web UI every few seconds. A local choice.
-const maxRecent = 1000
+// productName is the Diameter Product-Name.
+const productName = "VectorCore P-CSCF"
 
 // Level returns the log level of a validated Config.
-func (c *Config) Level() slog.Level {
-	var l slog.Level
-	_ = l.UnmarshalText([]byte(c.Log.Level))
-	return l
-}
+func (c *Config) Level() slog.Level { return c.Log.LevelValue() }
 
 // Validate reports every problem at once.
 func (c *Config) Validate() error {
-	var errs []error
-	if err := new(slog.Level).UnmarshalText([]byte(c.Log.Level)); err != nil || c.Log.Level == "" {
-		errs = append(errs, errors.New("log.level must be debug, info, warn or error"))
-	}
-	if c.Log.File == nil {
-		errs = append(errs, errors.New(`log.file must be a path, or "" for none`))
-	}
-	if c.Log.Recent < 1 || c.Log.Recent > maxRecent {
-		errs = append(errs, fmt.Errorf("log.recent must be 1-%d", maxRecent))
-	}
+	errs := []error{c.Log.Validate(), c.SIP.Validate(), c.Transactions.Validate(), c.API.Validate()}
 	// RFC 6223 §4.4 — whole seconds. A TCP connection must not close for being
 	// idle between two keep-alives.
 	if k := time.Duration(c.NAT.KeepaliveUDP); k < time.Second || k%time.Second != 0 {
@@ -377,28 +294,11 @@ func (c *Config) Validate() error {
 	if c.ShutdownTimeout <= 0 {
 		errs = append(errs, errors.New("shutdown_timeout must be positive"))
 	}
-	if _, err := netip.ParseAddrPort(c.SIP.Listen); err != nil {
-		errs = append(errs, fmt.Errorf("sip.listen: %w", err))
-	}
-	if c.SIP.Trace == nil {
-		errs = append(errs, errors.New("sip.trace must be true or false"))
-	}
-	if err := c.SIPLimits().Validate(); err != nil {
-		errs = append(errs, fmt.Errorf("sip: %w", err))
-	}
-	// OPEN: HANDOFF §8 — how do web UI users log in? Until that is decided the
-	// API has no login. It may listen on any address (lab decision 2026-12-03).
-	if _, err := netip.ParseAddrPort(c.API.Listen); err != nil {
-		errs = append(errs, fmt.Errorf("api.listen: %w", err))
-	}
 	if _, err := c.Settings(); err != nil {
 		errs = append(errs, err)
 	}
 	if _, err := netip.ParseAddrPort(c.IMS.DNSServer); err != nil {
 		errs = append(errs, fmt.Errorf("ims.dns_server: %w", err))
-	}
-	if err := c.Timers().Validate(); err != nil {
-		errs = append(errs, fmt.Errorf("transactions: %w", err))
 	}
 	if c.IPsec.Enabled == nil {
 		errs = append(errs, errors.New("ipsec.enabled must be true or false"))
@@ -419,15 +319,6 @@ func (c *Config) Validate() error {
 		errs = append(errs, errors.New("rtpengine.enabled must be true or false"))
 	} else if *c.RTPEngine.Enabled {
 		errs = append(errs, c.validateRTPEngine())
-	}
-	if c.Transactions.Max <= 0 {
-		errs = append(errs, errors.New("transactions.max must be positive"))
-	}
-	if c.Transactions.TimerC <= config.Duration(3*time.Minute) {
-		errs = append(errs, errors.New("transactions.timer_c must be more than 3m")) // TS 24.229 table 7.7.1
-	}
-	if c.API.ReadTimeout <= 0 || c.API.IdleTimeout <= 0 {
-		errs = append(errs, errors.New("api.read_timeout and api.idle_timeout must be positive"))
 	}
 	return errors.Join(errs...)
 }

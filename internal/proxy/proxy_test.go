@@ -305,6 +305,57 @@ func TestHopRoute(t *testing.T) {
 	})
 }
 
+// A hop with its own Request-URI gets it; a hop without keeps the request's.
+func TestHopRequestURI(t *testing.T) {
+	test(t, func(r *rig) {
+		r.d.Hops[0].RequestURI = "sip:s1.example:6060"
+		r.in(ue, msg("MESSAGE", ""))
+		first := r.find(hopA, "MESSAGE")
+		if first.RequestURI != "sip:s1.example:6060" {
+			t.Errorf("first Request-URI %q", first.RequestURI)
+		}
+		r.answer(hopA, "MESSAGE", 503)
+		if got := r.find(hopB, "MESSAGE").RequestURI; got == "sip:s1.example:6060" {
+			t.Errorf("second Request-URI %q", got)
+		}
+		r.answer(hopB, "MESSAGE", 200)
+		r.want(ue, "200")
+	})
+}
+
+func TestHopTimeout(t *testing.T) {
+	test(t, func(r *rig) { // the first hop is given up, the second answers
+		r.d.Hops[0].Timeout = 5 * time.Second
+		r.in(ue, msg("MESSAGE", ""))
+		r.want(hopA, "MESSAGE")
+		time.Sleep(5*time.Second + time.Millisecond)
+		synctest.Wait()
+		r.find(hopB, "MESSAGE")
+		r.answer(hopA, "MESSAGE", 200) // too late: dropped
+		r.answer(hopB, "MESSAGE", 404)
+		r.want(ue, "100 404") // a 100 to a slow non-INVITE (RFC 4320 §4.1)
+	})
+	test(t, func(r *rig) { // an answer in time stops the timer
+		r.d.Hops[0].Timeout = 5 * time.Second
+		r.in(ue, msg("MESSAGE", ""))
+		r.answer(hopA, "MESSAGE", 200)
+		time.Sleep(5*time.Second + time.Millisecond)
+		synctest.Wait()
+		r.want(hopB, "")
+		r.want(ue, "200")
+	})
+	test(t, func(r *rig) { // INVITE ignores it
+		r.d.Hops[0].Timeout = 5 * time.Second
+		r.in(ue, msg("INVITE", ""))
+		r.answer(hopA, "INVITE", 180)
+		time.Sleep(5*time.Second + time.Millisecond)
+		synctest.Wait()
+		r.want(hopB, "")
+		r.answer(hopA, "INVITE", 486)
+		r.want(ue, "100 180 486")
+	})
+}
+
 func TestCancel(t *testing.T) {
 	test(t, func(r *rig) {
 		r.in(ue, msg("INVITE", ""))

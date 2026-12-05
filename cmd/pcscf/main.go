@@ -21,6 +21,7 @@ import (
 	"vectorcore-ims/internal/proxy"
 	"vectorcore-ims/internal/rtpengine"
 	"vectorcore-ims/internal/rx"
+	"vectorcore-ims/internal/siplog"
 	"vectorcore-ims/internal/transport"
 	"vectorcore-ims/internal/txn"
 	"vectorcore-ims/internal/xfrm"
@@ -175,7 +176,7 @@ func run(path string, debug bool) error {
 		closeSIP()
 		return err
 	}
-	wire := &pcscf.SIPLog{Log: log, Trace: *cfg.SIP.Trace, Out: sipServer}
+	wire := &siplog.SIPLog{Log: log, Trace: *cfg.SIP.Trace, Out: sipServer}
 	layer, err := txn.New(txn.Config{SentBy: sipServer.Addr(), MaxTransactions: cfg.Transactions.Max,
 		ServerTimers: core.ServerTimers, ViaPorts: viaPorts, ResponseDest: core.ResponseDest}, wire, core, log)
 	if err != nil {

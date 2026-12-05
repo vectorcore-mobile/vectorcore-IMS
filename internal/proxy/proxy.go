@@ -24,6 +24,13 @@ type Hop struct {
 	Timers txn.Timers
 	// Route, if not nil, replaces the Route list of the request sent to this hop.
 	Route []string
+	// RequestURI, if not "", replaces the Request-URI of the request sent to this hop.
+	RequestURI string
+	// Timeout, if not 0, is how long to wait for a final response from this hop
+	// before giving it up and trying the next, like a transport timeout. Only
+	// for requests other than INVITE, which are dropped without a CANCEL
+	// (RFC 3261 §9.1 cancels only INVITE); an INVITE ignores it.
+	Timeout time.Duration
 }
 
 // Request is a received request, after RFC 3261 §16.4.

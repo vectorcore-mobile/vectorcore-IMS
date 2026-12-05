@@ -141,12 +141,15 @@ type LogField struct {
 	Value string `json:"value"`
 }
 
-func (p PCSCF) logLines() []LogLine {
+func (p PCSCF) logLines() []LogLine { return logLines(p.Logs) }
+
+// logLines returns the recent records of r; none when r is nil.
+func logLines(r *logs.Ring) []LogLine {
 	out := []LogLine{}
-	if p.Logs == nil {
+	if r == nil {
 		return out
 	}
-	for _, e := range p.Logs.Recent() {
+	for _, e := range r.Recent() {
 		l := LogLine{Time: e.Time, Level: e.Level.String(), Message: e.Message, Fields: []LogField{}}
 		for _, f := range e.Fields {
 			l.Fields = append(l.Fields, LogField{f.Key, f.Value})

@@ -96,6 +96,11 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        BannedSource: {
+            address: string;
+            /** Format: date-time */
+            until: string;
+        };
         Call: {
             /** Format: date-time */
             answered?: string;
@@ -173,6 +178,19 @@ export interface components {
              * @example https://example.com/errors/example
              */
             type: string;
+        };
+        FloodStatus: {
+            banned: components["schemas"]["BannedSource"][];
+            /**
+             * Format: int64
+             * @description Sources banned.
+             */
+            bans: number;
+            /**
+             * Format: int64
+             * @description New requests dropped from banned sources.
+             */
+            dropped: number;
         };
         Health: {
             /**
@@ -262,6 +280,12 @@ export interface components {
             /** Format: int64 */
             requests: number;
             /** Format: int64 */
+            restore_failed: number;
+            /** Format: int64 */
+            restore_unsupported: number;
+            /** Format: int64 */
+            restores: number;
+            /** Format: int64 */
             sessions: number;
             /** Format: int64 */
             terminate_failed: number;
@@ -291,6 +315,7 @@ export interface components {
             diameter: components["schemas"]["DiameterPeer"][];
             /** Format: int64 */
             discarded: number;
+            flood: components["schemas"]["FloodStatus"];
             ipsec_enabled: boolean;
             /** Format: int64 */
             ipsec_sets: number;

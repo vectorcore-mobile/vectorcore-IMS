@@ -28,6 +28,8 @@ type respContext struct {
 	lastErr      error
 	timerC       *time.Timer
 	giveUp       *time.Timer
+	hopTimer     *time.Timer    // Hop.Timeout of the current hop
+	finalFor     int            // the hop whose final response was received
 	answered     bool           // a 2xx is being passed on
 	aborted      bool           // given up by the role
 	cancelReason string         // Reason of our CANCEL
@@ -89,10 +91,17 @@ func (c *respContext) tryNext(last *sip.Message, lastLocal bool) {
 		c.mu.Unlock()
 		return
 	}
+	if c.hopTimer != nil {
+		c.hopTimer.Stop()
+		c.hopTimer = nil
+	}
 	for c.next < len(c.d.Hops) && !c.wantCancel {
 		hop := c.d.Hops[c.next]
 		c.next++
 		m := c.msg.Clone()
+		if hop.RequestURI != "" {
+			m.RequestURI = hop.RequestURI
+		}
 		if hop.Route != nil {
 			m.Del("Route")
 			for _, r := range hop.Route {
@@ -115,6 +124,8 @@ func (c *respContext) tryNext(last *sip.Message, lastLocal bool) {
 		c.client = cl
 		if c.invite {
 			c.resetTimerC()
+		} else if hop.Timeout > 0 {
+			c.hopTimer = time.AfterFunc(hop.Timeout, func() { c.hopTimedOut(n) })
 		}
 		c.mu.Unlock()
 		return
@@ -211,6 +222,19 @@ func (c *respContext) sendCancel() {
 	})
 }
 
+// hopTimedOut is Hop.Timeout: hop n is given up as if it never answered.
+func (c *respContext) hopTimedOut(n int) {
+	c.mu.Lock()
+	if n != c.next || c.done || c.finalFor == n || c.client == nil {
+		c.mu.Unlock()
+		return
+	}
+	c.client.Destroy()
+	c.lastErr = txn.ErrTimeout
+	c.mu.Unlock()
+	c.tryNext(nil, false)
+}
+
 func (c *respContext) failed(n int, err error) {
 	c.mu.Lock()
 	if n != c.next {
@@ -232,6 +256,9 @@ func (c *respContext) response(n int, r *sip.Message) {
 	}
 	if r.StatusCode > 100 && r.StatusCode < 200 {
 		c.provisional = true
+	}
+	if r.StatusCode >= 200 && n == c.next {
+		c.finalFor = n
 	}
 	c.held, c.heldFor = append(c.held, r), append(c.heldFor, n)
 	start := !c.holding
@@ -292,6 +319,7 @@ func (c *respContext) handle(n int, r *sip.Message) {
 		}
 		return
 	}
+	c.finalFor = n
 	c.mu.Unlock()
 	if code == 503 {
 		// RFC 3263 §4.3 — 503 means: try the next address.
@@ -375,7 +403,7 @@ func (c *respContext) end() {
 		return
 	}
 	c.done = true
-	for _, t := range []*time.Timer{c.timerC, c.giveUp} {
+	for _, t := range []*time.Timer{c.timerC, c.giveUp, c.hopTimer} {
 		if t != nil {
 			t.Stop()
 		}
