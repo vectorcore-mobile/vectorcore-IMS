@@ -498,7 +498,10 @@ func (s *session) handlerLoop() {
 // watchdogLoop implements RFC 3539 §3.4.1 and Appendix A.
 //
 // One departure: Appendix A throws away other messages received in REOPEN.
-// They are handled here, because Pool uses a REOPEN peer when it has no other.
+// They are handled here. The reason was that Pool sent on a REOPEN peer when
+// it had no other; since 2026-12-05 it no longer does (RFC 3539 §3.4.1 [5]).
+// OPEN: RFC 3539 Appendix A — should messages received in REOPEN now be
+// thrown away, as the appendix says? Not changed without a decision.
 func (s *session) watchdogLoop() {
 	p := s.p
 	tw := func() time.Duration {

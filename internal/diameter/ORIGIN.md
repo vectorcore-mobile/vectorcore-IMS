@@ -26,5 +26,7 @@ Added locally: `pool.go` (several peers, backup or round robin, failover; `Up` t
 
 2026-12-05: a REOPEN peer is no longer used as a last resort when no peer is open;
 RFC 3539 §3.4.1 [5] keeps it out of service until three watchdogs are answered (operator decision).
+The watchdogLoop comment that gave this as the reason for handling messages received
+in REOPEN was corrected; whether to throw them away instead is left OPEN.
 
 SMSC-only applications, commands and SMS code were not copied.
