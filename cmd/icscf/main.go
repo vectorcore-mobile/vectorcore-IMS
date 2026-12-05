@@ -22,6 +22,7 @@ import (
 	"vectorcore-ims/internal/transport"
 	"vectorcore-ims/internal/txn"
 	"vectorcore-ims/roles/icscf"
+	"vectorcore-ims/web"
 )
 
 var (
@@ -145,9 +146,7 @@ func run(path string, debug bool) error {
 	}
 	role := api.ICSCF{Version: version, BuildDate: buildDate, StartedAt: time.Now(), SIP: sipServer, Core: core,
 		Cx: hss, Diameter: pool, Logs: recent}
-	// OPEN: the web UI is built for the P-CSCF; the I-CSCF serves its API and
-	// metrics only until the UI has an I-CSCF page.
-	h, _ := mgmt.New(mgmt.Options{Title: "VectorCore I-CSCF", Version: version, Metrics: role.Metrics, Register: role.Register})
+	h, _ := mgmt.New(mgmt.Options{Title: "VectorCore I-CSCF", Version: version, UI: web.Files(), Metrics: role.Metrics, Register: role.Register})
 	srv, err := mgmt.Start(cfg.API.Listen, h, cfg.API.Limits(), log)
 	if err != nil {
 		stopAll(nil)

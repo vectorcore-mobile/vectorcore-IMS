@@ -3,9 +3,13 @@ import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, NavLink, Route, Routes } from "react-router";
 import type { components } from "./api.gen";
+import type { components as icscf } from "./icscf.gen";
 import "./style.css";
 
 type Status = components["schemas"]["Status"];
+type ICSCFStatus = icscf["schemas"]["ICSCFStatus"];
+// Each program answers /status with its own kind; role tells which.
+type AnyStatus = (Status & { role: Exclude<Status["role"], "icscf"> }) | ICSCFStatus;
 type Phone = components["schemas"]["Phone"];
 type Call = components["schemas"]["Call"];
 type LogLine = components["schemas"]["LogLine"];
@@ -17,7 +21,7 @@ const roleNames: Record<Status["role"], string> = {
   ecscf: "E-CSCF",
 };
 
-async function getStatus(): Promise<Status> {
+async function getStatus(): Promise<AnyStatus> {
   const r = await fetch("/api/v1/status");
   if (!r.ok) throw new Error(`Server answered ${r.status}`);
   return r.json();
@@ -26,6 +30,63 @@ async function getStatus(): Promise<Status> {
 // Polled for now. Live server-sent events arrive with the first page that has
 // events to show.
 const useStatus = () => useQuery({ queryKey: ["status"], queryFn: getStatus, refetchInterval: 5000 });
+
+function Rows({ rows }: { rows: [string, string | number][] }) {
+  return (
+    <dl>
+      {rows.map(([k, v]) => (
+        <div key={k}>
+          <dt>{k}</dt>
+          <dd>{v}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function ICSCFOverview({ s }: { s: ICSCFStatus }) {
+  const rows: [string, string | number][] = [
+    ["Version", s.version],
+    ["Started", new Date(s.started_at).toLocaleString()],
+    ["SIP address", s.sip_listen],
+    ["Registrations handled", s.registrations],
+    ["Requests to a user (location query)", s.terminating],
+    ["Requests passed on", s.passed_on],
+    ["Requests refused here", s.rejected],
+    ["No S-CSCF had the capabilities", s.no_scscf],
+    ["UDP messages", s.sip.udp_messages],
+    ["TCP messages", s.sip.tcp_messages],
+    ["Messages refused", s.sip.parse_errors],
+    ["TCP connections open", s.sip.tcp_open],
+    ["TCP connections refused", s.sip.tcp_refused],
+    ["Registration queries (UAR)", s.cx.uars],
+    ["Location queries (LIR)", s.cx.lirs],
+    ["Queries the HSS did not answer", s.cx.no_answer],
+    ...s.diameter.map((d): [string, string] => [`Diameter ${d.name} (${d.transport})`, d.state]),
+  ];
+  return (
+    <>
+      <Rows rows={rows} />
+      <h2>S-CSCFs, in order of preference</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>S-CSCF</th>
+            <th>Capabilities</th>
+          </tr>
+        </thead>
+        <tbody>
+          {s.scscf.map((x) => (
+            <tr key={x.uri}>
+              <td>{x.uri}</td>
+              <td>{x.capabilities.length ? x.capabilities.join(", ") : "–"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </>
+  );
+}
 
 function Overview({ s }: { s: Status }) {
   const rows: [string, string | number][] = [
@@ -65,16 +126,7 @@ function Overview({ s }: { s: Status }) {
     ...s.rtpengine.servers.flatMap((r) => r.codecs.map((c): [string, string] => [`rtpengine ${r.address} ${c.name}`, c.state])),
     ...s.diameter.map((d): [string, string] => [`Diameter ${d.name} (${d.transport})`, d.state]),
   ];
-  return (
-    <dl>
-      {rows.map(([k, v]) => (
-        <div key={k}>
-          <dt>{k}</dt>
-          <dd>{v}</dd>
-        </div>
-      ))}
-    </dl>
-  );
+  return <Rows rows={rows} />;
 }
 
 async function getPhones(): Promise<Phone[]> {
@@ -262,20 +314,22 @@ function App() {
     <>
       <header>
         <strong>VectorCore {data ? roleNames[data.role] : "IMS"}</strong>
-        <nav>
-          <NavLink to="/">Overview</NavLink>
-          <NavLink to="/phones">Phones</NavLink>
-          <NavLink to="/calls">Calls</NavLink>
-          <NavLink to="/logs">Logs</NavLink>
-        </nav>
+        {data && (
+          <nav>
+            <NavLink to="/">Overview</NavLink>
+            {data.role === "pcscf" && <NavLink to="/phones">Phones</NavLink>}
+            {data.role === "pcscf" && <NavLink to="/calls">Calls</NavLink>}
+            <NavLink to="/logs">Logs</NavLink>
+          </nav>
+        )}
       </header>
       <main>
         {error && <p role="alert">Cannot reach the server: {error.message}</p>}
         {data && (
           <Routes>
-            <Route path="/" element={<Overview s={data} />} />
-            <Route path="/phones" element={<Phones />} />
-            <Route path="/calls" element={<Calls />} />
+            <Route path="/" element={data.role === "icscf" ? <ICSCFOverview s={data} /> : <Overview s={data} />} />
+            {data.role === "pcscf" && <Route path="/phones" element={<Phones />} />}
+            {data.role === "pcscf" && <Route path="/calls" element={<Calls />} />}
             <Route path="/logs" element={<Logs />} />
             <Route path="*" element={<p>Page not found.</p>} />
           </Routes>

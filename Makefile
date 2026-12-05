@@ -11,6 +11,7 @@ build: web
 # Go types -> OpenAPI -> TypeScript types -> web/dist (committed).
 web:
 	go run ./cmd/pcscf -openapi > web/openapi.json
+	go run ./cmd/icscf -openapi > web/openapi-icscf.json
 	cd web && npm install --no-fund --no-audit && npm run types && npm run build
 
 test:

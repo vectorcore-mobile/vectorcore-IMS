@@ -14,7 +14,7 @@ code here, including how sources are cited and what to do when a spec is unclear
 |---|---|
 | P-CSCF: registration, routing, IPsec (sec-agree), Rx to the PCRF, media through rtpengine, transcoding | Tested in a lab with real phones (iPhone, Nokia, Sonim) |
 | P-CSCF: emergency calls to an E-CSCF, encrypted (SRTP) calls, multipart bodies, flood limit, P-CSCF restoration | Built and tested with unit and end-to-end tests; not yet tested in a lab |
-| I-CSCF: registration (UAR, S-CSCF selection), calls to users (LIR), requests passed on | Built and tested with unit and end-to-end tests; not yet tested in a lab; no web UI page yet |
+| I-CSCF: registration (UAR, S-CSCF selection), calls to users (LIR), requests passed on | Tested in a lab with real phones (registration, calls between phones and to outside numbers) |
 | S-CSCF, E-CSCF | Not started |
 
 Open questions are marked `OPEN:` in the code. Places where we deliberately behave differently
@@ -46,7 +46,7 @@ Each program serves, on the `api.listen` address:
 - a REST API under `/api/v1`: `/health`, `/status` and `/logs`, and for the P-CSCF also
   `/registrations` and `/calls`
 - Prometheus metrics at `/metrics`
-- a web UI (P-CSCF only so far)
+- a web UI: an overview and the recent logs, and for the P-CSCF also the phones and calls
 
 The API has no login. Keep it on 127.0.0.1 or a management network.
 
