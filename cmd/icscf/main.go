@@ -34,7 +34,12 @@ func main() {
 	path := flag.String("c", "", "configuration file")
 	openapi := flag.Bool("openapi", false, "print the API description and exit")
 	debug := flag.Bool("d", false, "log to the console as well")
+	showVersion := flag.Bool("v", false, "print the version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Printf("icscf %s (built %s)\n", version, buildDate)
+		return
+	}
 	var err error
 	if *openapi {
 		err = printOpenAPI()

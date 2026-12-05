@@ -21,6 +21,7 @@ import (
 	"vectorcore-ims/internal/transport"
 	"vectorcore-ims/internal/txn"
 	"vectorcore-ims/roles/scscf"
+	"vectorcore-ims/web"
 )
 
 var (
@@ -32,7 +33,12 @@ func main() {
 	path := flag.String("c", "", "configuration file")
 	openapi := flag.Bool("openapi", false, "print the API description and exit")
 	debug := flag.Bool("d", false, "log to the console as well")
+	showVersion := flag.Bool("v", false, "print the version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Printf("scscf %s (built %s)\n", version, buildDate)
+		return
+	}
 	var err error
 	if *openapi {
 		err = printOpenAPI()
@@ -140,7 +146,7 @@ func run(path string, debug bool) error {
 	}
 	role := api.SCSCF{Version: version, BuildDate: buildDate, StartedAt: time.Now(), SIP: sipServer, Core: core,
 		Cx: hss, Diameter: pool, Logs: recent}
-	h, _ := mgmt.New(mgmt.Options{Title: "VectorCore S-CSCF", Version: version, Metrics: role.Metrics, Register: role.Register})
+	h, _ := mgmt.New(mgmt.Options{Title: "VectorCore S-CSCF", Version: version, UI: web.Files(), Metrics: role.Metrics, Register: role.Register})
 	srv, err := mgmt.Start(cfg.API.Listen, h, cfg.API.Limits(), log)
 	if err != nil {
 		stopAll(nil)

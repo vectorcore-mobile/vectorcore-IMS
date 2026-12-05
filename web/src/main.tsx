@@ -4,12 +4,15 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter, NavLink, Route, Routes } from "react-router";
 import type { components } from "./api.gen";
 import type { components as icscf } from "./icscf.gen";
+import type { components as scscf } from "./scscf.gen";
 import "./style.css";
 
 type Status = components["schemas"]["Status"];
 type ICSCFStatus = icscf["schemas"]["ICSCFStatus"];
 // Each program answers /status with its own kind; role tells which.
-type AnyStatus = (Status & { role: Exclude<Status["role"], "icscf"> }) | ICSCFStatus;
+type SCSCFStatus = scscf["schemas"]["SCSCFStatus"];
+type SCSCFUser = scscf["schemas"]["SCSCFUser"];
+type AnyStatus = (Status & { role: Exclude<Status["role"], "icscf" | "scscf"> }) | ICSCFStatus | SCSCFStatus;
 type Phone = components["schemas"]["Phone"];
 type Call = components["schemas"]["Call"];
 type LogLine = components["schemas"]["LogLine"];
@@ -80,6 +83,102 @@ function ICSCFOverview({ s }: { s: ICSCFStatus }) {
             <tr key={x.uri}>
               <td>{x.uri}</td>
               <td>{x.capabilities.length ? x.capabilities.join(", ") : "–"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </>
+  );
+}
+
+function SCSCFOverview({ s }: { s: SCSCFStatus }) {
+  const rows: [string, string | number][] = [
+    ["Version", s.version],
+    ["Started", new Date(s.started_at).toLocaleString()],
+    ["Name", s.name],
+    ["SIP address", s.sip_listen],
+    ["Subscribers (private identities)", s.subscribers],
+    ["Registered public identities", s.registered],
+    ["Reg event subscriptions", s.subscriptions],
+    ["REGISTER requests", s.registers],
+    ["Challenges sent (401)", s.challenges],
+    ["Authentication failures", s.auth_failed],
+    ["Other requests refused", s.rejected],
+    ["Third-party REGISTER sent", s.third_party],
+    ["Third-party REGISTER failed", s.third_party_failed],
+    ["Requests sent to application servers", s.as_forwarded],
+    ["Application servers that failed (default handling)", s.as_failed],
+    ["Reg event SUBSCRIBE received", s.subscribes],
+    ["Reg event NOTIFY sent", s.notifies],
+    ["Reg event NOTIFY failed", s.notify_failed],
+    ["UDP messages", s.sip.udp_messages],
+    ["TCP messages", s.sip.tcp_messages],
+    ["Messages refused", s.sip.parse_errors],
+    ["TCP connections open", s.sip.tcp_open],
+    ["TCP connections refused", s.sip.tcp_refused],
+    ["Authentication queries (MAR)", s.cx.mars],
+    ["Server assignments (SAR)", s.cx.sars],
+    ["Queries the HSS did not answer", s.cx.no_answer],
+    ...s.diameter.map((d): [string, string] => [`Diameter ${d.name} (${d.transport})`, d.state]),
+  ];
+  return <Rows rows={rows} />;
+}
+
+async function getUsers(): Promise<SCSCFUser[]> {
+  const r = await fetch("/api/v1/registrations");
+  if (!r.ok) throw new Error(`Server answered ${r.status}`);
+  return r.json();
+}
+
+function Users() {
+  const { data, error } = useQuery({ queryKey: ["users"], queryFn: getUsers, refetchInterval: 5000 });
+  if (error) return <p role="alert">Cannot read the registrations: {error.message}</p>;
+  if (!data) return null;
+  if (data.length === 0) return <p>No users are registered.</p>;
+  const subs = new Set(data.map((u) => u.private)).size;
+  return (
+    <>
+      <p>
+        {data.length} registered public identities for {subs} {subs === 1 ? "subscriber" : "subscribers"}.
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>Public identity</th>
+            <th>Private identity</th>
+            <th>Model</th>
+            <th>Contact</th>
+            <th>P-CSCF</th>
+            <th>Expires</th>
+            <th>Application servers</th>
+            <th>Reg event</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data.map((u) => (
+            <tr key={`${u.private} ${u.public}`}>
+              <td>{u.public}</td>
+              <td>{u.private}</td>
+              <td>{u.user_agent || "–"}</td>
+              <td>{u.contacts.length ? u.contacts.map((c) => <div key={c.uri}>{c.uri}</div>) : "–"}</td>
+              <td>{u.contacts.length ? u.contacts.map((c) => <div key={c.uri}>{c.pcscf || "–"}</div>) : "–"}</td>
+              <td>
+                {u.contacts.length
+                  ? u.contacts.map((c) => <div key={c.uri}>{new Date(c.expires).toLocaleTimeString()}</div>)
+                  : "–"}
+              </td>
+              <td>
+                {u.servers.length
+                  ? u.servers.map((a) => (
+                      <div key={`${a.priority} ${a.name}`}>
+                        {a.priority}: {a.name}
+                        {a.session_terminated ? " (terminate on failure)" : ""}
+                        {a.unregistered ? " (also unregistered)" : ""}
+                      </div>
+                    ))
+                  : "–"}
+              </td>
+              <td>{u.watches}</td>
             </tr>
           ))}
         </tbody>
@@ -319,6 +418,7 @@ function App() {
             <NavLink to="/">Overview</NavLink>
             {data.role === "pcscf" && <NavLink to="/phones">Phones</NavLink>}
             {data.role === "pcscf" && <NavLink to="/calls">Calls</NavLink>}
+            {data.role === "scscf" && <NavLink to="/users">Users</NavLink>}
             <NavLink to="/logs">Logs</NavLink>
           </nav>
         )}
@@ -327,7 +427,19 @@ function App() {
         {error && <p role="alert">Cannot reach the server: {error.message}</p>}
         {data && (
           <Routes>
-            <Route path="/" element={data.role === "icscf" ? <ICSCFOverview s={data} /> : <Overview s={data} />} />
+            <Route
+              path="/"
+              element={
+                data.role === "icscf" ? (
+                  <ICSCFOverview s={data} />
+                ) : data.role === "scscf" ? (
+                  <SCSCFOverview s={data} />
+                ) : (
+                  <Overview s={data} />
+                )
+              }
+            />
+            {data.role === "scscf" && <Route path="/users" element={<Users />} />}
             {data.role === "pcscf" && <Route path="/phones" element={<Phones />} />}
             {data.role === "pcscf" && <Route path="/calls" element={<Calls />} />}
             <Route path="/logs" element={<Logs />} />

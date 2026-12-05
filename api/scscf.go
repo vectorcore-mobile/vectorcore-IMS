@@ -53,6 +53,51 @@ type SCSCFCx struct {
 	NoAnswer uint64 `json:"no_answer"`
 }
 
+// SCSCFUser is one registered public identity.
+type SCSCFUser struct {
+	Private    string         `json:"private" doc:"Private user identity."`
+	Public     string         `json:"public" doc:"Registered public user identity."`
+	Associated []string       `json:"associated" nullable:"false" doc:"P-Associated-URI entries, the default first."`
+	UserAgent  string         `json:"user_agent" doc:"User-Agent of the last REGISTER."`
+	Contacts   []SCSCFContact `json:"contacts" nullable:"false"`
+	Servers    []SCSCFServer  `json:"servers" nullable:"false" doc:"Application servers of the initial filter criteria, by priority."`
+	Watches    int            `json:"watches" doc:"Reg event subscriptions held for this user."`
+}
+
+// SCSCFContact is one bound contact address.
+type SCSCFContact struct {
+	URI     string    `json:"uri"`
+	PCSCF   string    `json:"pcscf" doc:"First Path entry: the P-CSCF the phone uses."`
+	Expires time.Time `json:"expires"`
+}
+
+// SCSCFServer is the application server of one initial filter criterion.
+type SCSCFServer struct {
+	Priority          int    `json:"priority"`
+	Name              string `json:"name"`
+	SessionTerminated bool   `json:"session_terminated" doc:"DefaultHandling is SESSION_TERMINATED."`
+	Unregistered      bool   `json:"unregistered" doc:"The filter also applies when the user is not registered."`
+}
+
+func (p SCSCF) users() []SCSCFUser {
+	out := []SCSCFUser{}
+	if p.Core == nil {
+		return out
+	}
+	for _, u := range p.Core.Users() {
+		x := SCSCFUser{Private: u.Private, Public: u.Public, Associated: append([]string{}, u.Associated...),
+			UserAgent: u.UserAgent, Contacts: []SCSCFContact{}, Servers: []SCSCFServer{}, Watches: u.Watches}
+		for _, c := range u.Contacts {
+			x.Contacts = append(x.Contacts, SCSCFContact{c.URI, c.PCSCF, c.Expires})
+		}
+		for _, sv := range u.Servers {
+			x.Servers = append(x.Servers, SCSCFServer{sv.Priority, sv.Name, sv.SessionTerminated, sv.Unregistered})
+		}
+		out = append(out, x)
+	}
+	return out
+}
+
 // SCSCF serves the S-CSCF's data. SIP, Core, Cx and Diameter may be nil when
 // only the API description is needed.
 type SCSCF struct {
@@ -104,6 +149,9 @@ func (p SCSCF) Register(a huma.API) {
 	huma.Get(a, mgmt.BasePath+"/logs", func(context.Context, *struct{}) (*struct{ Body []LogLine }, error) {
 		return &struct{ Body []LogLine }{logLines(p.Logs)}, nil
 	}, func(o *huma.Operation) { o.Description = "The most recent log records, oldest first." })
+	huma.Get(a, mgmt.BasePath+"/registrations", func(context.Context, *struct{}) (*struct{ Body []SCSCFUser }, error) {
+		return &struct{ Body []SCSCFUser }{p.users()}, nil
+	}, func(o *huma.Operation) { o.Description = "Registered public user identities." })
 }
 
 // Metrics writes Prometheus text.

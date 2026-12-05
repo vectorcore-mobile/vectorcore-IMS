@@ -15,7 +15,7 @@ code here, including how sources are cited and what to do when a spec is unclear
 | P-CSCF: registration, routing, IPsec (sec-agree), Rx to the PCRF, media through rtpengine, transcoding | Tested in a lab with real phones (iPhone, Nokia, Sonim) |
 | P-CSCF: emergency calls to an E-CSCF, encrypted (SRTP) calls, multipart bodies, flood limit, P-CSCF restoration | Built and tested with unit and end-to-end tests; not yet tested in a lab |
 | I-CSCF: registration (UAR, S-CSCF selection), calls to users (LIR), requests passed on | Tested in a lab with real phones (registration, calls between phones and to outside numbers) |
-| S-CSCF: registration with IMS AKA (MAR, SAR, user profile), reregistration, deregistration, expiry; iFC matching and third-party REGISTER to application servers; reg event (SUBSCRIBE/NOTIFY); routing of calls and other requests (static rules, ENUM, default route); requests sent to application servers by iFC, with original dialog identifier and default handling | Registration, reg event and calls between our phones tested in a lab with real phones; application servers unit-tested only |
+| S-CSCF: registration with IMS AKA (MAR, SAR, user profile), reregistration, deregistration, expiry; iFC matching and third-party REGISTER to application servers; reg event (SUBSCRIBE/NOTIFY); routing of calls and other requests (static rules, ENUM, default route); requests sent to application servers by iFC, with original dialog identifier and default handling; web UI (overview, users, logs) | Registration, reg event and calls between our phones tested in a lab with real phones; calls through the Asterisk TAS tested in the lab; web UI not yet tried in the lab |
 | E-CSCF | Not started |
 
 Open questions are marked `OPEN:` in the code. Places where we deliberately behave differently
@@ -33,8 +33,8 @@ Needs Go 1.26. Node is needed only to rebuild the web UI.
     bin/pcscf -c config/pcscf.example.yaml
     bin/icscf -c config/icscf.example.yaml
 
-`go build ./cmd/pcscf ./cmd/icscf` works without Node, because the built UI (`web/dist`) is
-committed. `-d` also logs to the console. `-openapi` prints the API description.
+`go build ./cmd/pcscf ./cmd/icscf ./cmd/scscf` works without Node, because the built UI (`web/dist`) is
+committed. `-d` also logs to the console. `-openapi` prints the API description. `-v` prints the version and exits.
 
 Every setting in a config file is required; there are no hidden defaults. The example files
 explain each one and use documentation addresses (192.0.2.0/24, example.net). IPsec needs root

@@ -13,6 +13,7 @@ build: web
 web:
 	go run ./cmd/pcscf -openapi > web/openapi.json
 	go run ./cmd/icscf -openapi > web/openapi-icscf.json
+	go run ./cmd/scscf -openapi > web/openapi-scscf.json
 	cd web && npm install --no-fund --no-audit && npm run types && npm run build
 
 test:

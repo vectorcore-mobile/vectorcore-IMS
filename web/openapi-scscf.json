@@ -1,0 +1,633 @@
+{
+  "components": {
+    "schemas": {
+      "DiameterPeer": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "remote": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "transport": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "transport",
+          "state",
+          "remote"
+        ],
+        "type": "object"
+      },
+      "ErrorDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "description": "Where the error occurred, e.g. 'body.items[3].tags' or 'path.thing-id'",
+            "type": "string"
+          },
+          "message": {
+            "description": "Error message text",
+            "type": "string"
+          },
+          "value": {
+            "description": "The value at the given location"
+          }
+        },
+        "type": "object"
+      },
+      "ErrorModel": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/api/v1/schemas/ErrorModel.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "detail": {
+            "description": "A human-readable explanation specific to this occurrence of the problem.",
+            "examples": [
+              "Property foo is required but is missing."
+            ],
+            "type": "string"
+          },
+          "errors": {
+            "description": "Optional list of individual error details",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "instance": {
+            "description": "A URI reference that identifies the specific occurrence of the problem.",
+            "examples": [
+              "https://example.com/error-log/abc123"
+            ],
+            "format": "uri",
+            "type": "string"
+          },
+          "status": {
+            "description": "HTTP status code",
+            "examples": [
+              400
+            ],
+            "format": "int64",
+            "type": "integer"
+          },
+          "title": {
+            "description": "A short, human-readable summary of the problem type. This value should not change between occurrences of the error.",
+            "examples": [
+              "Bad Request"
+            ],
+            "type": "string"
+          },
+          "type": {
+            "default": "about:blank",
+            "description": "A URI reference to human-readable documentation for the error.",
+            "examples": [
+              "https://example.com/errors/example"
+            ],
+            "format": "uri",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "Health": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/api/v1/schemas/Health.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "status": {
+            "examples": [
+              "ok"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
+      "LogField": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "value"
+        ],
+        "type": "object"
+      },
+      "LogLine": {
+        "additionalProperties": false,
+        "properties": {
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/LogField"
+            },
+            "type": "array"
+          },
+          "level": {
+            "description": "DEBUG, INFO, WARN or ERROR.",
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "time": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "time",
+          "level",
+          "message",
+          "fields"
+        ],
+        "type": "object"
+      },
+      "SCSCFContact": {
+        "additionalProperties": false,
+        "properties": {
+          "expires": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "pcscf": {
+            "description": "First Path entry: the P-CSCF the phone uses.",
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "uri",
+          "pcscf",
+          "expires"
+        ],
+        "type": "object"
+      },
+      "SCSCFCx": {
+        "additionalProperties": false,
+        "properties": {
+          "mars": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "no_answer": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sars": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "mars",
+          "sars",
+          "no_answer"
+        ],
+        "type": "object"
+      },
+      "SCSCFServer": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "priority": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "session_terminated": {
+            "description": "DefaultHandling is SESSION_TERMINATED.",
+            "type": "boolean"
+          },
+          "unregistered": {
+            "description": "The filter also applies when the user is not registered.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "priority",
+          "name",
+          "session_terminated",
+          "unregistered"
+        ],
+        "type": "object"
+      },
+      "SCSCFStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/api/v1/schemas/SCSCFStatus.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "as_failed": {
+            "description": "Requests to application servers that got no answer in time, or a 408 or 5xx before any provisional response.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "as_forwarded": {
+            "description": "Requests sent to application servers by initial filter criteria.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "auth_failed": {
+            "description": "Challenge responses that did not match.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "build_date": {
+            "type": "string"
+          },
+          "challenges": {
+            "description": "401 responses sent.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cx": {
+            "$ref": "#/components/schemas/SCSCFCx"
+          },
+          "diameter": {
+            "items": {
+              "$ref": "#/components/schemas/DiameterPeer"
+            },
+            "type": "array"
+          },
+          "name": {
+            "description": "Our SIP URI, the Server-Name on Cx.",
+            "type": "string"
+          },
+          "notifies": {
+            "description": "Reg event NOTIFY requests sent.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "notify_failed": {
+            "description": "Reg event NOTIFY requests with no answer or a failure response.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "registered": {
+            "description": "Public identities registered.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "registers": {
+            "description": "REGISTER requests handled.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rejected": {
+            "description": "Other requests answered with an error.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "role": {
+            "enum": [
+              "scscf"
+            ],
+            "type": "string"
+          },
+          "sip": {
+            "$ref": "#/components/schemas/SIPCounters"
+          },
+          "sip_listen": {
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "subscribers": {
+            "description": "Private identities registered or being authenticated.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "subscribes": {
+            "description": "Reg event SUBSCRIBE requests received.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "subscriptions": {
+            "description": "Reg event subscriptions held.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "third_party": {
+            "description": "Third-party REGISTER requests sent to application servers.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "third_party_failed": {
+            "description": "Third-party REGISTER requests with no answer or a failure response.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "version",
+          "build_date",
+          "started_at",
+          "sip_listen",
+          "name",
+          "sip",
+          "subscribers",
+          "registered",
+          "subscriptions",
+          "registers",
+          "challenges",
+          "auth_failed",
+          "rejected",
+          "third_party",
+          "third_party_failed",
+          "as_forwarded",
+          "as_failed",
+          "subscribes",
+          "notifies",
+          "notify_failed",
+          "cx",
+          "diameter"
+        ],
+        "type": "object"
+      },
+      "SCSCFUser": {
+        "additionalProperties": false,
+        "properties": {
+          "associated": {
+            "description": "P-Associated-URI entries, the default first.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "contacts": {
+            "items": {
+              "$ref": "#/components/schemas/SCSCFContact"
+            },
+            "type": "array"
+          },
+          "private": {
+            "description": "Private user identity.",
+            "type": "string"
+          },
+          "public": {
+            "description": "Registered public user identity.",
+            "type": "string"
+          },
+          "servers": {
+            "description": "Application servers of the initial filter criteria, by priority.",
+            "items": {
+              "$ref": "#/components/schemas/SCSCFServer"
+            },
+            "type": "array"
+          },
+          "user_agent": {
+            "description": "User-Agent of the last REGISTER.",
+            "type": "string"
+          },
+          "watches": {
+            "description": "Reg event subscriptions held for this user.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "private",
+          "public",
+          "associated",
+          "user_agent",
+          "contacts",
+          "servers",
+          "watches"
+        ],
+        "type": "object"
+      },
+      "SIPCounters": {
+        "additionalProperties": false,
+        "properties": {
+          "parse_errors": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tcp_messages": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tcp_open": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "tcp_refused": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "udp_messages": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "udp_messages",
+          "tcp_messages",
+          "parse_errors",
+          "tcp_refused",
+          "tcp_open"
+        ],
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "VectorCore S-CSCF",
+    "version": "v1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/v1/health": {
+      "get": {
+        "operationId": "get-api-v1-health",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get API v1 health"
+      }
+    },
+    "/api/v1/logs": {
+      "get": {
+        "description": "The most recent log records, oldest first.",
+        "operationId": "list-api-v1-logs",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/LogLine"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List API v1 logs"
+      }
+    },
+    "/api/v1/registrations": {
+      "get": {
+        "description": "Registered public user identities.",
+        "operationId": "list-api-v1-registrations",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SCSCFUser"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List API v1 registrations"
+      }
+    },
+    "/api/v1/status": {
+      "get": {
+        "operationId": "get-api-v1-status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SCSCFStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get API v1 status"
+      }
+    }
+  }
+}

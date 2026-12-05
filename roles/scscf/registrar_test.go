@@ -511,3 +511,22 @@ func TestSettings(t *testing.T) {
 		}
 	}
 }
+
+// Users lists each registered public identity with its contact and Path.
+func TestUsers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		if len(r.s.Users()) != 0 {
+			t.Fatal("users before any registration")
+		}
+		r.registered("c1", ue)
+		u := r.s.Users()
+		if len(u) == 0 {
+			t.Fatal("no users")
+		}
+		if u[0].Private != private || len(u[0].Contacts) != 1 || u[0].Contacts[0].PCSCF != "sip:term@pcscf.ims.example.net;lr" ||
+			len(u[0].Associated) == 0 || u[0].Contacts[0].Expires.IsZero() {
+			t.Errorf("users: %+v", u)
+		}
+	})
+}
