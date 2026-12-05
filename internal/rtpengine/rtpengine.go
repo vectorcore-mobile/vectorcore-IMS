@@ -267,6 +267,19 @@ func (t *Turn) Offer(sdp []byte, tr Transcode) ([]byte, error) {
 	return t.x.send(t.dict("offer", sdp), tr)
 }
 
+// OfferAgain sends an earlier offer of this call again, with the tags it had:
+// to is the other side's tag as it was then, "" if it was not yet known. With
+// another to-tag than the first time, the server (13.2.1.1 and 13.5.1) takes it
+// for a new side with new ports, and the ports already sent are left unused.
+func (t *Turn) OfferAgain(to string, sdp []byte, tr Transcode) ([]byte, error) {
+	d := t.dict("offer", sdp)
+	delete(d, "to-tag")
+	if to != "" {
+		d["to-tag"] = to
+	}
+	return t.x.send(d, tr)
+}
+
 // Answer sends an answer.
 func (t *Turn) Answer(sdp []byte) ([]byte, error) {
 	return t.x.send(t.dict("answer", sdp), Transcode{})

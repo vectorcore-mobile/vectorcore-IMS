@@ -31,6 +31,7 @@ type madeOffer struct {
 	body  []byte
 	media []sdp.Media
 	added bool
+	to    string // the other side's tag when it was made, "" if not yet known
 }
 
 func newTranscoding() *transcoding {
@@ -88,7 +89,7 @@ func (x *transcoding) offer(t *rtpengine.Turn, body []byte, media []sdp.Media, o
 	if err != nil {
 		return nil, err
 	}
-	made := &madeOffer{body: body, media: media}
+	made := &madeOffer{body: body, media: media, to: other}
 	for i := range sent {
 		made.added = made.added || len(sent[i].Formats()) > len(media[i].Formats())
 	}
@@ -148,8 +149,11 @@ func (x *transcoding) answer(t *rtpengine.Turn, body []byte, media []sdp.Media, 
 	}
 	if !any {
 		// "no transcoding at the IMS-AGW is required and the IMS-ALG will
-		// configure the IMS-AGW accordingly": the offer as it was.
-		if _, err = t.Offer(made.body, rtpengine.Transcode{}); err != nil {
+		// configure the IMS-AGW accordingly": the offer as it was, with the
+		// tags it had. lab: temp/pcscf-testing/swap-14 (2026-12-05) — sent with
+		// the answerer's tag, rtpengine 13.2.1.1 gave that side new ports; the
+		// callee kept sending to the ports in the offer, and its audio was lost.
+		if _, err = t.OfferAgain(made.to, made.body, rtpengine.Transcode{}); err != nil {
 			return nil, used, err
 		}
 	}

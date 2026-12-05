@@ -20,11 +20,13 @@ import (
 type coder struct {
 	mu    sync.Mutex
 	got   []string // command and codecs to add
+	tags  []string // to-tag of each command, "-" for none
 	offer string   // codec lines of the last offer, before additions
 }
 
 var (
 	addRE = regexp.MustCompile(`9:transcodel(.*?)ee`)
+	toRE  = regexp.MustCompile(`6:to-tag(\d+):`)
 	ptRE  = regexp.MustCompile(`m=audio \d+ RTP/AVP ([0-9 ]+)`)
 )
 
@@ -47,6 +49,12 @@ func (e *coder) Exchange(_ context.Context, _ netip.AddrPort, b []byte) ([]byte,
 	probe := strings.Contains(s, "codec-test-")
 	if !probe {
 		e.got = append(e.got, strings.TrimSpace(cmd+" "+strings.Join(add, ",")))
+		tag := "-"
+		if m := toRE.FindStringSubmatchIndex(s); m != nil {
+			n, _ := strconv.Atoi(s[m[2]:m[3]])
+			tag = s[m[1] : m[1]+n]
+		}
+		e.tags = append(e.tags, tag)
 	}
 	if cmd == "delete" {
 		return []byte("d6:result2:oke"), nil
@@ -74,6 +82,14 @@ func (e *coder) take() string {
 	defer e.mu.Unlock()
 	out := strings.Join(e.got, " | ")
 	e.got = nil
+	return out
+}
+
+func (e *coder) takeTags() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := e.tags
+	e.tags = nil
 	return out
 }
 
@@ -138,6 +154,7 @@ func TestTranscoding(t *testing.T) {
 			c.Start(ctx)
 			synctest.Wait()
 			x, call := newTranscoding(), c.NewCall("a")
+			offeredTo := map[string]string{} // the to-tag of each side's last offer
 			for i, s := range steps {
 				var used [2]string
 				body := []byte(desc(s.body))
@@ -157,6 +174,19 @@ func TestTranscoding(t *testing.T) {
 				}
 				if g := e.take(); g != s.sent {
 					t.Errorf("%s, step %d: sent %q, want %q", name, i, g, s.sent)
+				}
+				tags := e.takeTags()
+				if !s.answer {
+					offeredTo[s.from] = s.to
+				} else if strings.HasPrefix(s.sent, "offer |") {
+					// The offer sent again keeps the tags it had (swap-14).
+					want := offeredTo[s.from]
+					if want == "" {
+						want = "-"
+					}
+					if tags[0] != want {
+						t.Errorf("%s, step %d: offer sent again with to-tag %q, want %q", name, i, tags[0], want)
+					}
 				}
 				if g := ptRE.FindStringSubmatch(string(out))[1]; g != s.codecs {
 					t.Errorf("%s, step %d: codecs %q, want %q", name, i, g, s.codecs)
