@@ -7,6 +7,7 @@ LDFLAGS = -X main.version=$(VERSION) -X main.buildDate=$(BUILD_DATE)
 build: web
 	go build -ldflags "$(LDFLAGS)" -o bin/pcscf ./cmd/pcscf
 	go build -ldflags "$(LDFLAGS)" -o bin/icscf ./cmd/icscf
+	go build -ldflags "$(LDFLAGS)" -o bin/scscf ./cmd/scscf
 
 # Go types -> OpenAPI -> TypeScript types -> web/dist (committed).
 web:
@@ -29,6 +30,7 @@ fuzz:
 	go test -run xxx -fuzz FuzzParse -fuzztime 30s ./internal/sdp
 	go test -run xxx -fuzz FuzzParse -fuzztime 30s ./internal/secagree
 	go test -run xxx -fuzz FuzzParse -fuzztime 30s ./internal/multipart
+	go test -run xxx -fuzz FuzzProfile -fuzztime 30s ./internal/cx
 	go test -run xxx -fuzz FuzzParse -fuzztime 30s ./internal/cx
 	go test -run xxx -fuzz FuzzHeaders -fuzztime 30s ./roles/icscf
 	go test -run xxx -fuzz FuzzMerge -fuzztime 30s ./internal/sdp

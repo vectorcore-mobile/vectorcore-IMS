@@ -36,3 +36,5 @@
 | I-CSCF: identities sent on Cx in canonical form (`sip:user@host`, `tel:+digits` without parameters or separators) | `sip:user@host`, `tel:` + user part as received | TS 23.003 §13.4 |
 | I-CSCF: S-CSCF reselection on 3xx, 480 or no answer for REGISTER only under the conditions of TS 24.229 §5.3.1.3 (integrity-protected, restoration support); on no answer only for terminating requests | Reselects on timeout or any 5xx/6xx for REGISTER; on 408 for terminating requests | TS 24.229 §5.3.1.3, §5.3.2.2 |
 | I-CSCF: REGISTER from outside `ims.trusted` gets 403 | Accepts REGISTER from any source | TS 24.229 §5.3.1.2 |
+| S-CSCF: a new initial registration of a private identity from another contact address ends its earlier registrations, and the HSS is told about the other public identities | ims_registrar_scscf save.c keeps the old contact too | TS 24.229 §5.4.1.2.2 step 4A, §5.4.1.2.1 NOTE 5; lab 2026-12-05: phones showed twice in the registrations table |
+| S-CSCF: one Service-Route per registration (`;orig=<token>`) | `sip:orig@scscf` for all | TS 24.229 §5.4.1.2.2F c) A) ("a different SIP URI for each registration") |

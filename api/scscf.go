@@ -1,0 +1,126 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"vectorcore-ims/internal/cx"
+	"vectorcore-ims/internal/diameter"
+	"vectorcore-ims/internal/logs"
+	"vectorcore-ims/internal/mgmt"
+	"vectorcore-ims/internal/transport"
+	"vectorcore-ims/roles/scscf"
+)
+
+// SCSCFStatus is the S-CSCF's state. Counters are totals since start.
+type SCSCFStatus struct {
+	Role      string      `json:"role" enum:"scscf"`
+	Version   string      `json:"version"`
+	BuildDate string      `json:"build_date"`
+	StartedAt time.Time   `json:"started_at"`
+	SIPListen string      `json:"sip_listen"`
+	Name      string      `json:"name" doc:"Our SIP URI, the Server-Name on Cx."`
+	SIP       SIPCounters `json:"sip"`
+
+	Subscribers int `json:"subscribers" doc:"Private identities registered or being authenticated."`
+	Registered  int `json:"registered" doc:"Public identities registered."`
+
+	Registers  uint64 `json:"registers" doc:"REGISTER requests handled."`
+	Challenges uint64 `json:"challenges" doc:"401 responses sent."`
+	AuthFailed uint64 `json:"auth_failed" doc:"Challenge responses that did not match."`
+	Rejected   uint64 `json:"rejected" doc:"Other requests answered with an error."`
+
+	Cx       SCSCFCx        `json:"cx"`
+	Diameter []DiameterPeer `json:"diameter" nullable:"false"`
+}
+
+// SCSCFCx is the Cx interface to the HSS.
+type SCSCFCx struct {
+	MARs     uint64 `json:"mars"`
+	SARs     uint64 `json:"sars"`
+	NoAnswer uint64 `json:"no_answer"`
+}
+
+// SCSCF serves the S-CSCF's data. SIP, Core, Cx and Diameter may be nil when
+// only the API description is needed.
+type SCSCF struct {
+	Version, BuildDate string
+	StartedAt          time.Time
+	SIP                *transport.Server
+	Core               *scscf.SCSCF
+	Cx                 *cx.Client
+	Diameter           *diameter.Pool
+	Logs               *logs.Ring // nil: no records shown
+}
+
+func (p SCSCF) status() SCSCFStatus {
+	s := SCSCFStatus{Role: "scscf", Version: p.Version, BuildDate: p.BuildDate, StartedAt: p.StartedAt, Diameter: []DiameterPeer{}}
+	if p.SIP != nil {
+		c := &p.SIP.Counters
+		s.SIPListen = p.SIP.Addr().String()
+		s.SIP = SIPCounters{c.UDPMessages.Load(), c.TCPMessages.Load(), c.ParseErrors.Load(), c.TCPRefused.Load(), c.TCPOpen.Load()}
+	}
+	if p.Core != nil {
+		c := &p.Core.Counters
+		s.Name = p.Core.Settings().Name
+		s.Subscribers, s.Registered = p.Core.Counts()
+		s.Registers, s.Challenges, s.AuthFailed, s.Rejected = c.Registers.Load(), c.Challenges.Load(), c.AuthFailed.Load(), c.Rejected.Load()
+	}
+	if p.Cx != nil {
+		s.Cx = SCSCFCx{p.Cx.MARs.Load(), p.Cx.SARs.Load(), p.Cx.NoAnswer.Load()}
+	}
+	if p.Diameter != nil {
+		for _, d := range p.Diameter.Status() {
+			s.Diameter = append(s.Diameter, DiameterPeer{d.Name, d.Transport, d.State, d.RemoteFQDN})
+		}
+	}
+	return s
+}
+
+// Register adds the routes.
+func (p SCSCF) Register(a huma.API) {
+	huma.Get(a, mgmt.BasePath+"/health", func(context.Context, *struct{}) (*struct{ Body Health }, error) {
+		return &struct{ Body Health }{Health{"ok"}}, nil
+	})
+	huma.Get(a, mgmt.BasePath+"/status", func(context.Context, *struct{}) (*struct{ Body SCSCFStatus }, error) {
+		return &struct{ Body SCSCFStatus }{p.status()}, nil
+	})
+	huma.Get(a, mgmt.BasePath+"/logs", func(context.Context, *struct{}) (*struct{ Body []LogLine }, error) {
+		return &struct{ Body []LogLine }{logLines(p.Logs)}, nil
+	}, func(o *huma.Operation) { o.Description = "The most recent log records, oldest first." })
+}
+
+// Metrics writes Prometheus text.
+func (p SCSCF) Metrics(w io.Writer) {
+	s := p.status()
+	one := func(name, kind, help, labels string, v any) {
+		fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s %s\n%s%s %v\n", name, help, name, kind, name, labels, v)
+	}
+	one("scscf_build_info", "gauge", "Build information.", fmt.Sprintf("{version=%q}", s.Version), 1)
+	fmt.Fprintf(w, "# HELP scscf_sip_messages_total SIP messages parsed.\n# TYPE scscf_sip_messages_total counter\n")
+	fmt.Fprintf(w, "scscf_sip_messages_total{network=\"udp\"} %d\nscscf_sip_messages_total{network=\"tcp\"} %d\n", s.SIP.UDPMessages, s.SIP.TCPMessages)
+	one("scscf_sip_parse_errors_total", "counter", "SIP messages refused.", "", s.SIP.ParseErrors)
+	one("scscf_subscribers", "gauge", "Private identities registered or being authenticated.", "", s.Subscribers)
+	one("scscf_registered", "gauge", "Public identities registered.", "", s.Registered)
+	one("scscf_registers_total", "counter", "REGISTER requests handled.", "", s.Registers)
+	one("scscf_challenges_total", "counter", "401 responses sent.", "", s.Challenges)
+	one("scscf_auth_failed_total", "counter", "Challenge responses that did not match.", "", s.AuthFailed)
+	one("scscf_rejected_total", "counter", "Other requests answered with an error.", "", s.Rejected)
+	one("scscf_cx_mar_total", "counter", "Multimedia-Auth-Requests sent.", "", s.Cx.MARs)
+	one("scscf_cx_sar_total", "counter", "Server-Assignment-Requests sent.", "", s.Cx.SARs)
+	one("scscf_cx_no_answer_total", "counter", "Cx requests without an answer.", "", s.Cx.NoAnswer)
+	if len(s.Diameter) > 0 {
+		fmt.Fprintf(w, "# HELP scscf_diameter_peer_open Whether the connection is open.\n# TYPE scscf_diameter_peer_open gauge\n")
+		for _, d := range s.Diameter {
+			open := 0
+			if d.State == diameter.StateOpen.String() {
+				open = 1
+			}
+			fmt.Fprintf(w, "scscf_diameter_peer_open{peer=%q} %d\n", d.Name, open)
+		}
+	}
+}

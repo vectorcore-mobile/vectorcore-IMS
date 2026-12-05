@@ -1,7 +1,7 @@
 # vectorcore-ims
 
-An IMS core for VoLTE, written in Go. Each CSCF is its own program. Two are built so far:
-the P-CSCF and the I-CSCF. The S-CSCF and E-CSCF come later.
+An IMS core for VoLTE, written in Go. Each CSCF is its own program. Built so far: the P-CSCF
+and the I-CSCF; the S-CSCF is under way. The E-CSCF comes later.
 
 Behaviour follows 3GPP Release 17 (TS 24.229 V17.19.0 and the other versions pinned in
 [docs/specs.md](docs/specs.md)) and the RFCs those specifications cite. The rules for writing
@@ -15,7 +15,8 @@ code here, including how sources are cited and what to do when a spec is unclear
 | P-CSCF: registration, routing, IPsec (sec-agree), Rx to the PCRF, media through rtpengine, transcoding | Tested in a lab with real phones (iPhone, Nokia, Sonim) |
 | P-CSCF: emergency calls to an E-CSCF, encrypted (SRTP) calls, multipart bodies, flood limit, P-CSCF restoration | Built and tested with unit and end-to-end tests; not yet tested in a lab |
 | I-CSCF: registration (UAR, S-CSCF selection), calls to users (LIR), requests passed on | Tested in a lab with real phones (registration, calls between phones and to outside numbers) |
-| S-CSCF, E-CSCF | Not started |
+| S-CSCF: registration with IMS AKA (MAR, SAR, user profile), reregistration, deregistration, expiry | Built and tested with unit tests; calls, iFC and the TAS not yet |
+| E-CSCF | Not started |
 
 Open questions are marked `OPEN:` in the code. Places where we deliberately behave differently
 from Kamailio are listed in [docs/kamailio-differences.md](docs/kamailio-differences.md), and
@@ -25,7 +26,7 @@ workarounds for phones that break the spec in [docs/quirks.md](docs/quirks.md).
 
 Needs Go 1.26. Node is needed only to rebuild the web UI.
 
-    make build      # bin/pcscf and bin/icscf; also rebuilds the web UI (needs Node)
+    make build      # bin/pcscf, bin/icscf and bin/scscf; also rebuilds the web UI (needs Node)
     make test       # gofmt, go vet, tests with the race detector
     make fuzz       # 30 s per parser fuzz test
 

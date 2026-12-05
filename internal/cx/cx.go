@@ -1,6 +1,7 @@
-// Package cx is the client side of the Cx queries an I-CSCF makes: the user
-// registration status query (UAR/UAA) and the user location query (LIR/LIA).
-// TS 29.228 §6.1.1, §6.1.4; TS 29.229 §6.1.1, §6.1.2, §6.1.5, §6.1.6.
+// Package cx is the client side of Cx: the user registration status query
+// (UAR/UAA), the user location query (LIR/LIA), authentication (MAR/MAA) and
+// server assignment with the user profile (SAR/SAA).
+// TS 29.228 §6.1.1, §6.1.2, §6.1.4, §6.3; TS 29.229 §6.1.1-§6.1.8.
 package cx
 
 import (
@@ -20,7 +21,9 @@ const AppID uint32 = 16777216
 // TS 29.229 table 6.1 — command codes.
 const (
 	cmdUA uint32 = 300
+	cmdSA uint32 = 301
 	cmdLI uint32 = 302
+	cmdMA uint32 = 303
 )
 
 // TS 29.229 table 6.3.1 — AVP codes (vendor 3GPP).
@@ -31,6 +34,18 @@ const (
 	avpServerCaps       uint32 = 603
 	avpMandatoryCap     uint32 = 604
 	avpOptionalCap      uint32 = 605
+	avpUserData         uint32 = 606
+	avpNumberAuthItems  uint32 = 607
+	avpAuthScheme       uint32 = 608
+	avpAuthenticate     uint32 = 609
+	avpAuthorization    uint32 = 610
+	avpAuthDataItem     uint32 = 612
+	avpItemNumber       uint32 = 613
+	avpAssignmentType   uint32 = 614
+	avpDataAvailable    uint32 = 624
+	avpConfidentiality  uint32 = 625
+	avpIntegrity        uint32 = 626
+	avpAssociatedIDs    uint32 = 632
 	avpUserAuthType     uint32 = 623
 	avpOriginatingReq   uint32 = 633
 	avpWildcardedPublic uint32 = 634
@@ -129,9 +144,10 @@ type Counters struct {
 // Client sends Cx queries.
 type Client struct {
 	Counters
-	cfg  Config
-	send Sender
-	log  *slog.Logger
+	MARs, SARs atomic.Uint64
+	cfg        Config
+	send       Sender
+	log        *slog.Logger
 }
 
 // New creates a Client. Attach must be called before the first query.
@@ -179,14 +195,22 @@ func (c *Client) base(cmd uint32) *codec.Builder {
 }
 
 func (c *Client) request(m *codec.Message) (Answer, error) {
+	ans, err := c.exchange(m)
+	if err != nil {
+		return Answer{}, err
+	}
+	return parse(ans), nil
+}
+
+func (c *Client) exchange(m *codec.Message) (*codec.Message, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), c.cfg.AnswerTimeout)
 	defer cancel()
 	ans, err := c.send.Request(ctx, m)
 	if err != nil {
 		c.NoAnswer.Add(1)
-		return Answer{}, ErrNoAnswer
+		return nil, ErrNoAnswer
 	}
-	return parse(ans), nil
+	return ans, nil
 }
 
 // UserAuthorization sends a UAR (TS 29.229 §6.1.1). The error is ErrNoAnswer;
@@ -224,25 +248,7 @@ func (c *Client) LocationInfo(public string, originating bool, typ *Authorizatio
 
 // parse reads a UAA or LIA. Values it cannot read are left out.
 func parse(m *codec.Message) Answer {
-	var a Answer
-	if r := m.FindAVP(codec.CodeResultCode, 0); r != nil {
-		a.Result.Code, _ = r.Uint32()
-	} else if r := m.FindAVP(codec.CodeExperimentalResult, 0); r != nil {
-		// TS 29.228 table 6.1.1.2 — Cx codes come with the 3GPP Vendor-Id.
-		list, _ := codec.DecodeGrouped(r)
-		var vendor, code uint32
-		for _, x := range list {
-			switch x.Code {
-			case codec.CodeVendorID:
-				vendor, _ = x.Uint32()
-			case codec.CodeExperimentalResultCode:
-				code, _ = x.Uint32()
-			}
-		}
-		if vendor == gpp {
-			a.Result = Result{Code: code, Experimental: true}
-		}
-	}
+	a := Answer{Result: result(m)}
 	if s := m.FindAVP(avpServerName, gpp); s != nil {
 		a.ServerName, _ = s.String()
 	}
@@ -274,4 +280,28 @@ func parse(m *codec.Message) Answer {
 		a.Capabilities = caps
 	}
 	return a
+}
+
+// result reads Result-Code or Experimental-Result.
+func result(m *codec.Message) Result {
+	var res Result
+	if r := m.FindAVP(codec.CodeResultCode, 0); r != nil {
+		res.Code, _ = r.Uint32()
+	} else if r := m.FindAVP(codec.CodeExperimentalResult, 0); r != nil {
+		// TS 29.228 table 6.1.1.2 — Cx codes come with the 3GPP Vendor-Id.
+		list, _ := codec.DecodeGrouped(r)
+		var vendor, code uint32
+		for _, x := range list {
+			switch x.Code {
+			case codec.CodeVendorID:
+				vendor, _ = x.Uint32()
+			case codec.CodeExperimentalResultCode:
+				code, _ = x.Uint32()
+			}
+		}
+		if vendor == gpp {
+			res = Result{Code: code, Experimental: true}
+		}
+	}
+	return res
 }

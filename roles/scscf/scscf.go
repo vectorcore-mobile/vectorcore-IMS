@@ -1,0 +1,168 @@
+// Package scscf is the S-CSCF (TS 24.229 §5.4).
+package scscf
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"vectorcore-ims/internal/cx"
+	"vectorcore-ims/internal/sip"
+	"vectorcore-ims/internal/transport"
+	"vectorcore-ims/internal/txn"
+)
+
+// HSS is the Cx client the S-CSCF needs (TS 29.229).
+type HSS interface {
+	MultimediaAuth(q cx.AuthRequest) (cx.AuthAnswer, error)
+	ServerAssignment(q cx.AssignRequest) (cx.AssignAnswer, error)
+}
+
+// Settings configure an S-CSCF. Every field is required.
+type Settings struct {
+	Addr netip.AddrPort // our SIP address
+	// Name is our SIP URI: the Server-Name on Cx (TS 29.228 table 6.3.1) and
+	// the base of Service-Route (TS 24.229 §5.4.1.2.2F c).
+	Name string
+	// Realm is the "realm" of our challenges.
+	// OPEN: TS 24.229 §5.4.1.2.1A a) — "a globally unique name of the S-CSCF";
+	// our phones and current S-CSCF use the home domain the UE put in its first
+	// REGISTER (pcap: testdata/pcaps/volte-iphone-mo-remote-bye.pcap frames 1, 5).
+	// Which one, and must the UE's realm match? Configured for now.
+	Realm string
+	// TS 24.229 §5.4.1.1 — "The network operator defines minimum and maximum
+	// times for each registration."
+	MinExpires, MaxExpires time.Duration
+	// DefaultExpires applies when a REGISTER gives no expiration (RFC 3261 §10.3 step 8).
+	DefaultExpires time.Duration
+	// AuthWait is timer reg-await-auth (TS 24.229 §5.4.1.2.1 step 7; table 7.8.1: 4 minutes).
+	AuthWait time.Duration
+}
+
+// Validate reports every problem at once.
+func (s Settings) Validate() error {
+	var errs []error
+	if !s.Addr.IsValid() {
+		errs = append(errs, errors.New("sip.listen is required"))
+	}
+	if u, err := sip.ParseURI(s.Name); err != nil || !u.IsSIP() || u.HasUser {
+		errs = append(errs, errors.New("ims.name must be a SIP URI without a user part"))
+	}
+	if s.Realm == "" {
+		errs = append(errs, errors.New("ims.realm is required"))
+	}
+	if s.MinExpires < time.Second || s.MaxExpires < s.MinExpires || s.DefaultExpires < s.MinExpires || s.DefaultExpires > s.MaxExpires {
+		errs = append(errs, errors.New("registration: min_expires must be at least 1s, max_expires at least min_expires, and default_expires between them"))
+	}
+	for _, d := range []time.Duration{s.MinExpires, s.MaxExpires, s.DefaultExpires} {
+		if d%time.Second != 0 {
+			errs = append(errs, errors.New("registration: expiration times must be whole seconds"))
+			break
+		}
+	}
+	if s.AuthWait <= 0 {
+		errs = append(errs, errors.New("registration.auth_wait must be positive"))
+	}
+	return errors.Join(errs...)
+}
+
+// Counters are totals since start.
+type Counters struct {
+	Registers  atomic.Uint64 // REGISTER requests
+	Challenges atomic.Uint64 // 401 sent
+	AuthFailed atomic.Uint64 // challenge responses that did not match
+	Rejected   atomic.Uint64 // other refusals
+}
+
+// SCSCF is the S-CSCF.
+type SCSCF struct {
+	Counters
+	set  Settings
+	hss  HSS
+	log  *slog.Logger
+	host string // our host, from Name
+
+	mu   sync.Mutex
+	subs map[string]*subscriber // by private user identity
+}
+
+// New creates an S-CSCF.
+func New(set Settings, hss HSS, log *slog.Logger) (*SCSCF, error) {
+	if err := set.Validate(); err != nil {
+		return nil, err
+	}
+	if hss == nil {
+		return nil, errors.New("scscf: an HSS client is required")
+	}
+	u, _ := sip.ParseURI(set.Name)
+	return &SCSCF{set: set, hss: hss, log: log, host: u.Host, subs: map[string]*subscriber{}}, nil
+}
+
+// Request implements txn.Core. A REGISTER is answered here; the Cx queries
+// run outside the transport's goroutine.
+func (s *SCSCF) Request(tx *txn.Server) {
+	if tx.Req.Method == "REGISTER" {
+		go s.register(tx)
+		return
+	}
+	// OPEN: TS 24.229 §5.4.3 — session and standalone requests are not built
+	// yet. RFC 3261 §21.5.2.
+	s.Rejected.Add(1)
+	tx.Reply(501)
+}
+
+// ACK implements txn.Core. Nothing of ours is answered with a 2xx to an INVITE yet.
+func (s *SCSCF) ACK(transport.Source, *sip.Message) {}
+
+// reject sends an error response and logs why.
+func (s *SCSCF) reject(tx *txn.Server, code int, why string, extra ...string) {
+	s.Rejected.Add(1)
+	s.log.Warn("REGISTER rejected", "code", code, "why", why, "remote", tx.Src.Remote, "call_id", tx.Req.Get("Call-ID"))
+	r := s.response(tx, code)
+	for i := 0; i+1 < len(extra); i += 2 {
+		r.Set(extra[i], extra[i+1])
+	}
+	tx.Respond(r)
+}
+
+// response builds a response with the charging vector of TS 24.229 §5.4.1.2.3
+// ("For any error response") and §5.4.1.2.2F e).
+func (s *SCSCF) response(tx *txn.Server, code int) *sip.Message {
+	r := sip.NewResponse(tx.Req, code, tx.Tag)
+	if pcv := chargingVector(tx.Req.Get("P-Charging-Vector")); pcv != "" {
+		r.Set("P-Charging-Vector", pcv)
+	}
+	return r
+}
+
+// chargingVector keeps "icid-value" and "orig-ioi" of a request's
+// P-Charging-Vector, or "" without an icid-value (RFC 7315 §5.6: mandatory).
+// OPEN: TS 24.229 §5.4.1.2.2F e), §5.4.1.2.3 — a type 1 "term-ioi" that
+// identifies our network is added, but no value is configured yet.
+func chargingVector(v string) string {
+	var icid, orig string
+	for _, p := range strings.Split(v, ";") {
+		n, val, _ := strings.Cut(strings.TrimSpace(p), "=")
+		switch strings.ToLower(strings.TrimSpace(n)) {
+		case "icid-value":
+			icid = strings.TrimSpace(val)
+		case "orig-ioi":
+			orig = strings.TrimSpace(val)
+		}
+	}
+	if icid == "" {
+		return ""
+	}
+	out := "icid-value=" + icid
+	if orig != "" {
+		out += ";orig-ioi=" + orig
+	}
+	return out
+}
+
+func secs(d time.Duration) string { return fmt.Sprint(int64(d / time.Second)) }
