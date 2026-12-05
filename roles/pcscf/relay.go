@@ -17,9 +17,18 @@ import (
 //
 // OPEN: TS 24.229 §6.7.2.1 — what must be done with a description inside a
 // multipart body? It is passed on unchanged, so that media bypasses the server.
+// (2026-12-05: §6.7.2.1 makes no exception for it, and an emergency INVITE with
+// the phone's location is multipart: SDP plus PIDF-LO, §5.1.6.8. Such a call
+// gets no relay and no Rx today. To be decided: handle the SDP part.)
 // OPEN: RFC 3264 §8 — a refused change leaves the session as it was. The ng
 // protocol has no way back, so the server keeps the refused offer. What to send?
-// OPEN: TS 24.229 §6.7.2.2 — media security between phone and network.
+// OPEN: TS 24.229 §6.7.2.2 — media security between phone and network. It
+// applies only if the P-CSCF announced it ("mediasec", §7.2A.7) at
+// registration, which we never do; an SRTP offer is then end-to-end security.
+// Tested 2026-12-05 against rtpengine 12.5 with our offer flags: it adds its
+// own SDES suites and a DTLS fingerprint, and it always decrypts and encrypts
+// again (docs/architecture.md: SRTP pass-through "isn't implemented"), so it
+// cannot keep an end-to-end SRTP call end-to-end. To be decided.
 
 var errSDP = errors.New("session description is not readable")
 

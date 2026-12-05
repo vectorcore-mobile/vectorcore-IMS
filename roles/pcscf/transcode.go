@@ -13,7 +13,8 @@ import (
 // only if the answer has none of those that were offered.
 //
 // OPEN: RFC 4566 §5.8 — "b=AS" fits the codecs of the side that sent it. What
-// must it be after codecs were added or replaced? It is passed on unchanged, and
+// must it be after codecs were added or replaced? (Re-read 2026-12-05: neither
+// TS 24.229 §6.7.2.8 nor annex T.2 says; TS 26.114 is not pinned or read.) It is passed on unchanged, and
 // so is what Rx gets from it (TS 29.213 table 6.2.1).
 
 var errNoCodec = errors.New("no codec left after transcoding")
