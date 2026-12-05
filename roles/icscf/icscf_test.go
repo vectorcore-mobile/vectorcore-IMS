@@ -60,7 +60,7 @@ func settings() Settings {
 	return Settings{
 		Addr:    netip.MustParseAddrPort("198.51.100.5:5060"),
 		Host:    "icscf.ims.example.net",
-		Trusted: []netip.Addr{pcscf.Addr()},
+		Trusted: []netip.Prefix{netip.PrefixFrom(pcscf.Addr(), 32)},
 		SCSCF: []SCSCF{
 			{URI: s1, Capabilities: []uint32{1}},
 			{URI: s2, Capabilities: []uint32{1, 2, 3}},
@@ -114,6 +114,34 @@ func req(t *testing.T, src netip.AddrPort, msg string, edit ...func(*sip.Message
 		e(m)
 	}
 	return &proxy.Request{Src: transport.Source{Network: "udp", Remote: src}, Msg: m}
+}
+
+// Settings.Trusted holds ranges: an address inside one is trusted, one just
+// outside is not; IPv4-mapped IPv6 sources count as IPv4.
+func TestTrustedRanges(t *testing.T) {
+	i := newICSCF(t, &fakeHSS{}, func(s *Settings) {
+		s.Trusted = []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.2/32")}
+	})
+	for addr, want := range map[string]bool{
+		"198.51.100.0": true, "198.51.100.255": true, "198.51.101.0": false, "198.51.99.255": false,
+		"203.0.113.2": true, "203.0.113.3": false, "::ffff:198.51.100.7": true, "2001:db8::1": false,
+	} {
+		if got := i.isTrusted(netip.MustParseAddr(addr)); got != want {
+			t.Errorf("%s: %v", addr, got)
+		}
+	}
+}
+
+func TestParseTrusted(t *testing.T) {
+	for in, want := range map[string]string{
+		"10.0.0.1": "10.0.0.1/32", "10.0.0.0/24": "10.0.0.0/24", "::ffff:10.0.0.1": "10.0.0.1/32",
+		"2001:db8::/32": "2001:db8::/32", "10.0.0.1/24": "", "10.0.0.0/33": "", "host": "", "": "",
+	} {
+		p, err := parseTrusted(in)
+		if (want == "") != (err != nil) || (err == nil && p.String() != want) {
+			t.Errorf("%q: %v, %v", in, p, err)
+		}
+	}
 }
 
 func TestRegisterUntrusted(t *testing.T) {

@@ -40,7 +40,7 @@ type ICSCF struct {
 	hss     HSS
 	dns     resolve.DNS
 	log     *slog.Logger
-	trusted map[netip.Addr]bool
+	trusted []netip.Prefix
 }
 
 // New creates an I-CSCF.
@@ -51,11 +51,23 @@ func New(set Settings, hss HSS, dns resolve.DNS, log *slog.Logger) (*ICSCF, erro
 	if hss == nil || dns == nil {
 		return nil, errors.New("icscf: an HSS client and a DNS client are required")
 	}
-	i := &ICSCF{set: set, hss: hss, dns: dns, log: log, trusted: map[netip.Addr]bool{}}
-	for _, a := range set.Trusted {
-		i.trusted[a.Unmap()] = true
+	i := &ICSCF{set: set, hss: hss, dns: dns, log: log}
+	for _, p := range set.Trusted {
+		i.trusted = append(i.trusted, p.Masked())
 	}
 	return i, nil
+}
+
+// isTrusted reports whether an address is inside our trust domain
+// (Settings.Trusted).
+func (i *ICSCF) isTrusted(a netip.Addr) bool {
+	a = a.Unmap()
+	for _, p := range i.trusted {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
 }
 
 // Settings returns the settings in use.
@@ -85,7 +97,7 @@ func (i *ICSCF) Route(req *proxy.Request) proxy.Decision {
 
 func (i *ICSCF) route(req *proxy.Request) proxy.Decision {
 	m := req.Msg
-	trusted := i.trusted[req.Src.Remote.Addr().Unmap()]
+	trusted := i.isTrusted(req.Src.Remote.Addr())
 	if m.Method == "REGISTER" {
 		return i.register(req, trusted)
 	}

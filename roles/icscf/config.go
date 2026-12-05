@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"strings"
 	"time"
 
 	"vectorcore-ims/internal/config"
@@ -60,11 +61,11 @@ func (c *Config) Settings() (Settings, error) {
 		return s, fmt.Errorf("sip.listen: %w", err)
 	}
 	for _, v := range c.IMS.Trusted {
-		a, err := netip.ParseAddr(v)
+		p, err := parseTrusted(v)
 		if err != nil {
 			return s, fmt.Errorf("ims.trusted: %w", err)
 		}
-		s.Trusted = append(s.Trusted, a)
+		s.Trusted = append(s.Trusted, p)
 	}
 	if c.IMS.Restoration == nil {
 		return s, errors.New("ims.scscf_restoration must be true or false")
@@ -137,7 +138,8 @@ type Settings struct {
 	Host string         // our name: a Route or Request-URI with it names us
 	// Trusted lists the addresses inside our trust domain (TS 24.229 §5.3.1.2,
 	// §5.3.2.1, TS 33.210): P-CSCFs, S-CSCFs and other core servers.
-	Trusted []netip.Addr
+	// Each entry is an address range; a single address is a full-length one.
+	Trusted []netip.Prefix
 	SCSCF   []SCSCF // in order of preference
 	// Restoration: we support S-CSCF restoration procedures (TS 24.229 §5.3.1.3).
 	Restoration bool
@@ -184,4 +186,26 @@ func (s Settings) Validate() error {
 		errs = append(errs, errors.New("ims.scscf_register_timeout must be positive and less than 64 times transactions.t1"))
 	}
 	return errors.Join(errs...)
+}
+
+// parseTrusted reads one ims.trusted entry: an address ("10.0.0.1") or a range
+// in CIDR notation ("10.0.0.0/24"). A range with bits set after the prefix
+// ("10.0.0.1/24") is refused, as it is probably a typing error.
+func parseTrusted(v string) (netip.Prefix, error) {
+	if !strings.Contains(v, "/") {
+		a, err := netip.ParseAddr(v)
+		if err != nil {
+			return netip.Prefix{}, err
+		}
+		a = a.Unmap()
+		return netip.PrefixFrom(a, a.BitLen()), nil
+	}
+	p, err := netip.ParsePrefix(v)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	if p != p.Masked() {
+		return netip.Prefix{}, fmt.Errorf("%q has bits set after the prefix; did you mean %q?", v, p.Masked())
+	}
+	return p, nil
 }

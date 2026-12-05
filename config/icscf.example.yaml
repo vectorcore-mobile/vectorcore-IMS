@@ -27,9 +27,11 @@ transactions:
 
 ims:
   host: icscf.ims.example.net  # our name, resolves to sip.listen; a Route with it names us
-  # Addresses inside our trust domain: every P-CSCF, S-CSCF and other core server.
-  # A REGISTER from anywhere else gets 403 (TS 24.229 5.3.1.2).
-  trusted: ["192.0.2.10", "192.0.2.21", "192.0.2.22"]
+  # Addresses inside our trust domain: every P-CSCF, S-CSCF and other core server,
+  # one by one or as ranges in CIDR notation ("192.0.2.0/24"). A REGISTER, or a request
+  # inside a dialog, from anywhere else gets 403 (TS 24.229 5.3.1.2), and charging
+  # headers from there are removed (5.3.2.1).
+  trusted: ["192.0.2.10", "192.0.2.20/31", "198.51.100.0/24"]
   # S-CSCFs to choose from, in order of preference, with the capability numbers each
   # has. The numbers mean what the operator decides; they must match the HSS's
   # (TS 29.228 6.7). The URI is the S-CSCF's own, as the HSS names it (Server-Name).
