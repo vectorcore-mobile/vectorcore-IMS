@@ -1,17 +1,73 @@
 # vectorcore-ims
 
-A Go IMS core, starting with the P-CSCF.
+An IMS core for VoLTE, written in Go. Each CSCF is its own program. Two are built so far:
+the P-CSCF and the I-CSCF. The S-CSCF and E-CSCF come later.
 
-Status: Milestone 2 in progress. Registration and call routing without IPsec are built and tested
-with replayed captures, not yet with a live network. Missing: emergency calls, media, Rx, IPsec.
+Behaviour follows 3GPP Release 17 (TS 24.229 V17.19.0 and the other versions pinned in
+[docs/specs.md](docs/specs.md)) and the RFCs those specifications cite. The rules for writing
+code here, including how sources are cited and what to do when a spec is unclear, are in
+[CLAUDE.md](CLAUDE.md).
 
-`testdata/pcaps` holds anonymised captures made with `tools/anonymize_pcap.py`.
+## Status
 
-    make build      # needs Go and Node; makes bin/pcscf
-    make test
+| Part | State |
+|---|---|
+| P-CSCF: registration, routing, IPsec (sec-agree), Rx to the PCRF, media through rtpengine, transcoding | Tested in a lab with real phones (iPhone, Nokia, Sonim) |
+| P-CSCF: emergency calls to an E-CSCF, encrypted (SRTP) calls, multipart bodies, flood limit, P-CSCF restoration | Built and tested with unit and end-to-end tests; not yet tested in a lab |
+| I-CSCF: registration (UAR, S-CSCF selection), calls to users (LIR), requests passed on | Built and tested with unit and end-to-end tests; not yet tested in a lab; no web UI page yet |
+| S-CSCF, E-CSCF | Not started |
+
+Open questions are marked `OPEN:` in the code. Places where we deliberately behave differently
+from Kamailio are listed in [docs/kamailio-differences.md](docs/kamailio-differences.md), and
+workarounds for phones that break the spec in [docs/quirks.md](docs/quirks.md).
+
+## Build and run
+
+Needs Go 1.26. Node is needed only to rebuild the web UI.
+
+    make build      # bin/pcscf and bin/icscf; also rebuilds the web UI (needs Node)
+    make test       # gofmt, go vet, tests with the race detector
+    make fuzz       # 30 s per parser fuzz test
+
     bin/pcscf -c config/pcscf.example.yaml
+    bin/icscf -c config/icscf.example.yaml
 
-`go build ./cmd/pcscf` works without Node because `web/dist` is committed.
+`go build ./cmd/pcscf ./cmd/icscf` works without Node, because the built UI (`web/dist`) is
+committed. `-d` also logs to the console. `-openapi` prints the API description.
 
-Dependencies: huma (API), yaml/v3 (config), netlink/netns (IPsec), sctp (Diameter over SCTP).
-The web UI uses React, React Router and TanStack Query.
+Every setting in a config file is required; there are no hidden defaults. The example files
+explain each one and use documentation addresses (192.0.2.0/24, example.net). IPsec needs root
+or `CAP_NET_ADMIN`.
+
+## Management
+
+Each program serves, on the `api.listen` address:
+
+- a REST API under `/api/v1`: `/health`, `/status` and `/logs`, and for the P-CSCF also
+  `/registrations` and `/calls`
+- Prometheus metrics at `/metrics`
+- a web UI (P-CSCF only so far)
+
+The API has no login. Keep it on 127.0.0.1 or a management network.
+
+## Layout
+
+    cmd/<role>/      main packages: wiring only
+    roles/<role>/    the IMS behaviour of each CSCF
+    internal/        protocol code with no CSCF logic: SIP, transactions, proxy, Diameter
+                     (Rx, Cx), SDP, IPsec (xfrm), rtpengine, DNS, config
+    api/             REST handlers and metrics
+    web/             web UI source (React) and its built files
+    config/          example config files
+    systemd/         example service unit
+    testdata/pcaps/  anonymised captures used by the tests
+    tools/           anonymize_pcap.py, used to anonymise captures before committing them
+    docs/            pinned spec versions, quirks, differences from Kamailio
+
+`internal/diameter` and `internal/xfrm` come from other VectorCore projects. Each has an
+`ORIGIN.md` that records its source and the changes made here.
+
+## Dependencies
+
+huma (REST API), yaml/v3 (config), miekg/dns (DNS), netlink and netns (IPsec), sctp (Diameter
+over SCTP). The web UI uses React, React Router and TanStack Query.
