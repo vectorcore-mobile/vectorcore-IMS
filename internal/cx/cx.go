@@ -1,7 +1,8 @@
 // Package cx is the client side of Cx: the user registration status query
 // (UAR/UAA), the user location query (LIR/LIA), authentication (MAR/MAA) and
-// server assignment with the user profile (SAR/SAA).
-// TS 29.228 §6.1.1, §6.1.2, §6.1.4, §6.3; TS 29.229 §6.1.1-§6.1.8.
+// server assignment with the user profile (SAR/SAA); and the answers to the
+// HSS's requests: de-registration (RTR/RTA) and profile update (PPR/PPA).
+// TS 29.228 §6.1.1-§6.1.4, §6.2.2, §6.3; TS 29.229 §6.1.1-§6.1.12.
 package cx
 
 import (
@@ -145,6 +146,8 @@ type Counters struct {
 type Client struct {
 	Counters
 	MARs, SARs atomic.Uint64
+	RTRs, PPRs atomic.Uint64 // requests from the HSS
+	server     atomic.Pointer[Server]
 	cfg        Config
 	send       Sender
 	log        *slog.Logger

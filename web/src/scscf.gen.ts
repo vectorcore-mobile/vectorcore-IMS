@@ -55,7 +55,11 @@ export interface paths {
         get: operations["list-api-v1-registrations"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete API v1 registrations
+         * @description Deregisters a public user identity and its implicit set (TS 24.229 §5.4.1.5): the phone and P-CSCF get a reg event NOTIFY, application servers a third-party REGISTER, the HSS an SAR ADMINISTRATIVE_DEREGISTRATION. Only when registration.admin_deregister is true.
+         */
+        delete: operations["delete-api-v1-registrations"];
         options?: never;
         head?: never;
         patch?: never;
@@ -169,6 +173,16 @@ export interface components {
             mars: number;
             /** Format: int64 */
             no_answer: number;
+            /**
+             * Format: int64
+             * @description Push-Profile-Requests received from the HSS.
+             */
+            pprs: number;
+            /**
+             * Format: int64
+             * @description Registration-Termination-Requests received from the HSS.
+             */
+            rtrs: number;
             /** Format: int64 */
             sars: number;
         };
@@ -188,6 +202,8 @@ export interface components {
              * @example https://example.com/api/v1/schemas/SCSCFStatus.json
              */
             readonly $schema?: string;
+            /** @description Whether this API may deregister users (registration.admin_deregister). */
+            admin_deregister: boolean;
             /**
              * Format: int64
              * @description Requests to application servers that got no answer in time, or a 408 or 5xx before any provisional response.
@@ -210,6 +226,11 @@ export interface components {
              */
             challenges: number;
             cx: components["schemas"]["SCSCFCx"];
+            /**
+             * Format: int64
+             * @description Registrations ended by the network: by the HSS (RTR) or through this API.
+             */
+            deregistered: number;
             diameter: components["schemas"]["DiameterPeer"][];
             /** @description Our SIP URI, the Server-Name on Cx. */
             name: string;
@@ -223,6 +244,11 @@ export interface components {
              * @description Reg event NOTIFY requests with no answer or a failure response.
              */
             notify_failed: number;
+            /**
+             * Format: int64
+             * @description User profiles replaced by the HSS (PPR).
+             */
+            profile_updates: number;
             /**
              * Format: int64
              * @description Public identities registered.
@@ -385,6 +411,38 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SCSCFUser"][] | null;
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "delete-api-v1-registrations": {
+        parameters: {
+            query: {
+                /** @description A public user identity of the registration, e.g. sip:+15550100@ims.example.net. */
+                public: string;
+                /** @description true: the phone is told not to register again (event rejected); false: it may (event deactivated). */
+                reject?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

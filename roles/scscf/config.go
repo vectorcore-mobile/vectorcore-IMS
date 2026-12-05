@@ -40,10 +40,11 @@ type Config struct {
 		ServedUserParams *bool           `yaml:"served_user_params"`
 	} `yaml:"isc"`
 	Registration struct {
-		MinExpires     config.Duration `yaml:"min_expires"`
-		MaxExpires     config.Duration `yaml:"max_expires"`
-		DefaultExpires config.Duration `yaml:"default_expires"`
-		AuthWait       config.Duration `yaml:"auth_wait"`
+		MinExpires      config.Duration `yaml:"min_expires"`
+		MaxExpires      config.Duration `yaml:"max_expires"`
+		DefaultExpires  config.Duration `yaml:"default_expires"`
+		AuthWait        config.Duration `yaml:"auth_wait"`
+		AdminDeregister *bool           `yaml:"admin_deregister"`
 	} `yaml:"registration"`
 	Cx struct {
 		AnswerTimeout config.Duration `yaml:"answer_timeout"`
@@ -83,6 +84,10 @@ func (c *Config) Settings() (Settings, error) {
 		return s, errors.New("isc.served_user_params is required")
 	}
 	s.ServedUserParams = *c.ISC.ServedUserParams
+	if r.AdminDeregister == nil {
+		return s, errors.New("registration.admin_deregister is required")
+	}
+	s.AdminDeregister = *r.AdminDeregister
 	if s.Addr, err = netip.ParseAddrPort(c.SIP.Listen); err != nil {
 		return s, fmt.Errorf("sip.listen: %w", err)
 	}
@@ -101,14 +106,14 @@ func (c *Config) CxConfig() cx.Config {
 }
 
 // NewDiameter returns the Cx client and its connections. TS 29.229 §5.1 — Cx.
-// Not yet: the HSS's requests (RTR, PPR); with no handler the peer answers
-// DIAMETER_UNABLE_TO_COMPLY (RFC 6733 §7.1.5).
+// The HSS's requests (RTR, PPR) reach the client's Handle; Serve names the
+// S-CSCF that handles them.
 func (c *Config) NewDiameter(log *slog.Logger) (*cx.Client, *diameter.Pool, error) {
 	client, err := cx.New(c.CxConfig(), log)
 	if err != nil {
 		return nil, nil, err
 	}
-	pool, err := c.Diameter.NewPool(productName, []uint32{cx.AppID}, nil, log)
+	pool, err := c.Diameter.NewPool(productName, []uint32{cx.AppID}, client.Handle, log)
 	if err != nil {
 		return nil, nil, err
 	}

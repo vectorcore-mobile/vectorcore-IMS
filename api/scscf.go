@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -41,6 +42,9 @@ type SCSCFStatus struct {
 	Subscribes       uint64 `json:"subscribes" doc:"Reg event SUBSCRIBE requests received."`
 	Notifies         uint64 `json:"notifies" doc:"Reg event NOTIFY requests sent."`
 	NotifyFailed     uint64 `json:"notify_failed" doc:"Reg event NOTIFY requests with no answer or a failure response."`
+	Deregistered     uint64 `json:"deregistered" doc:"Registrations ended by the network: by the HSS (RTR) or through this API."`
+	ProfileUpdates   uint64 `json:"profile_updates" doc:"User profiles replaced by the HSS (PPR)."`
+	AdminDeregister  bool   `json:"admin_deregister" doc:"Whether this API may deregister users (registration.admin_deregister)."`
 
 	Cx       SCSCFCx        `json:"cx"`
 	Diameter []DiameterPeer `json:"diameter" nullable:"false"`
@@ -51,6 +55,8 @@ type SCSCFCx struct {
 	MARs     uint64 `json:"mars"`
 	SARs     uint64 `json:"sars"`
 	NoAnswer uint64 `json:"no_answer"`
+	RTRs     uint64 `json:"rtrs" doc:"Registration-Termination-Requests received from the HSS."`
+	PPRs     uint64 `json:"pprs" doc:"Push-Profile-Requests received from the HSS."`
 }
 
 // SCSCFUser is one registered public identity.
@@ -126,9 +132,11 @@ func (p SCSCF) status() SCSCFStatus {
 		s.ASForwarded, s.ASFailed = c.ASForwarded.Load(), c.ASFailed.Load()
 		s.Subscriptions = p.Core.Subscriptions()
 		s.Subscribes, s.Notifies, s.NotifyFailed = c.Subscribes.Load(), c.Notifies.Load(), c.NotifyFailed.Load()
+		s.Deregistered, s.ProfileUpdates = c.Deregistered.Load(), c.ProfileUpdates.Load()
+		s.AdminDeregister = p.Core.Settings().AdminDeregister
 	}
 	if p.Cx != nil {
-		s.Cx = SCSCFCx{p.Cx.MARs.Load(), p.Cx.SARs.Load(), p.Cx.NoAnswer.Load()}
+		s.Cx = SCSCFCx{p.Cx.MARs.Load(), p.Cx.SARs.Load(), p.Cx.NoAnswer.Load(), p.Cx.RTRs.Load(), p.Cx.PPRs.Load()}
 	}
 	if p.Diameter != nil {
 		for _, d := range p.Diameter.Status() {
@@ -152,6 +160,31 @@ func (p SCSCF) Register(a huma.API) {
 	huma.Get(a, mgmt.BasePath+"/registrations", func(context.Context, *struct{}) (*struct{ Body []SCSCFUser }, error) {
 		return &struct{ Body []SCSCFUser }{p.users()}, nil
 	}, func(o *huma.Operation) { o.Description = "Registered public user identities." })
+	huma.Delete(a, mgmt.BasePath+"/registrations", func(_ context.Context, in *DeregisterInput) (*struct{}, error) {
+		if p.Core == nil {
+			return nil, huma.Error503ServiceUnavailable("not running")
+		}
+		switch err := p.Core.Deregister(in.Public, !in.Reject); {
+		case errors.Is(err, scscf.ErrNotAllowed):
+			return nil, huma.Error403Forbidden(err.Error())
+		case errors.Is(err, scscf.ErrNotRegistered):
+			return nil, huma.Error404NotFound(err.Error())
+		case err != nil:
+			return nil, err
+		}
+		return nil, nil
+	}, func(o *huma.Operation) {
+		o.Description = "Deregisters a public user identity and its implicit set (TS 24.229 §5.4.1.5): the phone and " +
+			"P-CSCF get a reg event NOTIFY, application servers a third-party REGISTER, the HSS an SAR " +
+			"ADMINISTRATIVE_DEREGISTRATION. Only when registration.admin_deregister is true."
+		o.DefaultStatus = 204
+	})
+}
+
+// DeregisterInput names the identity to deregister.
+type DeregisterInput struct {
+	Public string `query:"public" required:"true" doc:"A public user identity of the registration, e.g. sip:+15550100@ims.example.net."`
+	Reject bool   `query:"reject" doc:"true: the phone is told not to register again (event rejected); false: it may (event deactivated)."`
 }
 
 // Metrics writes Prometheus text.
@@ -180,6 +213,10 @@ func (p SCSCF) Metrics(w io.Writer) {
 	one("scscf_as_failed_total", "counter", "Requests to application servers that got no answer in time, or a 408 or 5xx before any provisional response.", "", s.ASFailed)
 	one("scscf_cx_mar_total", "counter", "Multimedia-Auth-Requests sent.", "", s.Cx.MARs)
 	one("scscf_cx_sar_total", "counter", "Server-Assignment-Requests sent.", "", s.Cx.SARs)
+	one("scscf_deregistered_total", "counter", "Registrations ended by the network (RTR or the API).", "", s.Deregistered)
+	one("scscf_profile_updates_total", "counter", "User profiles replaced by the HSS (PPR).", "", s.ProfileUpdates)
+	one("scscf_cx_rtr_total", "counter", "Registration-Termination-Requests received.", "", s.Cx.RTRs)
+	one("scscf_cx_ppr_total", "counter", "Push-Profile-Requests received.", "", s.Cx.PPRs)
 	one("scscf_cx_no_answer_total", "counter", "Cx requests without an answer.", "", s.Cx.NoAnswer)
 	if len(s.Diameter) > 0 {
 		fmt.Fprintf(w, "# HELP scscf_diameter_peer_open Whether the connection is open.\n# TYPE scscf_diameter_peer_open gauge\n")

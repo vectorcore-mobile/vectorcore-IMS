@@ -210,6 +210,18 @@
             "minimum": 0,
             "type": "integer"
           },
+          "pprs": {
+            "description": "Push-Profile-Requests received from the HSS.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rtrs": {
+            "description": "Registration-Termination-Requests received from the HSS.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "sars": {
             "format": "int64",
             "minimum": 0,
@@ -219,7 +231,9 @@
         "required": [
           "mars",
           "sars",
-          "no_answer"
+          "no_answer",
+          "rtrs",
+          "pprs"
         ],
         "type": "object"
       },
@@ -262,6 +276,10 @@
             "readOnly": true,
             "type": "string"
           },
+          "admin_deregister": {
+            "description": "Whether this API may deregister users (registration.admin_deregister).",
+            "type": "boolean"
+          },
           "as_failed": {
             "description": "Requests to application servers that got no answer in time, or a 408 or 5xx before any provisional response.",
             "format": "int64",
@@ -292,6 +310,12 @@
           "cx": {
             "$ref": "#/components/schemas/SCSCFCx"
           },
+          "deregistered": {
+            "description": "Registrations ended by the network: by the HSS (RTR) or through this API.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "diameter": {
             "items": {
               "$ref": "#/components/schemas/DiameterPeer"
@@ -310,6 +334,12 @@
           },
           "notify_failed": {
             "description": "Reg event NOTIFY requests with no answer or a failure response.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "profile_updates": {
+            "description": "User profiles replaced by the HSS (PPR).",
             "format": "int64",
             "minimum": 0,
             "type": "integer"
@@ -401,6 +431,9 @@
           "subscribes",
           "notifies",
           "notify_failed",
+          "deregistered",
+          "profile_updates",
+          "admin_deregister",
           "cx",
           "diameter"
         ],
@@ -567,6 +600,49 @@
       }
     },
     "/api/v1/registrations": {
+      "delete": {
+        "description": "Deregisters a public user identity and its implicit set (TS 24.229 §5.4.1.5): the phone and P-CSCF get a reg event NOTIFY, application servers a third-party REGISTER, the HSS an SAR ADMINISTRATIVE_DEREGISTRATION. Only when registration.admin_deregister is true.",
+        "operationId": "delete-api-v1-registrations",
+        "parameters": [
+          {
+            "description": "A public user identity of the registration, e.g. sip:+15550100@ims.example.net.",
+            "explode": false,
+            "in": "query",
+            "name": "public",
+            "required": true,
+            "schema": {
+              "description": "A public user identity of the registration, e.g. sip:+15550100@ims.example.net.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "true: the phone is told not to register again (event rejected); false: it may (event deactivated).",
+            "explode": false,
+            "in": "query",
+            "name": "reject",
+            "schema": {
+              "description": "true: the phone is told not to register again (event rejected); false: it may (event deactivated).",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete API v1 registrations"
+      },
       "get": {
         "description": "Registered public user identities.",
         "operationId": "list-api-v1-registrations",

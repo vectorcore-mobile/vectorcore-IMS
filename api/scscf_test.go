@@ -30,3 +30,22 @@ func TestSCSCFRoutes(t *testing.T) {
 		}
 	}
 }
+
+// DELETE /registrations needs the public query parameter.
+func TestSCSCFDeregisterRoute(t *testing.T) {
+	p := SCSCF{Version: "test"}
+	h, _ := mgmt.New(mgmt.Options{Title: "t", Version: "1", Metrics: p.Metrics, Register: p.Register})
+	for _, c := range []struct {
+		path string
+		code int
+	}{
+		{"/api/v1/registrations", 422},
+		{"/api/v1/registrations?public=tel:%2B15550100", 503},
+	} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("DELETE", c.path, nil))
+		if w.Code != c.code {
+			t.Errorf("%s: %d %q", c.path, w.Code, w.Body)
+		}
+	}
+}

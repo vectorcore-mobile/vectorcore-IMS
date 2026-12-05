@@ -98,6 +98,11 @@ registration:
   max_expires: 3600s
   default_expires: 3600s   # a REGISTER with no expiration (RFC 3261 10.3); min..max
   auth_wait: 4m            # timer reg-await-auth (TS 24.229 table 7.8.1: 4 minutes)
+  # true: the management API (and the web UI's Users page) may deregister a user
+  # (TS 24.229 5.4.1.5: the phone, the P-CSCF and the application servers are told,
+  # the HSS gets an SAR ADMINISTRATIVE_DEREGISTRATION). The API has no login yet,
+  # so leave it false where the API port is reachable by others.
+  admin_deregister: false
 
 cx:
   answer_timeout: 5s       # wait for the HSS; less than 64 x transactions.t1

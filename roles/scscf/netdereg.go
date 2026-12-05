@@ -1,0 +1,258 @@
+package scscf
+
+import (
+	"errors"
+	"slices"
+
+	"vectorcore-ims/internal/cx"
+	"vectorcore-ims/internal/diameter/codec"
+)
+
+// Network-initiated deregistration (TS 24.229 §5.4.1.5): by the HSS (RTR,
+// TS 29.228 §6.1.3) or by the operator through the management API (an
+// "internal event in the S-CSCF", NOTE 1). And the user profile update from
+// the HSS (PPR, TS 29.228 §6.2.2).
+//
+// Not yet:
+//   - OPEN: §5.4.1.5, §5.4.5.1.2 — sessions are not released before the
+//     deregistration: the S-CSCF keeps no state per dialog (see routing.go).
+//   - OPEN: TS 29.228 table 6.1.3.1 — Reason-Info is "intended to be
+//     forwarded to the user"; the reg event document has no place for it, so
+//     it is only logged (operator decision 2026-12-05).
+//   - Emergency registrations are not served by this S-CSCF, so an RTA never
+//     carries Identity-with-Emergency-Registration (TS 29.228 §6.1.3.1).
+
+// ErrNotRegistered means the public identity has no registration here.
+var ErrNotRegistered = errors.New("not registered")
+
+// ErrNotAllowed means registration.admin_deregister is off.
+var ErrNotAllowed = errors.New("deregistration through the API is turned off")
+
+// Terminate is the S-CSCF side of an RTR.
+func (s *SCSCF) Terminate(t cx.Termination) cx.TerminationAnswer {
+	ok := cx.TerminationAnswer{Result: cx.Result{Code: codec.DiameterSuccess}}
+	s.log.Info("deregistration by the HSS", "private", t.Private, "associated", t.Associated, "public", t.Public,
+		"reason", t.Reason.String(), "info", t.Info)
+	event, quiet := "", false
+	switch t.Reason {
+	case cx.PermanentTermination:
+		// "no other S-CSCF can be assigned": the UE is not expected to
+		// register again (§5.4.1.5 4) b) i): "rejected"). Operator decision
+		// 2026-12-05.
+		event = "rejected"
+	case cx.ServerChange:
+		// TS 29.228 §6.1.3.1 — "the user is asked to re-register to all
+		// existing registrations": "deactivated" (§5.4.1.5 4) b) i)).
+		event = "deactivated"
+	case cx.NewServerAssigned:
+		// TS 29.228 §6.1.3.1 — "remove all information for all of the Public
+		// Identities indicated in the request".
+		// OPEN: §5.4.1.5 asks for a NOTIFY on any network-initiated
+		// deregistration, but the user is already registered at the new
+		// S-CSCF; a NOTIFY "terminated" through the P-CSCF would end that
+		// registration too. Removed without NOTIFY or third-party REGISTER
+		// (operator decision 2026-12-05).
+		quiet = true
+	case cx.RemoveSCSCF:
+		// TS 29.228 §6.1.3.1 — only for unregistered identities. We keep no
+		// state for unregistered users, so there is nothing to remove.
+		// OPEN: a REMOVE_S-CSCF naming a registered identity is not covered;
+		// it is left registered.
+		return ok
+	default:
+		// TS 29.229 §6.3.17 defines only these four values.
+		s.log.Warn("RTR with an unknown reason code ignored", "reason", uint32(t.Reason))
+		return cx.TerminationAnswer{Result: cx.Result{Code: codec.DiameterUnableToComply}}
+	}
+	privates := append([]string{t.Private}, t.Associated...)
+	for _, p := range privates {
+		s.mu.Lock()
+		sub := s.subs[p]
+		s.mu.Unlock()
+		if sub == nil {
+			// OPEN: TS 29.228 §6.1.3 gives no result for a private identity the
+			// S-CSCF does not know; success, as there is nothing left to
+			// deregister (operator decision 2026-12-05).
+			continue
+		}
+		sub.mu.Lock()
+		if sub.gone {
+			sub.mu.Unlock()
+			continue
+		}
+		if n := s.netDeregister(sub, t.Public, event, quiet, false); n > 0 && p != t.Private {
+			ok.Deregistered = append(ok.Deregistered, p)
+		}
+		s.release(sub)
+	}
+	return ok
+}
+
+// Deregister ends the registration of a public identity on the operator's
+// request: §5.4.1.5 with the HSS told by SAR ADMINISTRATIVE_DEREGISTRATION
+// (TS 29.228 table 6.1.2.1). reregister chooses the <contact> event:
+// "deactivated" (the UE may register again) or "rejected".
+func (s *SCSCF) Deregister(public string, reregister bool) error {
+	if !s.set.AdminDeregister {
+		return ErrNotAllowed
+	}
+	private := s.privateOf(canonical(public))
+	if private == "" {
+		return ErrNotRegistered
+	}
+	s.mu.Lock()
+	sub := s.subs[private]
+	s.mu.Unlock()
+	if sub == nil {
+		return ErrNotRegistered
+	}
+	sub.mu.Lock()
+	defer s.release(sub)
+	if sub.gone {
+		return ErrNotRegistered
+	}
+	event := "rejected"
+	if reregister {
+		event = "deactivated"
+	}
+	if s.netDeregister(sub, []string{public}, event, false, true) == 0 {
+		return ErrNotRegistered
+	}
+	return nil
+}
+
+// netDeregister removes the registrations of the user that hold one of the
+// public identities (none: every registration), and returns how many. Each
+// registration goes with its implicit set (§5.4.1.5: "the public user
+// identity and its associated set of implicitly registered public user
+// identities"). Unless quiet, the subscribers get a NOTIFY (§5.4.1.5 1) to
+// 4)) and the application servers a third-party REGISTER with expiration
+// zero (§5.4.1.5, §5.4.1.7). sar tells the HSS (an internal event only: for
+// an RTR the HSS has already changed the state). Caller holds sub.mu.
+func (s *SCSCF) netDeregister(sub *subscriber, public []string, event string, quiet, sar bool) int {
+	var regs []*registration
+	for _, reg := range sub.regs {
+		if len(public) == 0 || reg.holds(public) {
+			regs = append(regs, reg)
+		}
+	}
+	if sub.auth != nil && (len(public) == 0 || slices.ContainsFunc(public, func(p string) bool { return sameID(p, sub.auth.public) })) {
+		s.stopAuth(sub) // TS 29.228 §6.1.3.1 — "remove all the information"
+	}
+	if len(regs) == 0 {
+		return 0
+	}
+	var changes []change
+	for _, reg := range regs {
+		gone := append([]*binding(nil), reg.bindings...)
+		reg.stop()
+		delete(sub.regs, reg.public)
+		changes = append(changes, change{reg: reg, gone: gone, event: event})
+		s.Counters.Deregistered.Add(1)
+		s.log.Info("deregistered by the network", "public", reg.public, "contacts", len(gone), "event", event, "quiet", quiet)
+		if sar {
+			s.assign(sub, []string{reg.public}, cx.AdministrativeDereg)
+		}
+	}
+	s.reindex(sub)
+	if quiet {
+		if !sub.active() {
+			for _, w := range append([]*watch(nil), sub.watches...) {
+				s.drop(w)
+			}
+		}
+		return len(regs)
+	}
+	s.notifyAll(sub, changes)
+	for _, reg := range regs {
+		if reg.last != nil {
+			go s.sendAS(s.notifyAS(sub, reg, reg.last, nil, cx.DeRegistrationType, 0, false))
+		}
+	}
+	return len(regs)
+}
+
+// holds reports whether one of the identities is in the registration's
+// implicit set.
+func (r *registration) holds(ids []string) bool {
+	for _, id := range ids {
+		if sameID(id, r.public) {
+			return true
+		}
+		for _, sv := range r.services {
+			for _, x := range sv.ids {
+				if sameID(id, x.Identity) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// Push is the S-CSCF side of a PPR (TS 29.228 §6.2.2.1).
+func (s *SCSCF) Push(p cx.Push) cx.Result {
+	unknown := cx.Result{Code: cx.UserUnknown, Experimental: true}
+	s.mu.Lock()
+	sub := s.subs[p.Private]
+	s.mu.Unlock()
+	if sub == nil {
+		return unknown // table 6.2.2.1.1 — "the Private Identity is not found"
+	}
+	sub.mu.Lock()
+	defer s.release(sub)
+	if sub.gone || len(sub.regs) == 0 {
+		return unknown
+	}
+	s.log.Info("user profile update from the HSS", "private", p.Private, "user_data", p.UserData != nil,
+		"charging", p.Charging, "auth_data", p.SIPAuth)
+	// OPEN: Charging-Information is not kept (see routing.go,
+	// P-Charging-Function-Addresses); SIP Digest is not supported, so a
+	// SIP-Auth-Data-Item has no use. Both are accepted and ignored.
+	if p.UserData == nil {
+		return cx.Result{Code: codec.DiameterSuccess}
+	}
+	profile, err := cx.ParseProfile(p.UserData)
+	if err != nil {
+		// Table 6.2.2.1.1 — "not recognised or supported"; the data in use is
+		// kept (§6.2.2.1: "shall not overwrite").
+		s.log.Warn("user profile update refused", "private", p.Private, "error", err)
+		return cx.Result{Code: cx.NotSupportedData, Experimental: true}
+	}
+	services, err := compile(profile)
+	if err != nil {
+		s.log.Warn("user profile update refused", "private", p.Private, "error", err)
+		return cx.Result{Code: cx.NotSupportedData, Experimental: true}
+	}
+	var ids []string
+	for _, sv := range profile.Services {
+		for _, id := range sv.Identities {
+			ids = append(ids, id.Identity)
+		}
+	}
+	n := 0
+	for _, reg := range sub.regs {
+		// §6.2.2.1 — "for the Public Identities indicated in the User profile".
+		if !reg.holds(ids) {
+			continue
+		}
+		reg.profile, reg.associated, reg.services = profile, associated(profile), services
+		n++
+	}
+	if n == 0 {
+		// The profile names none of this user's registered identities.
+		return unknown
+	}
+	s.Counters.ProfileUpdates.Add(1)
+	// OPEN: TS 24.229 says nothing of a reg event NOTIFY or third-party
+	// REGISTER after a profile update; none is sent. A change of the implicit
+	// set or of barring shows in the next NOTIFY.
+	s.reindex(sub)
+	return cx.Result{Code: codec.DiameterSuccess}
+}
+
+// sameID compares two public identities in their Cx form (sip: or tel:).
+func sameID(a, b string) bool {
+	x := canonical(a)
+	return x != "" && x == canonical(b)
+}

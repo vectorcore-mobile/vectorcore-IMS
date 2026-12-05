@@ -75,6 +75,9 @@ type Settings struct {
 	// (TS 24.229 §5.4.3.2 step 5 b), §5.4.3.3 step 4 c): "If required by
 	// operator policy").
 	ServedUserParams bool
+	// AdminDeregister lets the management API deregister a user
+	// (TS 24.229 §5.4.1.5 NOTE 1: an internal event in the S-CSCF).
+	AdminDeregister bool
 }
 
 // Validate reports every problem at once.
@@ -142,6 +145,10 @@ type Counters struct {
 	Subscribes   atomic.Uint64
 	Notifies     atomic.Uint64
 	NotifyFailed atomic.Uint64
+	// Deregistered counts registrations ended by the network (RTR or the
+	// API); ProfileUpdates the user profiles replaced by a PPR.
+	Deregistered   atomic.Uint64
+	ProfileUpdates atomic.Uint64
 }
 
 // SCSCF is the S-CSCF.

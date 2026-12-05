@@ -111,6 +111,8 @@ function SCSCFOverview({ s }: { s: SCSCFStatus }) {
     ["Reg event SUBSCRIBE received", s.subscribes],
     ["Reg event NOTIFY sent", s.notifies],
     ["Reg event NOTIFY failed", s.notify_failed],
+    ["Deregistered by the network (HSS or here)", s.deregistered],
+    ["Profiles updated by the HSS", s.profile_updates],
     ["UDP messages", s.sip.udp_messages],
     ["TCP messages", s.sip.tcp_messages],
     ["Messages refused", s.sip.parse_errors],
@@ -119,9 +121,20 @@ function SCSCFOverview({ s }: { s: SCSCFStatus }) {
     ["Authentication queries (MAR)", s.cx.mars],
     ["Server assignments (SAR)", s.cx.sars],
     ["Queries the HSS did not answer", s.cx.no_answer],
+    ["Deregistrations from the HSS (RTR)", s.cx.rtrs],
+    ["Profile pushes from the HSS (PPR)", s.cx.pprs],
     ...s.diameter.map((d): [string, string] => [`Diameter ${d.name} (${d.transport})`, d.state]),
   ];
   return <Rows rows={rows} />;
+}
+
+async function deregister(pub: string, reject: boolean): Promise<void> {
+  const q = new URLSearchParams({ public: pub, reject: String(reject) });
+  const r = await fetch(`/api/v1/registrations?${q}`, { method: "DELETE" });
+  if (!r.ok) {
+    const body = await r.json().catch(() => null);
+    throw new Error(body?.detail ?? `Server answered ${r.status}`);
+  }
 }
 
 async function getUsers(): Promise<SCSCFUser[]> {
@@ -130,8 +143,22 @@ async function getUsers(): Promise<SCSCFUser[]> {
   return r.json();
 }
 
-function Users() {
-  const { data, error } = useQuery({ queryKey: ["users"], queryFn: getUsers, refetchInterval: 5000 });
+function Users({ allowDeregister }: { allowDeregister: boolean }) {
+  const { data, error, refetch } = useQuery({ queryKey: ["users"], queryFn: getUsers, refetchInterval: 5000 });
+  const [failed, setFailed] = useState("");
+  const act = async (pub: string, reject: boolean) => {
+    const what = reject
+      ? `Deregister ${pub} and tell the phone not to register again?`
+      : `Deregister ${pub}? The phone may register again at once.`;
+    if (!window.confirm(what)) return;
+    try {
+      await deregister(pub, reject);
+      setFailed("");
+    } catch (e) {
+      setFailed(`Cannot deregister ${pub}: ${(e as Error).message}`);
+    }
+    refetch();
+  };
   if (error) return <p role="alert">Cannot read the registrations: {error.message}</p>;
   if (!data) return null;
   if (data.length === 0) return <p>No users are registered.</p>;
@@ -141,6 +168,7 @@ function Users() {
       <p>
         {data.length} registered public identities for {subs} {subs === 1 ? "subscriber" : "subscribers"}.
       </p>
+      {failed && <p role="alert">{failed}</p>}
       <table>
         <thead>
           <tr>
@@ -152,6 +180,7 @@ function Users() {
             <th>Expires</th>
             <th>Application servers</th>
             <th>Reg event</th>
+            {allowDeregister && <th>Deregister</th>}
           </tr>
         </thead>
         <tbody>
@@ -179,6 +208,12 @@ function Users() {
                   : "–"}
               </td>
               <td>{u.watches}</td>
+              {allowDeregister && (
+                <td>
+                  <button onClick={() => act(u.public, false)}>Deregister</button>{" "}
+                  <button onClick={() => act(u.public, true)}>Reject</button>
+                </td>
+              )}
             </tr>
           ))}
         </tbody>
@@ -439,7 +474,7 @@ function App() {
                 )
               }
             />
-            {data.role === "scscf" && <Route path="/users" element={<Users />} />}
+            {data.role === "scscf" && <Route path="/users" element={<Users allowDeregister={data.admin_deregister} />} />}
             {data.role === "pcscf" && <Route path="/phones" element={<Phones />} />}
             {data.role === "pcscf" && <Route path="/calls" element={<Calls />} />}
             <Route path="/logs" element={<Logs />} />

@@ -128,6 +128,7 @@ func run(path string, debug bool) error {
 	diaCtx, diaStop := context.WithCancel(context.Background())
 	defer diaStop()
 	diaDone := make(chan struct{})
+	hss.Serve(core) // RTR and PPR from the HSS, once SIP is wired
 	go func() { pool.Start(diaCtx); close(diaDone) }()
 	sipServer.Start(wire)
 
