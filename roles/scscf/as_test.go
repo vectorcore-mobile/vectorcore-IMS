@@ -83,7 +83,7 @@ func TestASOriginating(t *testing.T) {
 		m := fwd[0].m
 		token := odiOf(t, m)
 		if want := "<sip:203.0.113.60:5060;lr>, <sip:scscf.ims.example.net:6060;lr;orig;odi=" + token + ">"; strings.Join(must(m.List("Route")), ", ") != want ||
-			m.Get("P-Served-User") != "<sip:+15550100@ims.example.net>" || m.RequestURI != "tel:+15550199" ||
+			m.Get("P-Served-User") != "<sip:+15550100@ims.example.net>;sescase=orig;regstate=reg" || m.RequestURI != "tel:+15550199" ||
 			m.Get("Record-Route") != "<sip:scscf.ims.example.net:6060;lr;leg=orig>" ||
 			!strings.Contains(m.Get("P-Charging-Vector"), "access-network-charging-info") {
 			t.Errorf("to the first AS: %s", m.Bytes())
@@ -208,7 +208,7 @@ func TestASTerminating(t *testing.T) {
 		m := fwd[0].m
 		token := odiOf(t, m)
 		if want := "<sip:203.0.113.60:5060;lr>, <sip:scscf.ims.example.net:6060;lr;odi=" + token + ">"; strings.Join(must(m.List("Route")), ", ") != want ||
-			m.Get("P-Served-User") != "<tel:+15550100>" || m.Get("P-Called-Party-ID") != "" ||
+			m.Get("P-Served-User") != "<tel:+15550100>;sescase=term;regstate=reg" || m.Get("P-Called-Party-ID") != "" ||
 			m.Get("Record-Route") != "<sip:scscf.ims.example.net:6060;lr;leg=term>" {
 			t.Errorf("to the AS: %s", m.Bytes())
 		}
@@ -260,3 +260,23 @@ func TestASUnknownToken(t *testing.T) {
 }
 
 func must(v []string, _ error) []string { return v }
+
+// isc.record_route and isc.served_user_params off: no Record-Route toward
+// the AS and a bare P-Served-User (TS 24.229 §5.4.3.2 steps 5 b), 13 b)).
+func TestASPolicyOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.s.set.RecordRouteAS, r.s.set.ServedUserParams = false, false
+		r.h.data = asProfile("0")
+		sr := r.registered("c1", ue).Get("Service-Route")
+		r.requests()
+		fwd, _ := r.deliver(pcscf, r.invite("tel:+15550199", sr, "<sip:+15550100@ims.example.net>"))
+		if len(fwd) != 1 || fwd[0].dest.Addr != as1 {
+			t.Fatalf("forwarded %v", fwd)
+		}
+		m := fwd[0].m
+		if m.Get("P-Served-User") != "<sip:+15550100@ims.example.net>" || strings.Contains(m.Get("Record-Route"), "scscf.ims.example.net") {
+			t.Errorf("to the AS: %s", m.Bytes())
+		}
+	})
+}

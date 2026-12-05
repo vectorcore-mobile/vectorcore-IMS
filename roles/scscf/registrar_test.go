@@ -166,7 +166,7 @@ func settings() Settings {
 	return Settings{Addr: self, Name: "sip:scscf.ims.example.net:6060", Realm: realm, MinExpires: 60 * time.Second,
 		MaxExpires: 3600 * time.Second, DefaultExpires: 600 * time.Second, AuthWait: 4 * time.Minute,
 		Timers: timers, DNSTimeout: time.Second, TrustAS: true, RegEventMaxExpires: 86400 * time.Second,
-		TimerC: 181 * time.Second, ASWait: 2 * time.Second, Trusted: []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")},
+		TimerC: 181 * time.Second, ASWait: 2 * time.Second, RecordRouteAS: true, ServedUserParams: true, Trusted: []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")},
 		Routing: Routing{ICSCF: "sip:198.51.100.20:5060", HomeDomains: []string{"ims.example.net"},
 			Static: []staticRule{{match: regexp.MustCompilePOSIX(`^\+1555`), uri: "sip:{number}@ims.example.net"}}}}
 }

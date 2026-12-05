@@ -14,9 +14,9 @@ import (
 // §5.4.3.3 steps 1 to 4, §5.4.3.4, and what follows when an AS fails.
 //
 // Not yet:
-//   - OPEN: §5.4.3.2 step 5 b), §5.4.3.3 step 4 c) — the "sescase" and
-//     "regstate" parameters of P-Served-User are "required by operator
-//     policy"; none is configured, so they are not sent.
+//   - OPEN: §5.4.3.2 step 5 b) — "orig-cdiv" (RFC 8498) and
+//     regstate=unreg are not sent: the Originating_CDIV and unregistered
+//     session cases are not run yet.
 //   - OPEN: §5.4.3.2 step 5 d), §5.4.3.3 step 4 d) — no type 3 "orig-ioi"
 //     value is configured (see routing.go).
 //   - OPEN: §5.4.3.3 step 3 b) — a terminating request an AS retargeted is
@@ -169,7 +169,7 @@ func (s *SCSCF) toAS(m *sip.Message, ch *chain, as cx.ApplicationServer, rest fu
 	u, err := sip.ParseURI(as.Name)
 	if err == nil && u.IsSIP() {
 		// Step 5 b), step 4 c) — we support P-Served-User (RFC 5502).
-		m.Set("P-Served-User", "<"+ch.served+">")
+		m.Set("P-Served-User", s.servedUser(ch))
 		if ch.session == cx.OriginatingRegistered && !s.set.TrustAS {
 			// Step 5 c) — an AS outside the trust domain.
 			m.Set("P-Charging-Vector", withoutParams(m.Get("P-Charging-Vector"), "access-network-charging-info"))
@@ -208,12 +208,14 @@ func (s *SCSCF) toAS(m *sip.Message, ch *chain, as cx.ApplicationServer, rest fu
 	rr := ""
 	if dialogCreating(m.Method) && m.Method != "SUBSCRIBE" {
 		// Step 13 b) (and §5.4.3.3 step 13) — to an AS in the trust domain,
-		// "based on operator policy".
-		// OPEN: no policy is configured; the request is record-routed, so that
-		// requests in the dialog pass the S-CSCF (to be confirmed by the
-		// operator). An AS outside the trust domain and SUBSCRIBE are not
-		// decided either (SUBSCRIBE as in routing.go).
-		rr = s.leg(ch)
+		// "based on operator policy": isc.record_route (operator decision
+		// 2026-12-05: on, so that requests in the dialog pass the S-CSCF).
+		// OPEN: the spec lets the policy use anything an iFC can match;
+		// one switch for all is built. An AS outside the trust domain and
+		// SUBSCRIBE are not decided (SUBSCRIBE as in routing.go).
+		if s.set.RecordRouteAS {
+			rr = s.leg(ch)
+		}
 	}
 	return proxy.Decision{Hops: hops, RecordRoute: rr, OnDone: func() { s.dropVisit(v) },
 		Recover: func(last *sip.Message, heard bool) (*sip.Message, proxy.Decision, bool) {
@@ -294,6 +296,21 @@ func (s *SCSCF) asDests(ch *chain, name string, u sip.URI) []transport.Dest {
 		}
 	}
 	return s.resolve(u)
+}
+
+// servedUser is the P-Served-User value. With isc.served_user_params, the
+// session case parameters of RFC 5502 §6 (TS 24.229 §5.4.3.2 step 5 b),
+// §5.4.3.3 step 4 c)): only the registered cases are run, so regstate is
+// always "reg".
+func (s *SCSCF) servedUser(ch *chain) string {
+	v := "<" + ch.served + ">"
+	if !s.set.ServedUserParams {
+		return v
+	}
+	if ch.session == cx.TerminatingRegistered {
+		return v + ";sescase=term;regstate=reg"
+	}
+	return v + ";sescase=orig;regstate=reg"
 }
 
 func caseName(session int) string {

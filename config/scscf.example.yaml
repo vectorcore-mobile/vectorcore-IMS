@@ -83,6 +83,13 @@ isc:
   # leaves the value to the operator; there is no default. Must be less than
   # 64 times transactions.t1.
   as_response_timeout: 2s
+  # Record-route requests sent to application servers, so that later requests in
+  # the dialog (ACK, re-INVITE, BYE) pass the S-CSCF (TS 24.229 5.4.3.2 step 13 b):
+  # operator policy). Needed for session release and charging.
+  record_route: true
+  # Add sescase (orig/term) and regstate to P-Served-User, so the AS can tell the
+  # caller's side from the called side (TS 24.229 5.4.3.2 step 5 b), RFC 5502).
+  served_user_params: true
 
 registration:
   # TS 24.229 5.4.1.1: the operator sets the minimum and maximum. Shorter gets 423

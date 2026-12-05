@@ -67,6 +67,14 @@ type Settings struct {
 	// §5.4.3.2, §5.4.3.3: "fails to receive a SIP response within a
 	// configurable time").
 	ASWait time.Duration
+	// RecordRouteAS keeps the S-CSCF in dialogs created through an AS
+	// (TS 24.229 §5.4.3.2 step 13 b), §5.4.3.3 step 13: "based on operator
+	// policy").
+	RecordRouteAS bool
+	// ServedUserParams adds "sescase" and "regstate" to P-Served-User
+	// (TS 24.229 §5.4.3.2 step 5 b), §5.4.3.3 step 4 c): "If required by
+	// operator policy").
+	ServedUserParams bool
 }
 
 // Validate reports every problem at once.

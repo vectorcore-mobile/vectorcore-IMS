@@ -34,8 +34,10 @@ type Config struct {
 		MaxExpires config.Duration `yaml:"max_expires"`
 	} `yaml:"reg_event"`
 	ISC struct {
-		TrustDomain     *bool           `yaml:"trust_domain"`
-		ResponseTimeout config.Duration `yaml:"as_response_timeout"`
+		TrustDomain      *bool           `yaml:"trust_domain"`
+		ResponseTimeout  config.Duration `yaml:"as_response_timeout"`
+		RecordRoute      *bool           `yaml:"record_route"`
+		ServedUserParams *bool           `yaml:"served_user_params"`
 	} `yaml:"isc"`
 	Registration struct {
 		MinExpires     config.Duration `yaml:"min_expires"`
@@ -73,6 +75,14 @@ func (c *Config) Settings() (Settings, error) {
 	}
 	s.TrustAS = *c.ISC.TrustDomain
 	s.ASWait = time.Duration(c.ISC.ResponseTimeout)
+	if c.ISC.RecordRoute == nil {
+		return s, errors.New("isc.record_route is required")
+	}
+	s.RecordRouteAS = *c.ISC.RecordRoute
+	if c.ISC.ServedUserParams == nil {
+		return s, errors.New("isc.served_user_params is required")
+	}
+	s.ServedUserParams = *c.ISC.ServedUserParams
 	if s.Addr, err = netip.ParseAddrPort(c.SIP.Listen); err != nil {
 		return s, fmt.Errorf("sip.listen: %w", err)
 	}
