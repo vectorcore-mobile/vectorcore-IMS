@@ -87,6 +87,12 @@ type Config struct {
 		Limit   int             `yaml:"limit"`
 		Ban     config.Duration `yaml:"ban"`
 	} `yaml:"flood"`
+	// TS 24.229 §5.2.7.2, §5.2.7.3 — calls are refreshed (RFC 4028), so that a
+	// call whose BYE never came is not held for good.
+	SessionTimer struct {
+		Enabled  *bool           `yaml:"enabled"`
+		Interval config.Duration `yaml:"interval"`
+	} `yaml:"session_timer"`
 	Emergency struct {
 		Enabled          *bool             `yaml:"enabled"`
 		Unregistered     *bool             `yaml:"unregistered"`
@@ -215,6 +221,9 @@ func (c *Config) Settings() (Settings, error) {
 	if c.Rx.ReleaseWait != nil {
 		s.RxReleaseWait = time.Duration(*c.Rx.ReleaseWait)
 	}
+	if t := c.SessionTimer; t.Enabled != nil && *t.Enabled {
+		s.SessionInterval = time.Duration(t.Interval)
+	}
 	var err error
 	if s.Addr, err = netip.ParseAddrPort(c.SIP.Listen); err != nil {
 		return s, fmt.Errorf("sip.listen: %w", err)
@@ -286,6 +295,9 @@ func (c *Config) Validate() error {
 	}
 	if f := c.Flood; f.Enabled == nil || *f.Enabled && (f.Window <= 0 || f.Limit < 1 || f.Ban <= 0) {
 		errs = append(errs, errors.New("flood.enabled is required; when true, flood.window, flood.limit and flood.ban must be positive"))
+	}
+	if t := c.SessionTimer; t.Enabled == nil || *t.Enabled && t.Interval <= 0 {
+		errs = append(errs, errors.New("session_timer.enabled is required; when true, session_timer.interval must be set"))
 	}
 	e := c.Emergency
 	if e.Enabled == nil || e.Unregistered == nil || e.Reject.Contact == nil || e.Reject.Action == nil || e.Enabled != nil && *e.Enabled && e.ResourcePriority == nil {

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"vectorcore-ims/internal/config"
 )
@@ -45,6 +46,21 @@ func TestExampleConfig(t *testing.T) {
 			t.Errorf("flood %v: %v %+v", on, err, set.Flood)
 		}
 	}
+	for _, on := range []bool{true, false} {
+		y := s
+		if !on {
+			y = strings.Replace(s, "  enabled: true\n  # longest session", "  enabled: false\n  # longest session", 1)
+		}
+		p := filepath.Join(t.TempDir(), "s.yaml")
+		_ = os.WriteFile(p, []byte(y), 0o600)
+		var c Config
+		if err := config.Load(p, &c); err != nil {
+			t.Fatalf("session timer %v: %v", on, err)
+		}
+		if set, err := c.Settings(); err != nil || (set.SessionInterval == 30*time.Minute) != on || !on && set.SessionInterval != 0 {
+			t.Errorf("session timer %v: %v %v", on, err, set.SessionInterval)
+		}
+	}
 	if err := load(strings.Replace(s, "127.0.0.1:8080", "0.0.0.0:8080", 1)); err != nil {
 		t.Errorf("API on every address: %v", err)
 	}
@@ -70,6 +86,10 @@ func TestExampleConfig(t *testing.T) {
 		"no sos enabled":  strings.Replace(s, "emergency calls (TS 24.229 5.2.10)\n  enabled: true", "x", 1),
 		"no sos guests":   strings.Replace(s, "  unregistered: false", "", 1),
 		"unknown field":   s + "\nextra: 1\n",
+		"session short":   strings.Replace(s, "interval: 1800s", "interval: 60s", 1),
+		"session ms":      strings.Replace(s, "interval: 1800s", "interval: 1800500ms", 1),
+		"session none":    strings.Replace(s, "interval: 1800s", "interval: 0s", 1),
+		"session enabled": strings.Replace(s, "  enabled: true\n  # longest session", "  # longest session", 1),
 		"bad API":         strings.Replace(s, "127.0.0.1:8080", "nowhere", 1),
 		"bad duration":    strings.Replace(s, "shutdown_timeout: 5s", "shutdown_timeout: 5", 1),
 		"no rx":           strings.Replace(s, "bearer\n  enabled: true", "bearer", 1),

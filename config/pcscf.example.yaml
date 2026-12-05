@@ -79,6 +79,14 @@ flood:                     # new requests (no To tag) per source address; core s
   window: 2s               # counting window   (our Kamailio's pike: sampling_time_unit 2)
   limit: 16                # requests allowed per window; one more bans (pike: reqs_density_per_unit 16)
   ban: 5m                  # banned sources are dropped without an answer, emergency included (ipban: 300 s)
+session_timer:             # calls must be refreshed (RFC 4028; TS 24.229 5.2.7.2, 5.2.7.3, 5.2.8.3)
+  # true: a call that is not refreshed in time is ended here, with its Rx session and
+  # media, without a BYE (RFC 4028 8.3). That clears a call whose BYE never reached us.
+  # Works only when at least one of the two sides supports session timers.
+  enabled: true
+  # longest session interval we accept; a longer Session-Expires is lowered to this.
+  # Phones refresh at half of it. RFC 4028 4: at least 90s; 1800s is recommended.
+  interval: 1800s
 emergency:                 # emergency calls (TS 24.229 5.2.10)
   enabled: true            # false: emergency calls get a 380 answer, so the phone tries another way
   # true: phones that are not registered (no SIM, not signed in) may make emergency calls

@@ -287,6 +287,7 @@ type leg struct {
 	// For a BYE from here: both sides as name-addr with tag, and the target.
 	local, remote, contact string
 	confirmed              bool
+	session                *time.Timer // RFC 4028 session expiration; nil when none
 }
 
 // addDialog reports false if the registration has ended.
@@ -322,6 +323,11 @@ func (s *store) removeDialog(d *dialog, why string) {
 	}
 	if d.limit != nil {
 		d.limit.Stop()
+	}
+	for _, l := range d.legs {
+		if l.session != nil {
+			l.session.Stop()
+		}
 	}
 	if d.media != nil {
 		d.media.end()
@@ -430,11 +436,19 @@ func (s *store) routes(d *dialog, tag string) ([]string, bool) {
 func (s *store) endLeg(d *dialog, tag string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.dropLeg(d, tag, "finished")
+}
+
+// dropLeg is endLeg with the reason the dialog ends. Caller holds mu.
+func (s *store) dropLeg(d *dialog, tag, why string) {
+	if l := d.legs[tag]; l != nil && l.session != nil {
+		l.session.Stop()
+	}
 	delete(d.legs, tag)
 	for _, l := range d.legs {
 		if l.confirmed || !d.answers {
 			return
 		}
 	}
-	s.removeDialog(d, "finished")
+	s.removeDialog(d, why)
 }

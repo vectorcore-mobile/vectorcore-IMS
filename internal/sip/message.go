@@ -53,10 +53,11 @@ var (
 
 const version = "SIP/2.0"
 
-// compact forms: RFC 3261 §7.3.3 and §20.
+// compact forms: RFC 3261 §7.3.3 and §20; "x" is RFC 4028 §4.
 var compact = map[string]string{
 	"i": "Call-ID", "m": "Contact", "e": "Content-Encoding", "l": "Content-Length",
 	"c": "Content-Type", "f": "From", "s": "Subject", "k": "Supported", "t": "To", "v": "Via",
+	"x": "Session-Expires",
 }
 
 // ParseDatagram parses one UDP packet.

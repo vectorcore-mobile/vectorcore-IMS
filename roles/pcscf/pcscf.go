@@ -64,6 +64,9 @@ type Settings struct {
 	Emergency     Emergency
 	// Flood limits new requests per source; nil means no limit.
 	Flood *flood.Config
+	// SessionInterval is the longest session interval we ask for (RFC 4028
+	// §8.1, TS 24.229 §5.2.7.2, §5.2.7.3); 0 asks for no session timer.
+	SessionInterval time.Duration
 }
 
 // Validate reports every problem at once.
@@ -86,6 +89,9 @@ func (s Settings) Validate() error {
 	bad(len(s.Core) == 0, "ims.core needs at least one address")
 	bad(s.DNSTimeout <= 0, "ims.dns_timeout must be positive")
 	bad(s.RouteMismatch != routeReject && s.RouteMismatch != routeReplace, "ims.route_mismatch must be reject or replace")
+	// RFC 4028 §4 — whole seconds (delta-seconds), at least 90.
+	bad(s.SessionInterval != 0 && (s.SessionInterval < sip.MinSessionExpires*time.Second || s.SessionInterval%time.Second != 0),
+		"session_timer.interval must be whole seconds, at least 90s")
 	errs = append(errs, s.Emergency.Validate())
 	// resolve() only sends to listed core servers, and requests from an E-CSCF
 	// must be trusted too.
@@ -616,7 +622,12 @@ func (p *PCSCF) initialFromUE(m *sip.Message, reg *registration) proxy.Decision 
 			}, func(m *sip.Message) []proxy.Hop { return p.toCore(m, proxy.Decision{}).Hops })
 		}
 		inner := dec.OnResponse
-		dec.OnResponse = func(r *sip.Message, local bool) { inner(r, local); toUE(r) }
+		ask := p.askRefresh(m)
+		dec.OnResponse = func(r *sip.Message, local bool) {
+			inner(r, local)
+			toUE(r)
+			p.refreshAnswered(d, tagOf(r, "To"), ask, r, local)
+		}
 	}
 	if sos && reg.guest {
 		// The guest goes when the request is over, unless a dialog holds it.
@@ -787,13 +798,15 @@ func (p *PCSCF) subsequentFromUE(m *sip.Message, token string, reg *registration
 		p.priority(m)
 	}
 	refresh := m.Method == "INVITE" || m.Method == "UPDATE" // RFC 3261 §12.2, RFC 3311 §5.1
-	dec := proxy.Decision{OnDone: p.after(m, d, far), OnResponse: func(r *sip.Message, _ bool) {
+	ask := p.subsequentRefresh(m, d, far)
+	dec := proxy.Decision{OnDone: p.after(m, d, far), OnResponse: func(r *sip.Message, local bool) {
 		if refresh && r.StatusCode >= 200 && r.StatusCode < 300 {
 			p.store.names(d, far, "", "", r.Get("Contact"))
 		}
 		toUE(r)
 		p.swapRecordRoute(r, d, true)
 		p.subscribed(d, r)
+		p.refreshAnswered(d, far, ask, r, local)
 	}}
 	if m.Method == "INVITE" {
 		dec.RecordRoute = p.recordRoute(d, false)
@@ -883,9 +896,11 @@ func (p *PCSCF) initialToUE(m *sip.Message, token string) proxy.Decision {
 		}
 		p.startDialog(d, &dec, func(*sip.Message) []string { return sent }, func(*sip.Message) string { return from })
 		inner := dec.OnResponse
+		ask := p.askRefresh(m)
 		dec.OnResponse = func(r *sip.Message, local bool) {
 			inner(r, local)
 			p.store.names(d, from, "", "", contact)
+			p.refreshAnswered(d, from, ask, r, local)
 		}
 		if d.media != nil && dec.Reject == 0 {
 			d.media.appID = service // TS 29.214 A.1 NOTE 3
@@ -967,6 +982,7 @@ func (p *PCSCF) subsequentToUE(m *sip.Message, token string) proxy.Decision {
 		// The 2xx still has the last word.
 		p.store.setLeg(d, far, list, false)
 	}
+	ask := p.subsequentRefresh(m, d, far)
 	dec := proxy.Decision{OnDone: p.after(m, d, far), Hops: []proxy.Hop{p.ueHop(d.reg)},
 		OnResponse: func(r *sip.Message, local bool) {
 			if local {
@@ -980,6 +996,7 @@ func (p *PCSCF) subsequentToUE(m *sip.Message, token string) proxy.Decision {
 			p.swapRecordRoute(r, d, false)
 			p.subscribed(d, r)
 			p.chargeResponse(r, d.icid, ioi)
+			p.refreshAnswered(d, far, ask, r, local)
 		}}
 	if m.Method == "INVITE" {
 		dec.RecordRoute = p.recordRoute(d, true)
