@@ -47,6 +47,7 @@ IETF documents used so far:
 | RFC 4320 | Non-INVITE responses |
 | RFC 6026 | INVITE transactions and 2xx |
 | RFC 6733 | Diameter base protocol |
-| RFC 3539 | Diameter watchdog |
+| RFC 3539 | Diameter watchdog; REOPEN carries no requests (§3.4.1 [5]) |
 | RFC 4566, 3605, 5761 | Session descriptions |
+| RFC 2045, 2046, 5621 | Multipart bodies: the SDP part next to a location object |
 | RFC 3326 | Reason header |

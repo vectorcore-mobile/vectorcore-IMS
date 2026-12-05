@@ -21,7 +21,8 @@ import (
 type engine struct {
 	mu   sync.Mutex
 	got  []string
-	fail string // command that gets no reply
+	sdp  []string // descriptions received
+	fail string   // command that gets no reply
 	port int
 }
 
@@ -52,6 +53,7 @@ func (e *engine) Exchange(_ context.Context, _ netip.AddrPort, b []byte) ([]byte
 		start--
 	}
 	n, _ := strconv.Atoi(s[start:colon])
+	e.sdp = append(e.sdp, s[i:i+n])
 	e.port += 2
 	body := connRE.ReplaceAllString(s[i:i+n], "c=IN IP4 198.18.9.9")
 	body = rtcpRE.ReplaceAllString(body, "")

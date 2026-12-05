@@ -26,6 +26,7 @@ fuzz:
 	go test -run xxx -fuzz FuzzRestorationIMSI -fuzztime 30s ./roles/pcscf
 	go test -run xxx -fuzz FuzzParse -fuzztime 30s ./internal/sdp
 	go test -run xxx -fuzz FuzzParse -fuzztime 30s ./internal/secagree
+	go test -run xxx -fuzz FuzzParse -fuzztime 30s ./internal/multipart
 	go test -run xxx -fuzz FuzzMerge -fuzztime 30s ./internal/sdp
 	go test -run xxx -fuzz FuzzDecode -fuzztime 30s ./internal/rtpengine
 	go test -run xxx -fuzz FuzzAnswer -fuzztime 30s ./internal/stun

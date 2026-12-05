@@ -15,11 +15,10 @@ import (
 //
 // What happens without a server is local policy (decision 2026-12-04).
 //
-// OPEN: TS 24.229 §6.7.2.1 — what must be done with a description inside a
-// multipart body? It is passed on unchanged, so that media bypasses the server.
-// (2026-12-05: §6.7.2.1 makes no exception for it, and an emergency INVITE with
-// the phone's location is multipart: SDP plus PIDF-LO, §5.1.6.8. Such a call
-// gets no relay and no Rx today. To be decided: handle the SDP part.)
+// A description inside a multipart body is handled like any other (§6.7.2.1
+// makes no exception; an emergency INVITE with the phone's location is SDP plus
+// PIDF-LO, §5.1.6.8). Only the SDP part changes; see sessionPart for the cases
+// still left alone. Operator decision 2026-12-05.
 // OPEN: RFC 3264 §8 — a refused change leaves the session as it was. The ng
 // protocol has no way back, so the server keeps the refused offer. What to send?
 // Encrypted media (an "SAVP" profile: SDES or DTLS-SRTP) does not use the
@@ -78,12 +77,13 @@ func (p *PCSCF) relayed(d *dialog, m *sip.Message, answer, fromUE bool, offerer,
 		plain()
 		return before, nil
 	}
+	desc, put, skip := sessionPart(m)
 	if before == nil {
-		if isSDP(m) {
+		if desc != nil {
 			return nil, errSDP
 		}
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(m.Get("Content-Type"))), "multipart/") {
-			p.log.Warn("multipart body: media does not use rtpengine", "call_id", d.callID)
+		if skip != "" {
+			p.log.Warn("multipart body: media does not use rtpengine", "call_id", d.callID, "why", skip)
 		}
 		return nil, nil
 	}
@@ -107,14 +107,14 @@ func (p *PCSCF) relayed(d *dialog, m *sip.Message, answer, fromUE bool, offerer,
 	}
 	// Repeats are known by the sender's CSeq.
 	out, err := c.relay.Do(rtpengine.Media{Answer: answer, From: offerer, To: other,
-		Trans: m.Get("CSeq") + " " + tagOf(m, "From"), SDP: m.Body}, func(t *rtpengine.Turn) ([]byte, error) {
+		Trans: m.Get("CSeq") + " " + tagOf(m, "From"), SDP: desc}, func(t *rtpengine.Turn) ([]byte, error) {
 		// Only the transport is taken, and codecs for transcoding. rtpengine also
 		// edits the others: 13.2.1.1 removes EVS from an answer with hf-only=1.
 		// TS 24.229 §6.7.2.1 — the address and port come from the IMS-AGW.
 		if !answer {
-			return c.codecs.offer(t, m.Body, before, offerer, other, p.set.Transcode)
+			return c.codecs.offer(t, desc, before, offerer, other, p.set.Transcode)
 		}
-		out, used, err := c.codecs.answer(t, m.Body, before, offerer, other)
+		out, used, err := c.codecs.answer(t, desc, before, offerer, other)
 		if err != nil {
 			return nil, err
 		}
@@ -144,7 +144,7 @@ func (p *PCSCF) relayed(d *dialog, m *sip.Message, answer, fromUE bool, offerer,
 		c.mu.Unlock()
 		return before, nil
 	}
-	m.Body = out
+	put(out)
 	after := p.body(m)
 	if after == nil {
 		p.log.Error("rtpengine sent an unreadable description", "call_id", d.callID)
