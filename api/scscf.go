@@ -26,8 +26,9 @@ type SCSCFStatus struct {
 	Name      string      `json:"name" doc:"Our SIP URI, the Server-Name on Cx."`
 	SIP       SIPCounters `json:"sip"`
 
-	Subscribers int `json:"subscribers" doc:"Private identities registered or being authenticated."`
-	Registered  int `json:"registered" doc:"Public identities registered."`
+	Subscribers   int `json:"subscribers" doc:"Private identities registered or being authenticated."`
+	Registered    int `json:"registered" doc:"Public identities registered."`
+	Subscriptions int `json:"subscriptions" doc:"Reg event subscriptions held."`
 
 	Registers        uint64 `json:"registers" doc:"REGISTER requests handled."`
 	Challenges       uint64 `json:"challenges" doc:"401 responses sent."`
@@ -35,6 +36,9 @@ type SCSCFStatus struct {
 	Rejected         uint64 `json:"rejected" doc:"Other requests answered with an error."`
 	ThirdParty       uint64 `json:"third_party" doc:"Third-party REGISTER requests sent to application servers."`
 	ThirdPartyFailed uint64 `json:"third_party_failed" doc:"Third-party REGISTER requests with no answer or a failure response."`
+	Subscribes       uint64 `json:"subscribes" doc:"Reg event SUBSCRIBE requests received."`
+	Notifies         uint64 `json:"notifies" doc:"Reg event NOTIFY requests sent."`
+	NotifyFailed     uint64 `json:"notify_failed" doc:"Reg event NOTIFY requests with no answer or a failure response."`
 
 	Cx       SCSCFCx        `json:"cx"`
 	Diameter []DiameterPeer `json:"diameter" nullable:"false"`
@@ -72,6 +76,8 @@ func (p SCSCF) status() SCSCFStatus {
 		s.Subscribers, s.Registered = p.Core.Counts()
 		s.Registers, s.Challenges, s.AuthFailed, s.Rejected = c.Registers.Load(), c.Challenges.Load(), c.AuthFailed.Load(), c.Rejected.Load()
 		s.ThirdParty, s.ThirdPartyFailed = c.ThirdParty.Load(), c.ThirdPartyFailed.Load()
+		s.Subscriptions = p.Core.Subscriptions()
+		s.Subscribes, s.Notifies, s.NotifyFailed = c.Subscribes.Load(), c.Notifies.Load(), c.NotifyFailed.Load()
 	}
 	if p.Cx != nil {
 		s.Cx = SCSCFCx{p.Cx.MARs.Load(), p.Cx.SARs.Load(), p.Cx.NoAnswer.Load()}
@@ -113,6 +119,10 @@ func (p SCSCF) Metrics(w io.Writer) {
 	one("scscf_challenges_total", "counter", "401 responses sent.", "", s.Challenges)
 	one("scscf_auth_failed_total", "counter", "Challenge responses that did not match.", "", s.AuthFailed)
 	one("scscf_rejected_total", "counter", "Other requests answered with an error.", "", s.Rejected)
+	one("scscf_subscriptions", "gauge", "Reg event subscriptions held.", "", s.Subscriptions)
+	one("scscf_subscribes_total", "counter", "Reg event SUBSCRIBE requests received.", "", s.Subscribes)
+	one("scscf_notifies_total", "counter", "Reg event NOTIFY requests sent.", "", s.Notifies)
+	one("scscf_notify_failed_total", "counter", "Reg event NOTIFY requests with no answer or a failure response.", "", s.NotifyFailed)
 	one("scscf_third_party_total", "counter", "Third-party REGISTER requests sent to application servers.", "", s.ThirdParty)
 	one("scscf_third_party_failed_total", "counter", "Third-party REGISTER requests with no answer or a failure response.", "", s.ThirdPartyFailed)
 	one("scscf_cx_mar_total", "counter", "Multimedia-Auth-Requests sent.", "", s.Cx.MARs)

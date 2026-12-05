@@ -21,3 +21,10 @@ func (s *SCSCF) Counts() (subscribers, registered int) {
 	}
 	return subscribers, registered
 }
+
+// Subscriptions returns the reg event subscriptions held.
+func (s *SCSCF) Subscriptions() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.watches)
+}

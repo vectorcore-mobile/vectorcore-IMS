@@ -35,6 +35,11 @@ ims:
   dns_server: 192.0.2.53:53  # finds the application servers the HSS names (RFC 3263)
   dns_timeout: 2s
 
+reg_event:
+  # Longest reg event subscription granted (RFC 6665 4.2.1.1: we may shorten, never
+  # lengthen). Phones ask for 600000 s, the P-CSCF for its registration time.
+  max_expires: 86400s
+
 isc:
   # true: the application servers in the user profiles are in our trust domain, so
   # third-party REGISTERs carry P-Access-Network-Info and P-Visited-Network-ID

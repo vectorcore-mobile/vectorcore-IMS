@@ -36,6 +36,8 @@ type subscriber struct {
 	// (TS 24.229 §5.4.1.2.1A).
 	rand []byte
 	regs map[string]*registration // by the public user identity registered
+	// watches are the reg event subscriptions to this user (TS 24.229 §5.4.2.1).
+	watches []*watch
 }
 
 // challenge is a 401 sent and not yet answered: timer reg-await-auth runs.
@@ -66,6 +68,9 @@ type binding struct {
 	cseq    uint32
 	expires time.Time
 	timer   *time.Timer
+	// event is the last event of its <contact> in reg event documents
+	// (RFC 3680 §4.7.1): registered or refreshed.
+	event string
 }
 
 // contactReq is one Contact of a REGISTER, with its expiration.
@@ -183,7 +188,7 @@ func (s *SCSCF) subscriber(private string) *subscriber {
 
 // release unlocks a subscriber, and forgets it when nothing is left.
 func (s *SCSCF) release(sub *subscriber) {
-	if sub.auth == nil && len(sub.regs) == 0 {
+	if sub.auth == nil && len(sub.regs) == 0 && len(sub.watches) == 0 {
 		sub.gone = true
 		s.mu.Lock()
 		if s.subs[sub.private] == sub {
@@ -463,6 +468,7 @@ func (s *SCSCF) bind(tx *txn.Server, sub *subscriber, public string, req regRequ
 	contacts := chooseContacts(req.contacts)
 	reg := sub.regs[public]
 	isNew := false
+	var changes []change // for the reg event NOTIFY
 	if assign {
 		a, err := s.hss.ServerAssignment(cx.AssignRequest{Public: []string{public}, Private: sub.private,
 			ServerName: s.set.Name, Type: cx.AssignRegistration, HSS: sub.hss})
@@ -497,6 +503,9 @@ func (s *SCSCF) bind(tx *txn.Server, sub *subscriber, public string, req regRequ
 		// Not yet: dialogs ended (a) and reg-event NOTIFY (b).
 		if sub.otherContact(contacts) {
 			for p, old := range sub.regs {
+				// §5.4.1.2.2 step 4A b) — the subscribers learn that the old
+				// contacts are gone; §5.4.2.1.2 allows "unregistered".
+				changes = append(changes, change{reg: old, gone: append([]*binding(nil), old.bindings...), event: "unregistered"})
 				old.stop()
 				delete(sub.regs, p)
 				if p != public {
@@ -530,15 +539,21 @@ func (s *SCSCF) bind(tx *txn.Server, sub *subscriber, public string, req regRequ
 	}
 	now := time.Now()
 	var granted time.Duration // the longest expiration given in this 200
+	var removed []*binding
 	for _, c := range contacts {
 		b := reg.lookup(c.addr.URI)
 		if c.expires == 0 {
+			if b != nil {
+				removed = append(removed, b)
+			}
 			reg.remove(b)
 			continue
 		}
 		if b == nil {
-			b = &binding{}
+			b = &binding{event: "registered"} // RFC 3680 §4.7.1
 			reg.bindings = append(reg.bindings, b)
+		} else {
+			b.event = "refreshed"
 		}
 		life := min(c.expires, s.set.MaxExpires) // step 8 — "may reduce"
 		granted = max(granted, life)
@@ -554,6 +569,7 @@ func (s *SCSCF) bind(tx *txn.Server, sub *subscriber, public string, req regRequ
 		delete(sub.regs, public)
 		s.assign(sub, []string{public}, cx.UserDeregistration)
 	}
+	changes = append(changes, change{reg: reg, gone: removed, event: "unregistered"})
 	reg.last = tx.Req
 	r := s.response(tx, 200)
 	// §5.4.1.2.2F a) to c), f).
@@ -564,6 +580,9 @@ func (s *SCSCF) bind(tx *txn.Server, sub *subscriber, public string, req regRequ
 	// Not yet: P-Charging-Function-Addresses (d), GRUU (g).
 	tx.Respond(r)
 	s.log.Info("registered", "public", public, "assign", assign, "contacts", len(reg.bindings))
+	// §5.4.2.1.2 — a NOTIFY on each subscription after the registration event.
+	s.reindex(sub)
+	s.notifyAll(sub, changes)
 	// §5.4.1.2.2, after the 200 — third-party REGISTERs (§5.4.1.7).
 	// TS 29.228 Annex B.2.3 — the registration type of the REGISTER.
 	switch {
@@ -652,6 +671,8 @@ func (s *SCSCF) deregister(tx *txn.Server, sub *subscriber, public string, req r
 	r.SetList("Contact", reg.contacts(time.Now(), gone)) // step 10
 	tx.Respond(r)
 	s.log.Info("deregistered", "public", public, "contacts", len(gone))
+	s.reindex(sub)
+	s.notifyAll(sub, []change{{reg: reg, gone: gone, event: "unregistered"}}) // §5.4.2.1.2
 	// Step 8; §5.4.1.7 f) — expiration zero, even when contacts remain (NOTE 2).
 	go s.sendAS(s.notifyAS(sub, reg, tx.Req, nil, cx.DeRegistrationType, 0, true))
 }
@@ -666,9 +687,11 @@ func (s *SCSCF) expire(sub *subscriber, reg *registration, b *binding) {
 	}
 	reg.remove(b)
 	s.log.Info("registration expired", "public", reg.public, "contact", b.contact.URI)
+	defer s.notifyAll(sub, []change{{reg: reg, gone: []*binding{b}, event: "expired"}}) // §5.4.2.1.2
 	if len(reg.bindings) == 0 {
 		delete(sub.regs, reg.public)
 		s.assign(sub, []string{reg.public}, cx.TimeoutDeregistration)
+		s.reindex(sub)
 		// We take the end of a registration by its expiry as a deregistration by
 		// the network, an "internal event in the S-CSCF" (§5.4.1.5 NOTE 1): the
 		// ASs get a third-party REGISTER as if the UE had sent an equivalent

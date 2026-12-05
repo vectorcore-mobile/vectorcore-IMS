@@ -95,6 +95,8 @@ type rig struct {
 	out  []*sip.Message // responses
 	reqs []sent         // requests we sent: third-party REGISTERs
 	seq  int
+	nsub int             // SUBSCRIBEs built, for their Call-IDs and tags
+	seen map[string]bool // Via of requests already returned by requests()
 }
 
 type sent struct {
@@ -123,11 +125,13 @@ func (r *rig) requests() []sent {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var out []sent
-	seen := map[string]bool{}
+	if r.seen == nil {
+		r.seen = map[string]bool{}
+	}
 	for _, q := range r.reqs {
 		k := q.m.Get("Via")
-		if !seen[k] {
-			seen[k] = true
+		if !r.seen[k] {
+			r.seen[k] = true
 			out = append(out, q)
 		}
 	}
@@ -151,7 +155,7 @@ func (noDNS) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) 
 func settings() Settings {
 	return Settings{Addr: self, Name: "sip:scscf.ims.example.net:6060", Realm: realm, MinExpires: 60 * time.Second,
 		MaxExpires: 3600 * time.Second, DefaultExpires: 600 * time.Second, AuthWait: 4 * time.Minute,
-		Timers: timers, DNSTimeout: time.Second, TrustAS: true}
+		Timers: timers, DNSTimeout: time.Second, TrustAS: true, RegEventMaxExpires: 86400 * time.Second}
 }
 
 func newRig(t *testing.T) *rig {

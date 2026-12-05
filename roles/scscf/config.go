@@ -28,6 +28,9 @@ type Config struct {
 		DNSServer  string          `yaml:"dns_server"`
 		DNSTimeout config.Duration `yaml:"dns_timeout"`
 	} `yaml:"ims"`
+	RegEvent struct {
+		MaxExpires config.Duration `yaml:"max_expires"`
+	} `yaml:"reg_event"`
 	ISC struct {
 		TrustDomain *bool `yaml:"trust_domain"`
 	} `yaml:"isc"`
@@ -49,7 +52,8 @@ func (c *Config) Settings() (Settings, error) {
 	r := c.Registration
 	s := Settings{Name: c.IMS.Name, Realm: c.IMS.Realm, MinExpires: time.Duration(r.MinExpires),
 		MaxExpires: time.Duration(r.MaxExpires), DefaultExpires: time.Duration(r.DefaultExpires), AuthWait: time.Duration(r.AuthWait),
-		Timers: c.Transactions.Timers(), DNSTimeout: time.Duration(c.IMS.DNSTimeout)}
+		Timers: c.Transactions.Timers(), DNSTimeout: time.Duration(c.IMS.DNSTimeout),
+		RegEventMaxExpires: time.Duration(c.RegEvent.MaxExpires)}
 	if c.ISC.TrustDomain == nil {
 		return s, errors.New("isc.trust_domain is required")
 	}

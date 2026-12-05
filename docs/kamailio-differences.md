@@ -40,3 +40,4 @@
 | S-CSCF: one Service-Route per registration (`;orig=<token>`) | `sip:orig@scscf` for all | TS 24.229 §5.4.1.2.2F c) A) ("a different SIP URI for each registration") |
 | S-CSCF iFC: a RequestURI pattern is matched against the host and port of a SIP URI, or the number of a tel URI | ims_isc checker.c matches against the whole Request-URI | TS 29.228 Annex F |
 | S-CSCF iFC: patterns are case-sensitive, except for header names; the method must be equal | ims_isc compiles every pattern with REG_ICASE and compares the method as a prefix without case | TS 29.228 Annex F; RFC 3261 §7.1 (methods), §7.3.1 (header names) |
+| S-CSCF reg event: the final NOTIFY when every registration is gone has `Subscription-State: terminated;reason=noresource` | ims_registrar_scscf sends `terminated` with no reason | RFC 6665 §4.2.2 (a reason SHOULD be given), §4.1.3 |

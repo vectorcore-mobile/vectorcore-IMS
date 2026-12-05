@@ -47,6 +47,9 @@ type Settings struct {
 	Timers txn.Timers
 	// DNSTimeout bounds a lookup of an application server (RFC 3263).
 	DNSTimeout time.Duration
+	// RegEventMaxExpires caps a reg event subscription (RFC 6665 §4.2.1.1:
+	// the notifier may shorten it).
+	RegEventMaxExpires time.Duration
 	// TrustAS says the application servers the HSS names are in our trust
 	// domain: they get P-Access-Network-Info and P-Visited-Network-ID in
 	// third-party REGISTERs (TS 24.229 §5.4.1.7).
@@ -80,6 +83,9 @@ func (s Settings) Validate() error {
 	if s.Timers.T1 <= 0 {
 		errs = append(errs, errors.New("transactions.t1 must be positive"))
 	}
+	if s.RegEventMaxExpires < time.Second || s.RegEventMaxExpires%time.Second != 0 {
+		errs = append(errs, errors.New("reg_event.max_expires must be whole seconds, at least 1s"))
+	}
 	if s.DNSTimeout <= 0 {
 		errs = append(errs, errors.New("ims.dns_timeout must be positive"))
 	}
@@ -96,6 +102,10 @@ type Counters struct {
 	// with no answer or a failure response.
 	ThirdParty       atomic.Uint64
 	ThirdPartyFailed atomic.Uint64
+	// Reg event: SUBSCRIBEs received, NOTIFYs sent, NOTIFYs failed.
+	Subscribes   atomic.Uint64
+	Notifies     atomic.Uint64
+	NotifyFailed atomic.Uint64
 }
 
 // SCSCF is the S-CSCF.
@@ -108,8 +118,10 @@ type SCSCF struct {
 	log   *slog.Logger
 	host  string // our host, from Name
 
-	mu   sync.Mutex
-	subs map[string]*subscriber // by private user identity
+	mu      sync.Mutex
+	subs    map[string]*subscriber // by private user identity
+	public  map[string]string      // registered public identity (Cx form) -> private identity
+	watches map[string]*watch      // reg event subscriptions, by our Contact's user part
 }
 
 // New creates an S-CSCF. Attach must be called before requests arrive.
@@ -121,7 +133,8 @@ func New(set Settings, hss HSS, dns resolve.DNS, log *slog.Logger) (*SCSCF, erro
 		return nil, errors.New("scscf: an HSS client and a DNS client are required")
 	}
 	u, _ := sip.ParseURI(set.Name)
-	return &SCSCF{set: set, hss: hss, dns: dns, log: log, host: u.Host, subs: map[string]*subscriber{}}, nil
+	return &SCSCF{set: set, hss: hss, dns: dns, log: log, host: u.Host, subs: map[string]*subscriber{},
+		public: map[string]string{}, watches: map[string]*watch{}}, nil
 }
 
 // Attach gives the S-CSCF the transaction layer it sends its own requests with.
@@ -130,8 +143,13 @@ func (s *SCSCF) Attach(l *txn.Layer) { s.layer = l }
 // Request implements txn.Core. A REGISTER is answered here; the Cx queries
 // run outside the transport's goroutine.
 func (s *SCSCF) Request(tx *txn.Server) {
-	if tx.Req.Method == "REGISTER" {
+	switch {
+	case tx.Req.Method == "REGISTER":
 		go s.register(tx)
+		return
+	case tx.Req.Method == "SUBSCRIBE" && isRegEvent(tx.Req):
+		// TS 24.229 §5.4.2.1.1 — we are the notifier of the reg event package.
+		go s.subscribe(tx)
 		return
 	}
 	// OPEN: TS 24.229 §5.4.3 — session and standalone requests are not built
