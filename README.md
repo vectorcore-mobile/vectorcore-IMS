@@ -59,7 +59,7 @@ The API has no login. Keep it on 127.0.0.1 or a management network.
     api/             REST handlers and metrics
     web/             web UI source (React) and its built files
     config/          example config files
-    systemd/         example service unit
+    systemd/         example service units (P-CSCF, I-CSCF)
     testdata/pcaps/  anonymised captures used by the tests
     tools/           anonymize_pcap.py, used to anonymise captures before committing them
     docs/            pinned spec versions, quirks, differences from Kamailio

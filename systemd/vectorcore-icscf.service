@@ -1,0 +1,24 @@
+# Example unit for the I-CSCF. Install the binary as /opt/vectorcore/bin/icscf and the
+# config as /opt/vectorcore/etc/icscf.yaml, readable by all (it holds no secrets): the
+# service runs as a user that systemd makes up at start (DynamicUser).
+[Unit]
+Description=VectorCore I-CSCF
+Documentation=https://github.com/vectorcore-mobile/vectorcore-IMS
+# sip.listen is one address: it must exist before we start.
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/opt/vectorcore/bin/icscf -c /opt/vectorcore/etc/icscf.yaml
+DynamicUser=yes
+# The I-CSCF needs no privilege (its ports are above 1024).
+AmbientCapabilities=
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+# For log.file: /var/log/vectorcore/icscf.log is writable; other paths are not.
+LogsDirectory=vectorcore
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
