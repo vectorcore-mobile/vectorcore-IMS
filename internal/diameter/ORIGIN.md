@@ -24,4 +24,7 @@
 
 Added locally: `pool.go` (several peers, backup or round robin, failover; `Up` tells whether any peer is open) and the REOPEN state.
 
+2026-12-05: a REOPEN peer is no longer used as a last resort when no peer is open;
+RFC 3539 §3.4.1 [5] keeps it out of service until three watchdogs are answered (operator decision).
+
 SMSC-only applications, commands and SMS code were not copied.

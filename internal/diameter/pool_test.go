@@ -176,7 +176,8 @@ func TestPoolDoesNotMoveFixedDestination(t *testing.T) {
 	}
 }
 
-func TestPoolUsesReopenOnlyAsLastResort(t *testing.T) {
+// RFC 3539 §3.4.1 [5] — a REOPEN peer carries no requests, even as the only one left.
+func TestPoolNeverUsesReopen(t *testing.T) {
 	p, d := poolOf(t, 2, 30*time.Second)
 	d[0].c.Close()
 	d[0].accept(t)
@@ -186,9 +187,9 @@ func TestPoolUsesReopenOnlyAsLastResort(t *testing.T) {
 	ok(t, ch)
 	d[1].c.Close()
 	waitState(t, p.peers[1], StateClosed)
-	ch = send(p, aar())
-	d[0].answer(t, d[0].request(t)) // nothing else is left
-	ok(t, ch)
+	if _, err := p.Request(context.Background(), aar()); !errors.Is(err, ErrNotOpen) {
+		t.Fatalf("got %v, want ErrNotOpen", err)
+	}
 }
 
 // RFC 3539 §3.4.1 [5] — three answered watchdogs return a peer to service.

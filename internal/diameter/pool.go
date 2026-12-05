@@ -82,25 +82,22 @@ func (p *Pool) Status() []Status {
 }
 
 // pick returns the first OPEN peer not yet tried, looking in the given order
-// but starting at first. If none is OPEN it returns a
-// REOPEN one.
+// but starting at first.
 //
-// RFC 3539 §3.4.1 [5] keeps a REOPEN peer out of service until it has answered
-// three watchdogs. That protects traffic when there is an alternate. With no
-// alternate it would only fail requests, so the peer is used as a last resort.
-func (p *Pool) pick(first int, tried map[*Peer]bool) (peer *Peer, lastResort bool) {
-	for _, want := range []State{StateOpen, StateReopen} {
-		for i := range p.peers {
-			peer := p.peers[(first+i)%len(p.peers)]
-			peer.mu.Lock()
-			st := peer.state
-			peer.mu.Unlock()
-			if st == want && !tried[peer] {
-				return peer, want == StateReopen
-			}
+// RFC 3539 §3.4.1 [5] — a REOPEN peer is out of service until three watchdogs
+// are answered: "the connection is returned to service, and transactions are
+// once again sent over it." It is not used even when no other peer is open.
+func (p *Pool) pick(first int, tried map[*Peer]bool) *Peer {
+	for i := range p.peers {
+		peer := p.peers[(first+i)%len(p.peers)]
+		peer.mu.Lock()
+		st := peer.state
+		peer.mu.Unlock()
+		if st == StateOpen && !tried[peer] {
+			return peer
 		}
 	}
-	return nil, false
+	return nil
 }
 
 // Request sends req and waits for its answer. If the connection fails or turns
@@ -114,7 +111,7 @@ func (p *Pool) Request(ctx context.Context, req *codec.Message) (*codec.Message,
 		first = int((p.next.Add(1) - 1) % uint64(len(p.peers)))
 	}
 	for sent := false; ; {
-		peer, lastResort := p.pick(first, tried)
+		peer := p.pick(first, tried)
 		if peer == nil {
 			return nil, lastErr
 		}
@@ -129,9 +126,8 @@ func (p *Pool) Request(ctx context.Context, req *codec.Message) (*codec.Message,
 			m = &c
 		}
 		final := isFinal(req, peer)
-		ans, err := peer.request(ctx, m, lastResort, func() bool {
-			next, _ := p.pick(first, tried)
-			return next != nil && !final
+		ans, err := peer.request(ctx, m, func() bool {
+			return p.pick(first, tried) != nil && !final
 		})
 		switch {
 		case err == nil:

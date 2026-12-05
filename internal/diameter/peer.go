@@ -169,17 +169,16 @@ func (p *Peer) RunInbound(ctx context.Context, conn net.Conn) error {
 // Request sends req and waits for its answer. The Hop-by-Hop Identifier must
 // be unique among outstanding requests (codec.NewRequest ensures this).
 func (p *Peer) Request(ctx context.Context, req *codec.Message) (*codec.Message, error) {
-	return p.request(ctx, req, false, nil)
+	return p.request(ctx, req, nil)
 }
 
-// request is Request with two extras for Pool: lastResort also allows a REOPEN
-// peer, and leave, if not nil, is asked when the peer turns SUSPECT whether to
-// give up on it.
-func (p *Peer) request(ctx context.Context, req *codec.Message, lastResort bool, leave func() bool) (*codec.Message, error) {
+// request is Request with one extra for Pool: leave, if not nil, is asked when
+// the peer turns SUSPECT whether to give up on it.
+func (p *Peer) request(ctx context.Context, req *codec.Message, leave func() bool) (*codec.Message, error) {
 	p.mu.Lock()
 	s, st := p.sess, p.state
 	p.mu.Unlock()
-	if st != StateOpen && !(lastResort && st == StateReopen) {
+	if st != StateOpen {
 		return nil, ErrNotOpen
 	}
 	ch := make(chan *codec.Message, 1)

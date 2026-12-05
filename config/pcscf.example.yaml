@@ -116,7 +116,8 @@ diameter:
   capability_timeout: 10s
   disconnect_timeout: 2s
   reconnect_interval: 30s  # RFC 6733 12 recommends 30s
-  watchdog_interval: 30s   # RFC 3539 3.4.1: 30s, at least 6s
+  watchdog_interval: 10s   # RFC 3539 3.4.1: default 30s, at least 6s; lower values risk false failover. After a
+                           # lost link, new calls wait for 3 answered watchdogs (~3x this)
   max_message_bytes: 65536
   queue_length: 1000
 
