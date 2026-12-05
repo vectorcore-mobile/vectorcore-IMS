@@ -256,3 +256,49 @@ func sameID(a, b string) bool {
 	x := canonical(a)
 	return x != "" && x == canonical(b)
 }
+
+// asTerminated is TS 24.229 §5.4.1.7, last paragraph: a third-party REGISTER
+// to an AS whose filter says SESSION_TERMINATED got no response, 408 or 5xx.
+// The registered public identity and its implicit set are deregistered for
+// "the contact(s) registered in the REGISTER request causing the third-party
+// REGISTER request" (§5.4.1.5). The HSS gets ADMINISTRATIVE_DEREGISTRATION
+// (TS 29.229 §6.3.15: "due to administrative reasons or network issues").
+//
+// OPEN: §5.4.1.7 does not say which <contact> event to send. "deactivated"
+// (§5.4.1.5: the S-CSCF expects the UE to register again, e.g. once the AS
+// is back); while the AS stays down, the phone registers, is deregistered
+// after the AS's timeout, and registers again.
+func (s *SCSCF) asTerminated(q asRequest) {
+	sub := q.sub
+	sub.mu.Lock()
+	defer s.release(sub)
+	reg := q.reg
+	if sub.gone || sub.regs[reg.public] != reg {
+		return // already ended or replaced
+	}
+	req, err := s.parseRegister(q.in)
+	if err != nil {
+		return
+	}
+	var gone []*binding
+	for _, c := range req.contacts {
+		if b := reg.lookup(c.addr.URI); b != nil && c.expires != 0 && !slices.Contains(gone, b) {
+			gone = append(gone, b)
+		}
+	}
+	if len(gone) == 0 {
+		return
+	}
+	for _, b := range gone {
+		reg.remove(b)
+	}
+	s.Counters.Deregistered.Add(1)
+	s.log.Info("deregistered by the network: application server failed", "public", reg.public, "server", q.server.Name, "contacts", len(gone))
+	if len(reg.bindings) == 0 {
+		delete(sub.regs, reg.public)
+		s.assign(sub, []string{reg.public}, cx.AdministrativeDereg)
+	}
+	s.reindex(sub)
+	s.notifyAll(sub, []change{{reg: reg, gone: gone, event: "deactivated"}})
+	go s.sendAS(s.notifyAS(sub, reg, q.in, nil, cx.DeRegistrationType, 0, false))
+}

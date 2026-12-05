@@ -40,6 +40,11 @@ type asRequest struct {
 	server   cx.ApplicationServer
 	m        *sip.Message
 	resolveU sip.URI // used when link has no address yet
+	// reg and in are the registration and the REGISTER that caused this
+	// one; life is 0 for a deregistration. For §5.4.1.7 SESSION_TERMINATED.
+	reg  *registration
+	in   *sip.Message
+	life time.Duration
 }
 
 // notifyAS returns the third-party REGISTERs for a registration event.
@@ -78,7 +83,7 @@ func (s *SCSCF) notifyAS(sub *subscriber, reg *registration, in, ok *sip.Message
 			}
 			link.cseq++
 			m := s.asRegister(f.Server, link, to, in, ok, life, fromUE)
-			out = append(out, asRequest{sub: sub, link: link, server: f.Server, m: m, resolveU: u})
+			out = append(out, asRequest{sub: sub, link: link, server: f.Server, m: m, resolveU: u, reg: reg, in: in, life: life})
 		}
 	}
 	return out
@@ -266,11 +271,13 @@ func (s *SCSCF) asAnswer(q asRequest, r *sip.Message, d transport.Dest) {
 	// nothing more. Other failures: §5.4.1.2.3 leaves it to the filter, which
 	// says nothing about them, so nothing more either.
 	if (code == 0 || code == 408 || code >= 500) && q.server.DefaultHandling == cx.SessionTerminated {
-		// OPEN: §5.4.1.7 — SESSION_TERMINATED asks for the network-initiated
-		// deregistration of §5.4.1.5, which needs the reg event package (not
-		// built yet). The registration is kept.
-		s.log.Warn("third-party REGISTER failed; SESSION_TERMINATED, but network-initiated deregistration is not built",
-			"server", q.server.Name, "code", code)
+		// §5.4.1.7 — SESSION_TERMINATED: the network-initiated deregistration
+		// of §5.4.1.5 (a deregistration's own third-party REGISTER has
+		// nothing left to end).
+		s.log.Warn("third-party REGISTER failed; SESSION_TERMINATED", "server", q.server.Name, "code", code)
+		if q.life > 0 {
+			s.asTerminated(q)
+		}
 		return
 	}
 	s.log.Warn("third-party REGISTER failed", "server", q.server.Name, "code", code)

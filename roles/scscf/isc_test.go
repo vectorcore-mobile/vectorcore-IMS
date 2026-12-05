@@ -102,13 +102,9 @@ func TestThirdPartyRegister(t *testing.T) {
 		}
 
 		r.answerAS(q[1], 200, "P-Charging-Vector", "icid-value=abc;term-ioi=tas-net")
-		time.Sleep(40 * time.Second) // the SMSC never answers: timer F
-		synctest.Wait()
-		if r.s.ThirdParty.Load() != 2 || r.s.ThirdPartyFailed.Load() != 1 {
+		r.answerAS(q[0], 200)
+		if r.s.ThirdParty.Load() != 2 || r.s.ThirdPartyFailed.Load() != 0 {
 			t.Errorf("counters: %d sent, %d failed", r.s.ThirdParty.Load(), r.s.ThirdPartyFailed.Load())
-		}
-		if len(r.s.subs[private].regs) != 1 {
-			t.Error("SESSION_TERMINATED ended the registration") // OPEN: not built
 		}
 		r.requests()
 
@@ -246,4 +242,52 @@ func TestFilterMatch(t *testing.T) {
 			t.Errorf("%s: got %v", c.name, got)
 		}
 	}
+}
+
+// §5.4.1.7, last paragraph — the SMSC's filter says SESSION_TERMINATED and it
+// never answers: network-initiated deregistration (§5.4.1.5), "deactivated",
+// SAR ADMINISTRATIVE_DEREGISTRATION, and the TAS gets expiration zero. A
+// failure of the SESSION_CONTINUED TAS changes nothing.
+func TestThirdPartySessionTerminated(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.h.data = ifcData
+		r.registered("c1", ue)
+		q := r.requests()
+		if len(q) != 2 || q[1].dest.Addr != tas {
+			t.Fatalf("third-party REGISTERs: %d", len(q))
+		}
+		r.answerAS(q[1], 500)
+		if len(r.s.subs[private].regs) != 1 {
+			t.Fatal("SESSION_CONTINUED failure ended the registration")
+		}
+		if ok := r.subscribe(r.subscribeReq("tel:+15550100", "tel:+15550100", true, 3600)); ok.StatusCode != 200 {
+			t.Fatal("SUBSCRIBE")
+		}
+		for _, n := range r.requests() {
+			r.answerAS(n, 200)
+		}
+		r.h.sars()
+		time.Sleep(40 * time.Second) // the SMSC never answers: timer F
+		synctest.Wait()
+		if len(r.s.subs) != 0 || r.s.Deregistered.Load() != 1 {
+			t.Fatalf("registration kept: %d subscribers", len(r.s.subs))
+		}
+		if s := r.h.sars(); len(s) != 1 || s[0] != cx.AdministrativeDereg {
+			t.Errorf("SAR: %v", s)
+		}
+		n, reg := split(r.requests())
+		if len(n) != 1 || doc(t, n[0].m).find("tel:+15550100").Contacts[0].Event != "deactivated" {
+			t.Errorf("NOTIFYs: %v", n)
+		}
+		// The TAS filter matches every REGISTER (the SMSC's initial ones only):
+		// expiration zero to its stored address.
+		var toTAS bool
+		for _, x := range reg {
+			toTAS = toTAS || x.dest.Addr == tas && x.m.Get("Expires") == "0"
+		}
+		if !toTAS {
+			t.Errorf("third-party deregistration: %v", reg)
+		}
+	})
 }
