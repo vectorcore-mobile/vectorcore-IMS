@@ -31,6 +31,15 @@ type Hop struct {
 	// for requests other than INVITE, which are dropped without a CANCEL
 	// (RFC 3261 §9.1 cancels only INVITE); an INVITE ignores it.
 	Timeout time.Duration
+	// Wait, if not 0, is how long to wait for any response from this hop, a
+	// 100 included. Without one the hop is given up and the next tried, for an
+	// INVITE too: as no CANCEL may go before a provisional response (RFC 3261
+	// §9.1), a provisional that comes later is answered with a CANCEL, and a
+	// 2xx goes to Decision.Abandoned.
+	Wait time.Duration
+	// Waited, if set, is asked when Wait has passed: false keeps waiting for
+	// this hop (until its transaction ends).
+	Waited func() bool
 }
 
 // Request is a received request, after RFC 3261 §16.4.
@@ -69,6 +78,14 @@ type Decision struct {
 	TryNext func(code int) bool
 	// NoAnswer, if not 0, is sent when no hop answered, instead of 408 or 500.
 	NoAnswer int
+	// Recover, if set, is asked before a failure is passed on: when a hop
+	// answered with a final response that is not tried further, or no hop is
+	// left. last is that response (nil after an error or timeout); heard tells
+	// whether the last hop sent any provisional response. With ok it returns a
+	// new request (as Route would leave it) and decision to go on with; that
+	// decision replaces this one, Started excepted. Not asked once the request
+	// is being cancelled.
+	Recover func(last *sip.Message, heard bool) (m *sip.Message, d Decision, ok bool)
 	// OnDone is called once when the request is finished.
 	OnDone func()
 }

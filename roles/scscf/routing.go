@@ -14,9 +14,9 @@ import (
 
 // Requests other than REGISTER and reg event SUBSCRIBE: TS 24.229 §5.4.3.
 //
-// Not yet (step 1 of routing has no application servers):
-//   - OPEN: §5.4.3.2 step 5, §5.4.3.3 step 4 — forwarding to an AS with an
-//     original dialog identifier (§5.4.3.4); a request an iFC matches is refused.
+// Application servers: as.go.
+//
+// Not yet:
 //   - OPEN: §5.4.3.2 step 16, §5.4.3.3 step 11 — no state is kept on dialogs,
 //     so the S-CSCF cannot release a session itself.
 //   - OPEN: type 1 and type 2 "orig-ioi"/"term-ioi" (§5.4.3.2 step 7,
@@ -49,15 +49,22 @@ func (s *SCSCF) route(req *proxy.Request) proxy.Decision {
 	m := req.Msg
 	// §5.4.3.2, §5.4.3.3 — "received ... from a functional entity within the
 	// same trust domain" (operator decision 2026-12-05: a list of addresses).
-	if !s.trusted(req.Src.Remote.Addr()) {
+	// A request back from an AS "contains a valid original dialog identifier".
+	var ch *chain
+	to, _ := sip.ParseNameAddr(m.Get("To"))
+	if to.Tag() == "" && m.Method != "ACK" && m.Method != "CANCEL" {
+		ch = s.chainOf(req.OwnRoute)
+	}
+	if ch == nil && !s.trusted(req.Src.Remote.Addr()) {
 		return proxy.Decision{Reject: 403, Why: "sender is outside the trust domain"}
 	}
-	to, _ := sip.ParseNameAddr(m.Get("To"))
 	switch {
 	case to.Tag() != "":
 		return s.subsequent(req)
 	case m.Method == "ACK" || m.Method == "CANCEL":
 		return proxy.Decision{Reject: 481, Why: "no transaction"} // RFC 3261 §16.11: forwarded only when we have its state
+	case ch != nil:
+		return s.returned(m, ch)
 	}
 	own, _ := sip.ParseURI(req.OwnRoute)
 	if _, orig := own.Params.Get("orig"); req.OwnRoute != "" && orig {
@@ -107,10 +114,46 @@ func (s *SCSCF) originating(req *proxy.Request) proxy.Decision {
 	if m.Get("P-Charging-Vector") == "" {
 		m.Del("P-Charging-Vector")
 	}
-	// Steps 3 and 5 — an iFC that matches would send the request to an AS.
-	if f := s.firstFilter(served.sub, served.svc, m, cx.OriginatingRegistered); f != "" {
-		return proxy.Decision{Reject: 501, Why: "an iFC sends it to " + f + "; forwarding to an AS is not built yet"}
+	// Step 3 — no original dialog identifier: a new list of filters.
+	ch := s.newChain(cx.OriginatingRegistered, served.id, served.sub.private, served.svc, "")
+	return s.filters(m, ch, s.routeOut(ch)) // step 5
+}
+
+// returned is a request back from an AS with our original dialog identifier
+// (§5.4.3.2 step 3, §5.4.3.3 step 1): the chain goes on.
+func (s *SCSCF) returned(m *sip.Message, ch *chain) proxy.Decision {
+	s.log.Info("request back from application server", "method", m.Method, "served", ch.served, "case", caseName(ch.session), "call_id", m.Get("Call-ID"))
+	if ch.session == cx.OriginatingRegistered {
+		// §5.4.3.2 step 3 — the list of filters stays, "even if the AS has
+		// changed the P-Served-User header field or the P-Asserted-Identity".
+		// Step 2 — a received "orig-ioi" is not forwarded.
+		m.Set("P-Charging-Vector", withoutParams(m.Get("P-Charging-Vector"), "orig-ioi", "transit-ioi"))
+		if m.Get("P-Charging-Vector") == "" {
+			m.Del("P-Charging-Vector")
+		}
+		return s.filters(m, ch, s.routeOut(ch))
 	}
+	// §5.4.3.3 step 7A — received IOIs (we have no values to put in).
+	m.Set("P-Charging-Vector", withoutParams(m.Get("P-Charging-Vector"), "orig-ioi", "term-ioi", "transit-ioi"))
+	if m.Get("P-Charging-Vector") == "" {
+		m.Del("P-Charging-Vector")
+	}
+	if !ch.sameTarget(m.RequestURI) {
+		// Step 3 a) — retargeted: no more filters; routed on the topmost Route,
+		// or the Request-URI as for an originating request.
+		s.log.Info("request retargeted by application server", "served", ch.served, "to", m.RequestURI, "call_id", m.Get("Call-ID"))
+		return s.routeOut(ch)(m)
+	}
+	return s.filters(m, ch, s.deliver(ch))
+}
+
+// routeOut returns §5.4.3.2 steps 10 to 14A: where a request goes that no
+// (further) AS takes.
+func (s *SCSCF) routeOut(ch *chain) func(*sip.Message) proxy.Decision {
+	return func(m *sip.Message) proxy.Decision { return s.out(m, ch) }
+}
+
+func (s *SCSCF) out(m *sip.Message, ch *chain) proxy.Decision {
 	dest, err := s.translate(context.Background(), m.RequestURI) // step 10
 	if err != nil {
 		code := 404
@@ -131,15 +174,25 @@ func (s *SCSCF) originating(req *proxy.Request) proxy.Decision {
 			m.Del("P-Charging-Vector")
 		}
 	}
-	s.log.Info("originating request routed", "method", m.Method, "served", served.id, "to", dest.uri, "next", dest.next, "how", dest.how, "call_id", m.Get("Call-ID"))
-	rr := s.recordRoute("orig")
+	if dest.next != s.set.Routing.DefaultRoute || dest.next == "" {
+		// Step 14A — not to an AS, nor to the default route ("a BGCF or any
+		// other appropriate entity").
+		m.Del("P-Served-User")
+	}
+	if routes, _ := m.List("Route"); len(routes) > 0 {
+		// Step 11 — a Route left by an AS is followed; the Request-URI is
+		// still translated (step 10).
+		dest.next = ""
+	}
+	s.log.Info("originating request routed", "method", m.Method, "served", ch.served, "to", dest.uri, "next", dest.next, "how", dest.how, "call_id", m.Get("Call-ID"))
+	rr := ""
 	if m.Method == "SUBSCRIBE" {
 		// Step 13 b) — "based on operator policy". OPEN: not decided; a
 		// SUBSCRIBE is not record-routed (NOTE 19: persistent subscriptions
 		// would hold the S-CSCF).
 		rr = ""
-	} else if !dialogCreating(m.Method) {
-		rr = ""
+	} else if dialogCreating(m.Method) {
+		rr = s.leg(ch)
 	}
 	return proxy.Decision{Hops: s.hops(m, dest.next), RecordRoute: rr}
 }
@@ -266,21 +319,6 @@ func (sv *service) aliasOf(id *cx.PublicIdentity, scheme string) *cx.PublicIdent
 	return nil
 }
 
-// firstFilter returns the AS of the first iFC that matches, or "". A nil
-// service matches nothing. Caller need not hold sub.mu: services do not change.
-func (s *SCSCF) firstFilter(_ *subscriber, sv *service, m *sip.Message, session int) string {
-	if sv == nil {
-		return ""
-	}
-	t := trigger{m: m, session: session}
-	for _, f := range sv.filters {
-		if f.registered() && f.matches(t) {
-			return f.Server.Name
-		}
-	}
-	return ""
-}
-
 // terminating is §5.4.3.3 for an initial request or a standalone transaction
 // to a served user.
 func (s *SCSCF) terminating(req *proxy.Request) proxy.Decision {
@@ -303,41 +341,59 @@ func (s *SCSCF) terminating(req *proxy.Request) proxy.Decision {
 	}
 	sub := s.subscriber(private)
 	id, svc, live := sub.identity(c)
-	var targets []*binding
-	if id != nil && !id.Barred && live {
-		for _, r := range sub.regs {
-			if slices.ContainsFunc(r.services, func(x service) bool { return containsID(x, c) }) {
-				targets = append(targets, r.bindings...)
-			}
-		}
-	}
-	// Copy what is needed while locked.
-	type route struct {
-		contact string
-		path    []string
-		q       float64
-	}
-	var routes []route
-	for _, b := range targets {
-		routes = append(routes, route{b.contact.URI, append([]string(nil), b.path...), b.q})
-	}
+	var served string
 	barred := id != nil && id.Barred
+	if id != nil {
+		served = id.Identity
+	}
 	s.release(sub)
 	switch {
 	case id == nil:
 		return proxy.Decision{Reject: 480, Why: "user not registered"}
 	case barred:
 		return proxy.Decision{Reject: 404, Why: "served user is barred"} // step 1
-	case len(routes) == 0:
+	case !live:
 		return proxy.Decision{Reject: 480, Why: "no contact registered"} // step 10 a)
-	}
-	if f := s.firstFilter(nil, svc, m, cx.TerminatingRegistered); f != "" {
-		return proxy.Decision{Reject: 501, Why: "an iFC sends it to " + f + "; forwarding to an AS is not built yet"}
 	}
 	// Step 7 — no type 1 "orig-ioi" yet (see the OPEN above); received IOIs go.
 	m.Set("P-Charging-Vector", withoutParams(m.Get("P-Charging-Vector"), "orig-ioi", "term-ioi", "transit-ioi"))
 	if m.Get("P-Charging-Vector") == "" {
 		m.Del("P-Charging-Vector")
+	}
+	// Step 1 saves the Request-URI; step 2A builds the list of filters.
+	ch := s.newChain(cx.TerminatingRegistered, served, private, svc, m.RequestURI)
+	return s.filters(m, ch, s.deliver(ch)) // step 4
+}
+
+// deliver returns §5.4.3.3 steps 8 to 14: the request goes to the served
+// user's contacts once no (further) AS takes it.
+func (s *SCSCF) deliver(ch *chain) func(*sip.Message) proxy.Decision {
+	return func(m *sip.Message) proxy.Decision { return s.toContacts(m, ch) }
+}
+
+func (s *SCSCF) toContacts(m *sip.Message, ch *chain) proxy.Decision {
+	c := canonical(ch.ruri)
+	sub := s.subscriber(ch.private)
+	id, _, live := sub.identity(c)
+	type route struct {
+		contact string
+		path    []string
+		q       float64
+	}
+	var routes []route
+	if id != nil && !id.Barred && live {
+		for _, r := range sub.regs {
+			if !slices.ContainsFunc(r.services, func(x service) bool { return containsID(x, c) }) {
+				continue
+			}
+			for _, b := range r.bindings {
+				routes = append(routes, route{b.contact.URI, append([]string(nil), b.path...), b.q})
+			}
+		}
+	}
+	s.release(sub)
+	if len(routes) == 0 {
+		return proxy.Decision{Reject: 480, Why: "no contact registered"} // step 10 a)
 	}
 	m.Del("P-User-Database") // step 13A
 	m.Del("P-Served-User")
@@ -365,7 +421,7 @@ func (s *SCSCF) terminating(req *proxy.Request) proxy.Decision {
 	s.log.Info("terminating request routed", "method", m.Method, "served", c, "contacts", len(routes), "call_id", m.Get("Call-ID"))
 	rr := ""
 	if dialogCreating(m.Method) {
-		rr = s.recordRoute("term") // step 13
+		rr = s.leg(ch) // step 13
 	}
 	return proxy.Decision{Hops: hops, RecordRoute: rr,
 		// Sequential search: a failure from one contact tries the next

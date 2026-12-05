@@ -159,25 +159,6 @@ func TestTerminating(t *testing.T) {
 	})
 }
 
-// §5.4.3.2 step 5, §5.4.3.3 step 4 — an iFC that matches is refused until
-// forwarding to an AS exists.
-func TestRoutingFilterMatch(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r := newRig(t)
-		r.h.data = strings.Replace(userData, "</ServiceProfile>", `<InitialFilterCriteria><Priority>30</Priority><TriggerPoint>
-<ConditionTypeCNF>1</ConditionTypeCNF><SPT><Group>0</Group><Method>INVITE</Method></SPT></TriggerPoint>
-<ApplicationServer><ServerName>sip:198.51.100.60:5060</ServerName></ApplicationServer></InitialFilterCriteria></ServiceProfile>`, 1)
-		sr := r.registered("c1", ue).Get("Service-Route")
-		r.requests()
-		if _, code := r.deliver(pcscf, r.invite("tel:+15550199", sr, "<sip:+15550100@ims.example.net>")); code != 501 {
-			t.Errorf("originating: %d", code)
-		}
-		if _, code := r.deliver(icscf, r.invite("tel:+15550100", "<sip:scscf.ims.example.net:6060;lr>", "")); code != 501 {
-			t.Errorf("terminating: %d", code)
-		}
-	})
-}
-
 // §5.4.3.2, last paragraphs — a request in a dialog follows its Route; both
 // of our Record-Route entries (originating and terminating) are removed.
 func TestSubsequent(t *testing.T) {

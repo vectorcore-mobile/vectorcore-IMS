@@ -28,13 +28,16 @@ type respContext struct {
 	lastErr      error
 	timerC       *time.Timer
 	giveUp       *time.Timer
-	hopTimer     *time.Timer    // Hop.Timeout of the current hop
-	finalFor     int            // the hop whose final response was received
-	answered     bool           // a 2xx is being passed on
-	aborted      bool           // given up by the role
-	cancelReason string         // Reason of our CANCEL
-	held         []*sip.Message // responses waiting for Hold
-	heldFor      []int          // and the hop each belongs to
+	hopTimer     *time.Timer         // Hop.Timeout of the current hop
+	waitTimer    *time.Timer         // Hop.Wait of the current hop
+	heard        bool                // the current hop sent a response
+	stale        map[int]*txn.Client // INVITE hops given up by Hop.Wait
+	finalFor     int                 // the hop whose final response was received
+	answered     bool                // a 2xx is being passed on
+	aborted      bool                // given up by the role
+	cancelReason string              // Reason of our CANCEL
+	held         []*sip.Message      // responses waiting for Hold
+	heldFor      []int               // and the hop each belongs to
 	holding      bool
 }
 
@@ -95,6 +98,10 @@ func (c *respContext) tryNext(last *sip.Message, lastLocal bool) {
 		c.hopTimer.Stop()
 		c.hopTimer = nil
 	}
+	if c.waitTimer != nil {
+		c.waitTimer.Stop()
+		c.waitTimer = nil
+	}
 	for c.next < len(c.d.Hops) && !c.wantCancel {
 		hop := c.d.Hops[c.next]
 		c.next++
@@ -122,6 +129,15 @@ func (c *respContext) tryNext(last *sip.Message, lastLocal bool) {
 			continue
 		}
 		c.client = cl
+		c.heard = false
+		if hop.Wait > 0 {
+			waited := hop.Waited
+			c.waitTimer = time.AfterFunc(hop.Wait, func() {
+				if waited == nil || waited() {
+					c.waitExpired(n)
+				}
+			})
+		}
 		if c.invite {
 			c.resetTimerC()
 		} else if hop.Timeout > 0 {
@@ -133,6 +149,9 @@ func (c *respContext) tryNext(last *sip.Message, lastLocal bool) {
 	c.client = nil
 	cancelled, err := c.byCaller, c.lastErr
 	c.mu.Unlock()
+	if !cancelled && c.recover(last) {
+		return
+	}
 	switch {
 	case cancelled:
 		c.finish(sip.NewResponse(c.tx.Req, 487, c.tx.Tag), true)
@@ -235,6 +254,96 @@ func (c *respContext) hopTimedOut(n int) {
 	c.tryNext(nil, false)
 }
 
+// waitExpired is Hop.Wait: hop n sent no response in time.
+func (c *respContext) waitExpired(n int) {
+	c.mu.Lock()
+	if n != c.next || c.done || c.heard || c.finalFor == n || c.client == nil {
+		c.mu.Unlock()
+		return
+	}
+	if c.invite {
+		if c.stale == nil {
+			c.stale = map[int]*txn.Client{}
+		}
+		c.stale[n] = c.client // kept: a late provisional gets a CANCEL
+	} else {
+		c.client.Destroy()
+	}
+	c.lastErr = txn.ErrTimeout
+	c.mu.Unlock()
+	c.tryNext(nil, false)
+}
+
+// late handles a response from an INVITE hop given up by Hop.Wait. Caller
+// holds mu; it is released.
+func (c *respContext) late(n int, r *sip.Message) {
+	cl := c.stale[n]
+	if cl == nil {
+		c.mu.Unlock()
+		return
+	}
+	switch code := r.StatusCode; {
+	case code < 200:
+		delete(c.stale, n)
+		c.cancelClient(cl)
+		c.mu.Unlock()
+	case code < 300:
+		abandoned := c.d.Abandoned
+		c.mu.Unlock()
+		if abandoned != nil {
+			out := r.Clone()
+			out.SetTopVia(nil)
+			abandoned(out)
+		}
+	default:
+		delete(c.stale, n)
+		c.mu.Unlock()
+	}
+}
+
+// cancelClient sends a CANCEL for a client transaction (RFC 3261 §9.1).
+// Caller holds mu.
+func (c *respContext) cancelClient(cl *txn.Client) {
+	m := txn.CancelFor(cl.Request())
+	if _, err := c.p.layer.Send(m, cl.Dest(), c.timers,
+		txn.Callbacks{Response: func(*sip.Message) {}, Failed: func(error) {}}); err != nil {
+		c.p.log.Warn("cancel not sent", "err", err)
+	}
+}
+
+// recover asks Decision.Recover; true when the request goes on.
+func (c *respContext) recover(last *sip.Message) bool {
+	c.mu.Lock()
+	rec, heard := c.d.Recover, c.heard
+	stop := c.done || c.wantCancel || c.aborted
+	c.mu.Unlock()
+	if rec == nil || stop {
+		return false
+	}
+	m, d, ok := rec(last, heard)
+	if !ok {
+		return false
+	}
+	c.mu.Lock()
+	// New hops go after the old ones, so that a late response from an old
+	// hop cannot pass for one of the new.
+	old := c.d.Hops
+	c.next = len(old)
+	d.Hops = append(old[:len(old):len(old)], d.Hops...)
+	c.d, c.lastErr = d, nil
+	c.mu.Unlock()
+	if d.Reject != 0 {
+		c.finish(sip.NewResponse(c.tx.Req, d.Reject, c.tx.Tag), true)
+		return true
+	}
+	prepare(m, d.RecordRoute)
+	c.mu.Lock()
+	c.msg = m
+	c.mu.Unlock()
+	c.tryNext(nil, false)
+	return true
+}
+
 func (c *respContext) failed(n int, err error) {
 	c.mu.Lock()
 	if n != c.next {
@@ -249,6 +358,16 @@ func (c *respContext) failed(n int, err error) {
 // response passes a response on, after Decision.Hold has seen it.
 func (c *respContext) response(n int, r *sip.Message) {
 	c.mu.Lock()
+	if n == c.next {
+		c.heard = c.heard || r.StatusCode < 200
+		if r.StatusCode >= 200 {
+			c.finalFor = n // a Hop.Wait that fires now must not give the hop up
+		}
+		if c.waitTimer != nil {
+			c.waitTimer.Stop()
+			c.waitTimer = nil
+		}
+	}
 	if c.d.Hold == nil {
 		c.mu.Unlock()
 		c.handle(n, r)
@@ -300,7 +419,7 @@ func (c *respContext) handle(n int, r *sip.Message) {
 	code := r.StatusCode
 	c.mu.Lock()
 	if n != c.next {
-		c.mu.Unlock()
+		c.late(n, r)
 		return
 	}
 	if code < 200 {
@@ -337,6 +456,9 @@ func (c *respContext) handle(n int, r *sip.Message) {
 	if code < 300 {
 		// Every 2xx to an INVITE is forwarded, also after the first.
 		c.finish2xx(out)
+		return
+	}
+	if c.recover(out) {
 		return
 	}
 	c.finish(out, false)
@@ -403,7 +525,7 @@ func (c *respContext) end() {
 		return
 	}
 	c.done = true
-	for _, t := range []*time.Timer{c.timerC, c.giveUp, c.hopTimer} {
+	for _, t := range []*time.Timer{c.timerC, c.giveUp, c.hopTimer, c.waitTimer} {
 		if t != nil {
 			t.Stop()
 		}

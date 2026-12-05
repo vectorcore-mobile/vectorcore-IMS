@@ -62,6 +62,11 @@ type Settings struct {
 	Routing Routing
 	// TimerC is the INVITE timer of the proxy (RFC 3261 §16.6 item 11).
 	TimerC time.Duration
+	// ASWait is how long a request to an application server waits for a
+	// response before the filter's default handling applies (TS 24.229
+	// §5.4.3.2, §5.4.3.3: "fails to receive a SIP response within a
+	// configurable time").
+	ASWait time.Duration
 }
 
 // Validate reports every problem at once.
@@ -100,6 +105,11 @@ func (s Settings) Validate() error {
 	if len(s.Trusted) == 0 {
 		errs = append(errs, errors.New("ims.trusted must list the P-CSCFs, I-CSCFs and application servers"))
 	}
+	// The wait must end before the transaction gives up (RFC 3261 §17.1.1.2
+	// timer B, §17.1.2.2 timer F: 64*T1), or it would never apply.
+	if s.ASWait <= 0 || s.ASWait >= 64*s.Timers.T1 {
+		errs = append(errs, errors.New("isc.as_response_timeout must be positive and less than 64 times transactions.t1"))
+	}
 	if !sipURI(s.Routing.ICSCF) || len(s.Routing.HomeDomains) == 0 {
 		errs = append(errs, errors.New("routing.icscf and routing.home_domains are required"))
 	}
@@ -116,6 +126,10 @@ type Counters struct {
 	// with no answer or a failure response.
 	ThirdParty       atomic.Uint64
 	ThirdPartyFailed atomic.Uint64
+	// ASForwarded counts requests sent to application servers; ASFailed those
+	// that met the condition for default handling.
+	ASForwarded atomic.Uint64
+	ASFailed    atomic.Uint64
 	// Reg event: SUBSCRIBEs received, NOTIFYs sent, NOTIFYs failed.
 	Subscribes   atomic.Uint64
 	Notifies     atomic.Uint64
@@ -137,6 +151,9 @@ type SCSCF struct {
 	subs    map[string]*subscriber // by private user identity
 	public  map[string]string      // registered public identity (Cx form) -> private identity
 	watches map[string]*watch      // reg event subscriptions, by our Contact's user part
+
+	chainMu sync.Mutex
+	visits  map[string]*visit // requests at an application server, by token
 }
 
 // New creates an S-CSCF. Attach must be called before requests arrive.
@@ -149,7 +166,7 @@ func New(set Settings, hss HSS, dns resolve.DNS, log *slog.Logger) (*SCSCF, erro
 	}
 	u, _ := sip.ParseURI(set.Name)
 	s := &SCSCF{set: set, hss: hss, dns: dns, log: log, host: u.Host, subs: map[string]*subscriber{},
-		public: map[string]string{}, watches: map[string]*watch{}}
+		public: map[string]string{}, watches: map[string]*watch{}, visits: map[string]*visit{}}
 	// OPEN: §5.4.3.2 step 10 — pres:, im: and service URNs are not routed.
 	px, err := proxy.New(proxy.Config{TimerC: set.TimerC, Schemes: []string{"sip", "tel"}}, s, log)
 	if err != nil {

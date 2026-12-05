@@ -36,6 +36,8 @@ type SCSCFStatus struct {
 	Rejected         uint64 `json:"rejected" doc:"Other requests answered with an error."`
 	ThirdParty       uint64 `json:"third_party" doc:"Third-party REGISTER requests sent to application servers."`
 	ThirdPartyFailed uint64 `json:"third_party_failed" doc:"Third-party REGISTER requests with no answer or a failure response."`
+	ASForwarded      uint64 `json:"as_forwarded" doc:"Requests sent to application servers by initial filter criteria."`
+	ASFailed         uint64 `json:"as_failed" doc:"Requests to application servers that got no answer in time, or a 408 or 5xx before any provisional response."`
 	Subscribes       uint64 `json:"subscribes" doc:"Reg event SUBSCRIBE requests received."`
 	Notifies         uint64 `json:"notifies" doc:"Reg event NOTIFY requests sent."`
 	NotifyFailed     uint64 `json:"notify_failed" doc:"Reg event NOTIFY requests with no answer or a failure response."`
@@ -76,6 +78,7 @@ func (p SCSCF) status() SCSCFStatus {
 		s.Subscribers, s.Registered = p.Core.Counts()
 		s.Registers, s.Challenges, s.AuthFailed, s.Rejected = c.Registers.Load(), c.Challenges.Load(), c.AuthFailed.Load(), c.Rejected.Load()
 		s.ThirdParty, s.ThirdPartyFailed = c.ThirdParty.Load(), c.ThirdPartyFailed.Load()
+		s.ASForwarded, s.ASFailed = c.ASForwarded.Load(), c.ASFailed.Load()
 		s.Subscriptions = p.Core.Subscriptions()
 		s.Subscribes, s.Notifies, s.NotifyFailed = c.Subscribes.Load(), c.Notifies.Load(), c.NotifyFailed.Load()
 	}
@@ -125,6 +128,8 @@ func (p SCSCF) Metrics(w io.Writer) {
 	one("scscf_notify_failed_total", "counter", "Reg event NOTIFY requests with no answer or a failure response.", "", s.NotifyFailed)
 	one("scscf_third_party_total", "counter", "Third-party REGISTER requests sent to application servers.", "", s.ThirdParty)
 	one("scscf_third_party_failed_total", "counter", "Third-party REGISTER requests with no answer or a failure response.", "", s.ThirdPartyFailed)
+	one("scscf_as_forwarded_total", "counter", "Requests sent to application servers by initial filter criteria.", "", s.ASForwarded)
+	one("scscf_as_failed_total", "counter", "Requests to application servers that got no answer in time, or a 408 or 5xx before any provisional response.", "", s.ASFailed)
 	one("scscf_cx_mar_total", "counter", "Multimedia-Auth-Requests sent.", "", s.Cx.MARs)
 	one("scscf_cx_sar_total", "counter", "Server-Assignment-Requests sent.", "", s.Cx.SARs)
 	one("scscf_cx_no_answer_total", "counter", "Cx requests without an answer.", "", s.Cx.NoAnswer)

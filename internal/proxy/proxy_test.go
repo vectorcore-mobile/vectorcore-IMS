@@ -422,7 +422,9 @@ func TestTimerC(t *testing.T) {
 		r.want(hopA, "INVITE")
 		time.Sleep(81*time.Second + time.Millisecond)
 		synctest.Wait()
-		r.want(hopA, "INVITE CANCEL")
+		if got, _ := r.to(hopA); !strings.HasSuffix(got, "INVITE CANCEL") || strings.Count(got, "CANCEL") != 1 {
+			t.Errorf("sent to hopA: %q", got) // INVITE retransmitted over UDP, then one CANCEL
+		}
 		r.answer(hopA, "CANCEL", 200)
 		r.answer(hopA, "INVITE", 487)
 		r.want(ue, "100 180 183 487")
@@ -431,4 +433,102 @@ func TestTimerC(t *testing.T) {
 	if _, err := New(Config{TimerC: 3 * time.Minute, Schemes: []string{"sip"}}, &rig{}, nil); err == nil {
 		t.Error("timer C of 3 minutes accepted")
 	}
+}
+
+func TestHopWait(t *testing.T) {
+	test(t, func(r *rig) { // an INVITE hop that stays silent is given up; a late provisional gets a CANCEL
+		r.d.Hops[0].Wait = 2 * time.Second
+		r.in(ue, msg("INVITE", ""))
+		time.Sleep(2*time.Second + time.Millisecond)
+		synctest.Wait()
+		r.find(hopB, "INVITE")
+		r.answer(hopA, "INVITE", 180)
+		if got, _ := r.to(hopA); !strings.HasSuffix(got, "INVITE CANCEL") || strings.Count(got, "CANCEL") != 1 {
+			t.Errorf("sent to hopA: %q", got) // INVITE retransmitted over UDP, then one CANCEL
+		}
+		r.answer(hopA, "INVITE", 487)
+		r.answer(hopB, "INVITE", 486)
+		r.want(ue, "100 486") // nothing from the given-up hop
+		r.in(ue, msg("ACK", ""))
+	})
+	test(t, func(r *rig) { // a 100 in time stops the wait
+		r.d.Hops[0].Wait = 2 * time.Second
+		r.in(ue, msg("INVITE", ""))
+		r.answer(hopA, "INVITE", 100)
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		r.want(hopB, "")
+		r.answer(hopA, "INVITE", 486)
+		r.want(ue, "100 486")
+		r.in(ue, msg("ACK", ""))
+	})
+}
+
+func TestRecover(t *testing.T) {
+	again := func(r *rig, gotLast *int, gotHeard *bool, ok bool) {
+		r.d.Hops = r.d.Hops[:1]
+		r.d.Recover = func(last *sip.Message, heard bool) (*sip.Message, Decision, bool) {
+			*gotLast, *gotHeard = -1, heard
+			if last != nil {
+				*gotLast = last.StatusCode
+			}
+			m := msg("MESSAGE", "X-Again: yes\r\n")
+			return m, Decision{Hops: []Hop{{Dest: transport.Dest{Network: "udp", Addr: hopB}, Timers: timers}},
+				OnDone: func() { r.mu.Lock(); r.done++; r.mu.Unlock() }}, ok
+		}
+	}
+	test(t, func(r *rig) { // a 500 without a provisional: the role goes on elsewhere
+		var last int
+		var heard bool
+		again(r, &last, &heard, true)
+		r.in(ue, msg("MESSAGE", ""))
+		r.answer(hopA, "MESSAGE", 500)
+		if last != 500 || heard {
+			t.Errorf("Recover got %d, heard %v", last, heard)
+		}
+		if r.find(hopB, "MESSAGE").Get("X-Again") != "yes" {
+			t.Error("the new request was not sent")
+		}
+		r.answer(hopB, "MESSAGE", 200)
+		r.want(ue, "200")
+	})
+	test(t, func(r *rig) { // the role declines: the response is passed on
+		var last int
+		var heard bool
+		again(r, &last, &heard, false)
+		r.in(ue, msg("MESSAGE", ""))
+		r.answer(hopA, "MESSAGE", 100)
+		r.answer(hopA, "MESSAGE", 500)
+		if !heard {
+			t.Error("the 100 was not seen")
+		}
+		r.want(hopB, "")
+		r.want(ue, "500")
+	})
+	test(t, func(r *rig) { // silence (Hop.Wait): last is nil
+		var last int
+		var heard bool
+		again(r, &last, &heard, true)
+		r.d.Hops[0].Wait = 2 * time.Second
+		r.in(ue, msg("MESSAGE", ""))
+		time.Sleep(2*time.Second + time.Millisecond)
+		synctest.Wait()
+		if last != -1 {
+			t.Errorf("Recover got %d", last)
+		}
+		r.answer(hopB, "MESSAGE", 202)
+		r.want(ue, "202")
+	})
+	test(t, func(r *rig) { // not once cancelled
+		var last int
+		var heard bool
+		again(r, &last, &heard, true)
+		r.in(ue, msg("INVITE", ""))
+		r.answer(hopA, "INVITE", 180)
+		c := msg("CANCEL", "")
+		r.in(ue, c)
+		r.answer(hopA, "INVITE", 487)
+		r.want(hopB, "")
+		r.in(ue, msg("ACK", ""))
+	})
 }

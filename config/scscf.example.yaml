@@ -76,6 +76,13 @@ isc:
   # third-party REGISTERs carry P-Access-Network-Info and P-Visited-Network-ID
   # (TS 24.229 5.4.1.7). false leaves them out.
   trust_domain: true
+  # How long a request sent to an application server waits for any response
+  # (a 100 Trying counts) before the filter's DefaultHandling applies:
+  # SESSION_CONTINUED goes on with the next filter or the normal routing,
+  # SESSION_TERMINATED ends the request (TS 24.229 5.4.3.2, 5.4.3.3). The spec
+  # leaves the value to the operator; there is no default. Must be less than
+  # 64 times transactions.t1.
+  as_response_timeout: 2s
 
 registration:
   # TS 24.229 5.4.1.1: the operator sets the minimum and maximum. Shorter gets 423
