@@ -113,3 +113,74 @@ func FuzzProfile(f *testing.F) {
 		}
 	})
 }
+
+// The shape the VectorCore HSS sends: its iFC template inside one
+// ServiceProfile, with comments, AliasIdentityGroupID, empty Extension
+// elements and SPTs without ConditionNegated.
+// ref: vectorcore-hss web/src/pages/IFCProfiles.jsx DEFAULT_IFC_TEMPLATE and
+// internal/ims/shprofile.go BuildCxUserData (informational)
+func TestProfileVectorCoreShape(t *testing.T) {
+	const doc = `<?xml version="1.0" encoding="UTF-8"?>
+<IMSSubscription>
+  <PrivateID>001010000000001@ims.mnc001.mcc001.3gppnetwork.org</PrivateID>
+  <ServiceProfile>
+    <!--VectorCore iFC Template-->
+<PublicIdentity>
+    <Identity>sip:15550100@ims.mnc001.mcc001.3gppnetwork.org</Identity>
+    <Extension><IdentityType>0</IdentityType><Extension><AliasIdentityGroupID>1</AliasIdentityGroupID></Extension></Extension>
+</PublicIdentity>
+<PublicIdentity>
+    <Identity>tel:15550100</Identity>
+    <Extension><IdentityType>0</IdentityType><Extension><AliasIdentityGroupID>1</AliasIdentityGroupID></Extension></Extension>
+</PublicIdentity>
+<!-- Copy SIP REGISTER towards SMSc -->
+<InitialFilterCriteria>
+    <Priority>11</Priority>
+    <TriggerPoint>
+        <ConditionTypeCNF>0</ConditionTypeCNF>
+        <SPT><ConditionNegated>0</ConditionNegated><Group>0</Group><Method>REGISTER</Method><Extension></Extension></SPT>
+    </TriggerPoint>
+    <ApplicationServer>
+        <ServerName>sip:smsc.ims.mnc001.mcc001.3gppnetwork.org:5060</ServerName>
+        <DefaultHandling>0</DefaultHandling>
+        <Extension><IncludeRegisterRequest/><IncludeRegisterResponse/></Extension>
+    </ApplicationServer>
+</InitialFilterCriteria>
+<InitialFilterCriteria>
+    <Priority>25</Priority>
+    <TriggerPoint>
+        <ConditionTypeCNF>1</ConditionTypeCNF>
+        <SPT><ConditionNegated>0</ConditionNegated><Group>1</Group><SIPHeader><Header>Recv-Info</Header><Content>"g.3gpp.ussd"</Content></SIPHeader></SPT>
+    </TriggerPoint>
+    <ApplicationServer><ServerName>sip:ussd.ims.mnc001.mcc001.3gppnetwork.org:5060</ServerName><DefaultHandling>0</DefaultHandling></ApplicationServer>
+</InitialFilterCriteria>
+<InitialFilterCriteria>
+    <Priority>30</Priority>
+    <TriggerPoint>
+        <ConditionTypeCNF>1</ConditionTypeCNF>
+        <SPT><ConditionNegated>0</ConditionNegated><Group>0</Group><Method>INVITE</Method><Extension></Extension></SPT>
+        <SPT><Group>0</Group><SessionCase>0</SessionCase></SPT>
+    </TriggerPoint>
+    <ApplicationServer><ServerName>sip:tas.ims.mnc001.mcc001.3gppnetwork.org</ServerName><DefaultHandling>0</DefaultHandling></ApplicationServer>
+</InitialFilterCriteria>
+  </ServiceProfile>
+</IMSSubscription>`
+	p, err := ParseProfile([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp := p.Services[0]
+	if len(sp.Identities) != 2 || sp.Identities[1].Identity != "tel:15550100" || sp.Identities[1].Type != 0 || len(sp.Filters) != 3 {
+		t.Fatalf("%+v", sp)
+	}
+	f := sp.Filters[0]
+	if f.Priority != 11 || !f.Server.IncludeRequest || !f.Server.IncludeResponse || f.Trigger.SPTs[0].Value != "REGISTER" || len(f.Trigger.SPTs[0].RegistrationTypes) != 0 {
+		t.Errorf("filter 11: %+v", f)
+	}
+	if s := sp.Filters[1].Trigger.SPTs[0]; s.Kind != "SIPHeader" || s.Content != `"g.3gpp.ussd"` {
+		t.Errorf("filter 25: %+v", s)
+	}
+	if s := sp.Filters[2].Trigger.SPTs[1]; s.Kind != "SessionCase" || s.Case != OriginatingRegistered || s.Negated {
+		t.Errorf("filter 30: %+v", s)
+	}
+}

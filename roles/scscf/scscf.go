@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"vectorcore-ims/internal/cx"
+	"vectorcore-ims/internal/resolve"
 	"vectorcore-ims/internal/sip"
 	"vectorcore-ims/internal/transport"
 	"vectorcore-ims/internal/txn"
@@ -42,6 +43,14 @@ type Settings struct {
 	DefaultExpires time.Duration
 	// AuthWait is timer reg-await-auth (TS 24.229 §5.4.1.2.1 step 7; table 7.8.1: 4 minutes).
 	AuthWait time.Duration
+	// Timers are the SIP timers of the requests we send (TS 24.229 table 7.7.1).
+	Timers txn.Timers
+	// DNSTimeout bounds a lookup of an application server (RFC 3263).
+	DNSTimeout time.Duration
+	// TrustAS says the application servers the HSS names are in our trust
+	// domain: they get P-Access-Network-Info and P-Visited-Network-ID in
+	// third-party REGISTERs (TS 24.229 §5.4.1.7).
+	TrustAS bool
 }
 
 // Validate reports every problem at once.
@@ -68,6 +77,12 @@ func (s Settings) Validate() error {
 	if s.AuthWait <= 0 {
 		errs = append(errs, errors.New("registration.auth_wait must be positive"))
 	}
+	if s.Timers.T1 <= 0 {
+		errs = append(errs, errors.New("transactions.t1 must be positive"))
+	}
+	if s.DNSTimeout <= 0 {
+		errs = append(errs, errors.New("ims.dns_timeout must be positive"))
+	}
 	return errors.Join(errs...)
 }
 
@@ -77,31 +92,40 @@ type Counters struct {
 	Challenges atomic.Uint64 // 401 sent
 	AuthFailed atomic.Uint64 // challenge responses that did not match
 	Rejected   atomic.Uint64 // other refusals
+	// ThirdParty counts third-party REGISTERs sent; ThirdPartyFailed those
+	// with no answer or a failure response.
+	ThirdParty       atomic.Uint64
+	ThirdPartyFailed atomic.Uint64
 }
 
 // SCSCF is the S-CSCF.
 type SCSCF struct {
 	Counters
-	set  Settings
-	hss  HSS
-	log  *slog.Logger
-	host string // our host, from Name
+	set   Settings
+	hss   HSS
+	dns   resolve.DNS
+	layer *txn.Layer
+	log   *slog.Logger
+	host  string // our host, from Name
 
 	mu   sync.Mutex
 	subs map[string]*subscriber // by private user identity
 }
 
-// New creates an S-CSCF.
-func New(set Settings, hss HSS, log *slog.Logger) (*SCSCF, error) {
+// New creates an S-CSCF. Attach must be called before requests arrive.
+func New(set Settings, hss HSS, dns resolve.DNS, log *slog.Logger) (*SCSCF, error) {
 	if err := set.Validate(); err != nil {
 		return nil, err
 	}
-	if hss == nil {
-		return nil, errors.New("scscf: an HSS client is required")
+	if hss == nil || dns == nil {
+		return nil, errors.New("scscf: an HSS client and a DNS client are required")
 	}
 	u, _ := sip.ParseURI(set.Name)
-	return &SCSCF{set: set, hss: hss, log: log, host: u.Host, subs: map[string]*subscriber{}}, nil
+	return &SCSCF{set: set, hss: hss, dns: dns, log: log, host: u.Host, subs: map[string]*subscriber{}}, nil
 }
+
+// Attach gives the S-CSCF the transaction layer it sends its own requests with.
+func (s *SCSCF) Attach(l *txn.Layer) { s.layer = l }
 
 // Request implements txn.Core. A REGISTER is answered here; the Cx queries
 // run outside the transport's goroutine.

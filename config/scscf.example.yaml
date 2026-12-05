@@ -32,6 +32,14 @@ ims:
   # The "realm" of our challenges. Our phones use the home domain (TS 24.229 5.4.1.2.1A
   # asks for "a globally unique name of the S-CSCF"; see the OPEN in roles/scscf).
   realm: ims.example.net
+  dns_server: 192.0.2.53:53  # finds the application servers the HSS names (RFC 3263)
+  dns_timeout: 2s
+
+isc:
+  # true: the application servers in the user profiles are in our trust domain, so
+  # third-party REGISTERs carry P-Access-Network-Info and P-Visited-Network-ID
+  # (TS 24.229 5.4.1.7). false leaves them out.
+  trust_domain: true
 
 registration:
   # TS 24.229 5.4.1.1: the operator sets the minimum and maximum. Shorter gets 423

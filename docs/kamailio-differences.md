@@ -38,3 +38,5 @@
 | I-CSCF: REGISTER from outside `ims.trusted` gets 403 | Accepts REGISTER from any source | TS 24.229 §5.3.1.2 |
 | S-CSCF: a new initial registration of a private identity from another contact address ends its earlier registrations, and the HSS is told about the other public identities | ims_registrar_scscf save.c keeps the old contact too | TS 24.229 §5.4.1.2.2 step 4A, §5.4.1.2.1 NOTE 5; lab 2026-12-05: phones showed twice in the registrations table |
 | S-CSCF: one Service-Route per registration (`;orig=<token>`) | `sip:orig@scscf` for all | TS 24.229 §5.4.1.2.2F c) A) ("a different SIP URI for each registration") |
+| S-CSCF iFC: a RequestURI pattern is matched against the host and port of a SIP URI, or the number of a tel URI | ims_isc checker.c matches against the whole Request-URI | TS 29.228 Annex F |
+| S-CSCF iFC: patterns are case-sensitive, except for header names; the method must be equal | ims_isc compiles every pattern with REG_ICASE and compares the method as a prefix without case | TS 29.228 Annex F; RFC 3261 §7.1 (methods), §7.3.1 (header names) |

@@ -10,6 +10,7 @@ import (
 	"vectorcore-ims/internal/config"
 	"vectorcore-ims/internal/cx"
 	"vectorcore-ims/internal/diameter"
+	"vectorcore-ims/internal/resolve"
 )
 
 // productName is the Diameter Product-Name.
@@ -22,9 +23,14 @@ type Config struct {
 	SIP             config.SIP          `yaml:"sip"`
 	Transactions    config.Transactions `yaml:"transactions"`
 	IMS             struct {
-		Name  string `yaml:"name"`
-		Realm string `yaml:"realm"`
+		Name       string          `yaml:"name"`
+		Realm      string          `yaml:"realm"`
+		DNSServer  string          `yaml:"dns_server"`
+		DNSTimeout config.Duration `yaml:"dns_timeout"`
 	} `yaml:"ims"`
+	ISC struct {
+		TrustDomain *bool `yaml:"trust_domain"`
+	} `yaml:"isc"`
 	Registration struct {
 		MinExpires     config.Duration `yaml:"min_expires"`
 		MaxExpires     config.Duration `yaml:"max_expires"`
@@ -42,12 +48,22 @@ type Config struct {
 func (c *Config) Settings() (Settings, error) {
 	r := c.Registration
 	s := Settings{Name: c.IMS.Name, Realm: c.IMS.Realm, MinExpires: time.Duration(r.MinExpires),
-		MaxExpires: time.Duration(r.MaxExpires), DefaultExpires: time.Duration(r.DefaultExpires), AuthWait: time.Duration(r.AuthWait)}
+		MaxExpires: time.Duration(r.MaxExpires), DefaultExpires: time.Duration(r.DefaultExpires), AuthWait: time.Duration(r.AuthWait),
+		Timers: c.Transactions.Timers(), DNSTimeout: time.Duration(c.IMS.DNSTimeout)}
+	if c.ISC.TrustDomain == nil {
+		return s, errors.New("isc.trust_domain is required")
+	}
+	s.TrustAS = *c.ISC.TrustDomain
 	var err error
 	if s.Addr, err = netip.ParseAddrPort(c.SIP.Listen); err != nil {
 		return s, fmt.Errorf("sip.listen: %w", err)
 	}
 	return s, s.Validate()
+}
+
+// Resolver returns the DNS client.
+func (c *Config) Resolver() resolve.DNS {
+	return resolve.NewClient(c.IMS.DNSServer, time.Duration(c.IMS.DNSTimeout))
 }
 
 // CxConfig returns the Cx client settings.
@@ -80,6 +96,9 @@ func (c *Config) Validate() error {
 	}
 	if _, err := c.Settings(); err != nil {
 		errs = append(errs, err)
+	}
+	if _, err := netip.ParseAddrPort(c.IMS.DNSServer); err != nil {
+		errs = append(errs, fmt.Errorf("ims.dns_server: %w", err))
 	}
 	// A REGISTER waits for the HSS; the P-CSCF gives up after 64*T1
 	// (RFC 3261 §17.1.2.2 timer F). A challenge takes an MAR, a registration an SAR.

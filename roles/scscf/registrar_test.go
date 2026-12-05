@@ -2,9 +2,12 @@ package scscf
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/netip"
 	"strings"
 	"sync"
@@ -13,6 +16,7 @@ import (
 	"time"
 
 	"vectorcore-ims/internal/cx"
+	"vectorcore-ims/internal/resolve"
 	"vectorcore-ims/internal/sip"
 	"vectorcore-ims/internal/transport"
 	"vectorcore-ims/internal/txn"
@@ -45,6 +49,7 @@ type fakeHSS struct {
 	sar  []cx.AssignRequest
 	n    byte
 	fail bool
+	data string // User-Data; userData when ""
 }
 
 func (f *fakeHSS) MultimediaAuth(q cx.AuthRequest) (cx.AuthAnswer, error) {
@@ -63,7 +68,11 @@ func (f *fakeHSS) ServerAssignment(q cx.AssignRequest) (cx.AssignAnswer, error) 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sar = append(f.sar, q)
-	return cx.AssignAnswer{Result: cx.Result{Code: 2001}, HSS: "hss1", UserData: []byte(userData)}, nil
+	data := f.data
+	if data == "" {
+		data = userData
+	}
+	return cx.AssignAnswer{Result: cx.Result{Code: 2001}, HSS: "hss1", UserData: []byte(data)}, nil
 }
 
 func (f *fakeHSS) sars() []cx.AssignmentType {
@@ -78,42 +87,85 @@ func (f *fakeHSS) sars() []cx.AssignmentType {
 }
 
 type rig struct {
-	t   *testing.T
-	s   *SCSCF
-	h   *fakeHSS
-	l   *txn.Layer
-	mu  sync.Mutex
-	out []*sip.Message
-	seq int
+	t    *testing.T
+	s    *SCSCF
+	h    *fakeHSS
+	l    *txn.Layer
+	mu   sync.Mutex
+	out  []*sip.Message // responses
+	reqs []sent         // requests we sent: third-party REGISTERs
+	seq  int
 }
 
-func (r *rig) Send(_ transport.Dest, b []byte, _ func(error)) {
+type sent struct {
+	m    *sip.Message
+	dest transport.Dest
+}
+
+func (r *rig) Send(d transport.Dest, b []byte, _ func(error)) {
 	m, err := sip.ParseDatagram(b)
 	if err != nil {
 		r.t.Errorf("unreadable: %v", err)
 		return
 	}
 	r.mu.Lock()
-	r.out = append(r.out, m)
+	if m.IsRequest() {
+		r.reqs = append(r.reqs, sent{m, d})
+	} else {
+		r.out = append(r.out, m)
+	}
 	r.mu.Unlock()
+}
+
+// requests returns the requests sent since the last call, retransmissions left out.
+func (r *rig) requests() []sent {
+	synctest.Wait()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []sent
+	seen := map[string]bool{}
+	for _, q := range r.reqs {
+		k := q.m.Get("Via")
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, q)
+		}
+	}
+	r.reqs = nil
+	return out
+}
+
+// noDNS fails every lookup: tests use addresses.
+type noDNS struct{}
+
+func (noDNS) LookupNAPTR(context.Context, string) ([]resolve.NAPTR, error) {
+	return nil, errors.New("no")
+}
+func (noDNS) LookupSRV(context.Context, string, string, string) (string, []*net.SRV, error) {
+	return "", nil, errors.New("no")
+}
+func (noDNS) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	return nil, errors.New("no")
 }
 
 func settings() Settings {
 	return Settings{Addr: self, Name: "sip:scscf.ims.example.net:6060", Realm: realm, MinExpires: 60 * time.Second,
-		MaxExpires: 3600 * time.Second, DefaultExpires: 600 * time.Second, AuthWait: 4 * time.Minute}
+		MaxExpires: 3600 * time.Second, DefaultExpires: 600 * time.Second, AuthWait: 4 * time.Minute,
+		Timers: timers, DNSTimeout: time.Second, TrustAS: true}
 }
 
 func newRig(t *testing.T) *rig {
 	r := &rig{t: t, h: &fakeHSS{}}
 	log := slog.New(slog.DiscardHandler)
 	var err error
-	if r.s, err = New(settings(), r.h, log); err != nil {
+	if r.s, err = New(settings(), r.h, noDNS{}, log); err != nil {
 		t.Fatal(err)
 	}
 	if r.l, err = txn.New(txn.Config{SentBy: self, MaxTransactions: 100,
 		ServerTimers: func(transport.Source) txn.Timers { return timers }}, r, r.s, log); err != nil {
 		t.Fatal(err)
 	}
+	r.s.Attach(r.l)
 	return r
 }
 
@@ -140,7 +192,8 @@ func (r *rig) register(callID, contact string, expires int, auth string) *sip.Me
 		"Max-Forwards: 68\r\nFrom: <%s>;tag=f\r\nTo: <%s>\r\nCall-ID: %s\r\nCSeq: %d REGISTER\r\n"+
 		"Contact: <%s>;expires=%d;+g.3gpp.icsi-ref=\"urn%%3Aurn-7%%3A3gpp-service.ims.icsi.mmtel\"\r\n"+
 		"Path: <sip:term@pcscf.ims.example.net;lr>\r\nAuthorization: %s\r\n"+
-		"P-Charging-Vector: icid-value=abc;orig-ioi=visited\r\nContent-Length: 0\r\n\r\n",
+		"P-Charging-Vector: icid-value=abc;orig-ioi=visited\r\n"+
+		"P-Access-Network-Info: 3GPP-E-UTRAN-FDD;utran-cell-id-3gpp=0010100010019B01\r\nContent-Length: 0\r\n\r\n",
 		icscf, r.seq, r.seq, public, public, callID, r.seq, contact, expires, auth)
 	m, err := sip.ParseDatagram([]byte(s))
 	if err != nil {
@@ -370,14 +423,13 @@ func TestRegisterNewContactReplaces(t *testing.T) {
 	})
 }
 
-// §5.4.1.1 — only IMS AKA.
+// §5.4.1.1 — only IMS AKA (without IPsec too: TestAKAWithoutIPsec).
 func TestRegisterRefused(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
 		for name, auth := range map[string]string{
-			"no integrity-protected": `Digest username="` + private + `", realm="` + realm + `", uri="sip:x", nonce="", response=""`,
-			"tls-yes":                `Digest username="` + private + `", realm="` + realm + `", uri="sip:x", nonce="", response="", integrity-protected="tls-yes"`,
-			"AKAv2":                  `Digest username="` + private + `", realm="` + realm + `", uri="sip:x", nonce="", response="", algorithm=AKAv2-SHA-256, integrity-protected="no"`,
+			"tls-yes": `Digest username="` + private + `", realm="` + realm + `", uri="sip:x", nonce="", response="", integrity-protected="tls-yes"`,
+			"AKAv2":   `Digest username="` + private + `", realm="` + realm + `", uri="sip:x", nonce="", response="", algorithm=AKAv2-SHA-256, integrity-protected="no"`,
 		} {
 			if got := r.send(r.register("c1", ue, 600, auth)); got.StatusCode != 403 {
 				t.Errorf("%s: %d", name, got.StatusCode)

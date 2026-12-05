@@ -29,10 +29,12 @@ type SCSCFStatus struct {
 	Subscribers int `json:"subscribers" doc:"Private identities registered or being authenticated."`
 	Registered  int `json:"registered" doc:"Public identities registered."`
 
-	Registers  uint64 `json:"registers" doc:"REGISTER requests handled."`
-	Challenges uint64 `json:"challenges" doc:"401 responses sent."`
-	AuthFailed uint64 `json:"auth_failed" doc:"Challenge responses that did not match."`
-	Rejected   uint64 `json:"rejected" doc:"Other requests answered with an error."`
+	Registers        uint64 `json:"registers" doc:"REGISTER requests handled."`
+	Challenges       uint64 `json:"challenges" doc:"401 responses sent."`
+	AuthFailed       uint64 `json:"auth_failed" doc:"Challenge responses that did not match."`
+	Rejected         uint64 `json:"rejected" doc:"Other requests answered with an error."`
+	ThirdParty       uint64 `json:"third_party" doc:"Third-party REGISTER requests sent to application servers."`
+	ThirdPartyFailed uint64 `json:"third_party_failed" doc:"Third-party REGISTER requests with no answer or a failure response."`
 
 	Cx       SCSCFCx        `json:"cx"`
 	Diameter []DiameterPeer `json:"diameter" nullable:"false"`
@@ -69,6 +71,7 @@ func (p SCSCF) status() SCSCFStatus {
 		s.Name = p.Core.Settings().Name
 		s.Subscribers, s.Registered = p.Core.Counts()
 		s.Registers, s.Challenges, s.AuthFailed, s.Rejected = c.Registers.Load(), c.Challenges.Load(), c.AuthFailed.Load(), c.Rejected.Load()
+		s.ThirdParty, s.ThirdPartyFailed = c.ThirdParty.Load(), c.ThirdPartyFailed.Load()
 	}
 	if p.Cx != nil {
 		s.Cx = SCSCFCx{p.Cx.MARs.Load(), p.Cx.SARs.Load(), p.Cx.NoAnswer.Load()}
@@ -110,6 +113,8 @@ func (p SCSCF) Metrics(w io.Writer) {
 	one("scscf_challenges_total", "counter", "401 responses sent.", "", s.Challenges)
 	one("scscf_auth_failed_total", "counter", "Challenge responses that did not match.", "", s.AuthFailed)
 	one("scscf_rejected_total", "counter", "Other requests answered with an error.", "", s.Rejected)
+	one("scscf_third_party_total", "counter", "Third-party REGISTER requests sent to application servers.", "", s.ThirdParty)
+	one("scscf_third_party_failed_total", "counter", "Third-party REGISTER requests with no answer or a failure response.", "", s.ThirdPartyFailed)
 	one("scscf_cx_mar_total", "counter", "Multimedia-Auth-Requests sent.", "", s.Cx.MARs)
 	one("scscf_cx_sar_total", "counter", "Server-Assignment-Requests sent.", "", s.Cx.SARs)
 	one("scscf_cx_no_answer_total", "counter", "Cx requests without an answer.", "", s.Cx.NoAnswer)

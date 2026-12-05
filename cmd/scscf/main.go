@@ -98,7 +98,7 @@ func run(path string, debug bool) error {
 	if err != nil {
 		return err
 	}
-	core, err := scscf.New(set, hss, log)
+	core, err := scscf.New(set, hss, cfg.Resolver(), log)
 	if err != nil {
 		return err
 	}
@@ -116,6 +116,7 @@ func run(path string, debug bool) error {
 		_ = sipServer.Close(c)
 		return err
 	}
+	core.Attach(layer)
 	wire.Next = layer
 
 	diaCtx, diaStop := context.WithCancel(context.Background())

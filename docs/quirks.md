@@ -21,3 +21,21 @@ Each one needs an evidence pcap (CLAUDE.md §5).
   (only shared suites; its protected REGISTER follows). The TCP close after each 401
   is in the original captures only.
 - Test: `TestSonimSharedSuites` in `roles/pcscf/ipsec_test.go` replays the phone's REGISTER.
+
+## S-CSCF: IMS AKA without IPsec
+
+- Behaviour: `roles/scscf/registrar.go` (`register`), always on, no flag (operator
+  decision 2026-12-05: "many UEs do not use IPSec it's not required so we should not
+  have a on/off setting we should just accept it"; CLAUDE.md §5 asks for a flag).
+- Departs from: TS 24.229 §5.4.1.1 items 9 and 10. Without IPsec the P-CSCF marks a
+  REGISTER as for SIP digest (§5.2.2.1 4B): no `integrity-protected` on the first one,
+  `ip-assoc-pending` on the challenge response, `ip-assoc-yes` on a reregistration from
+  the same address. The spec sends these to SIP digest procedures; the phones answer an
+  IMS AKA challenge (AKAv1-MD5), so we run the IMS AKA procedures (§5.4.1.2.1,
+  §5.4.1.2.2). A challenge response with no parameter at all (Kamailio's P-CSCF) is
+  checked against the challenge.
+- Devices: iPhone (iOS 16) without IPsec; many UEs do not use it.
+- Evidence: `testdata/pcaps/volte-iphone-mo-remote-bye.pcap` frames 3 and 9 (AKA, no
+  sec-agree, no `integrity-protected`); lab 2026-12-05: the iPhone's first REGISTER
+  through our P-CSCF had no parameter and our S-CSCF answered 403.
+- Test: `TestAKAWithoutIPsec` in `roles/scscf/noipsec_test.go` replays frame 3.

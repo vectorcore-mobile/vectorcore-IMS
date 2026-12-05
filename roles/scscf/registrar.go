@@ -53,6 +53,9 @@ type registration struct {
 	associated []string // P-Associated-URI entries, the default first
 	route      string   // our Service-Route entry for it
 	bindings   []*binding
+	services   []service          // the profile's service profiles, filters compiled
+	as         map[string]*asLink // by AS URI and To identity (TS 24.229 §5.4.0)
+	last       *sip.Message       // the last REGISTER, for a deregistration by the network
 }
 
 // binding is one contact address bound to a registration.
@@ -228,20 +231,35 @@ func (s *SCSCF) register(tx *txn.Server) {
 	}
 	sub := s.subscriber(private)
 	defer s.release(sub)
-	switch p := sip.DigestGet(auth, "integrity-protected"); p {
-	case "no":
+	answered := sip.DigestGet(auth, "response") != "" && sub.auth != nil
+	switch p := sip.DigestGet(auth, "integrity-protected"); {
+	case p == "no", p == "" && !answered, p == "ip-assoc-pending" && sub.auth == nil:
 		// TS 24.229 §5.4.1.1 item 1, §5.4.1.2.1 — initial registration. The
 		// "response" is ignored.
 		s.challenge(tx, sub, public, auth, nil)
-	case "yes":
+	case p == "yes", p == "ip-assoc-yes", p == "ip-assoc-pending", p == "":
 		s.protected(tx, sub, public, auth, req)
 	default:
-		// OPEN: TS 24.229 §5.4.1.1 items 2A, 9 to 11 — "tls-connected",
-		// SIP digest ("tls-*", "ip-assoc-*"), "auth-done" or no parameter:
-		// not supported. Which response? 403 for now.
+		// OPEN: TS 24.229 §5.4.1.1 items 2A, 10 and 11 — "tls-connected",
+		// "tls-*", "auth-done": not supported. Which response? 403 for now.
 		s.reject(tx, 403, "integrity-protected="+p+" is not supported")
 	}
 }
+
+// IMS AKA without IPsec, accepted always (operator decision 2026-12-05: "many
+// UEs do not use IPSec it's not required so ... we should just accept it").
+// Departs from TS 24.229 §5.4.1.1 items 9 and 10: a P-CSCF that has no IPsec
+// with the UE marks a REGISTER as for SIP digest (§5.2.2.1 4B): no parameter
+// on the first REGISTER, "ip-assoc-pending" on the challenge response,
+// "ip-assoc-yes" on a reregistration from the same address. The UE still
+// answers an AKA challenge (RFC 3310), so these run the IMS AKA procedures
+// as "no" (no parameter, or "ip-assoc-pending" with no challenge pending) and
+// "yes" (the others). A P-CSCF that adds no parameter at all (Kamailio's)
+// gets the same: a challenge response is checked against the challenge.
+// pcap: testdata/pcaps/volte-iphone-mo-remote-bye.pcap frames 3, 9 (AKA
+// without IPsec, no integrity-protected from the P-CSCF); lab 2026-12-05:
+// the iPhone's first REGISTER through our P-CSCF had no parameter and got 403.
+// See docs/quirks.md.
 
 // challenge is TS 24.229 §5.4.1.2.1 steps 3 to 7 and §5.4.1.2.1A: fetch a
 // vector and send a 401. resync is RAND || AUTS after a synchronisation
@@ -444,6 +462,7 @@ func (s *SCSCF) bind(tx *txn.Server, sub *subscriber, public string, req regRequ
 	}
 	contacts := chooseContacts(req.contacts)
 	reg := sub.regs[public]
+	isNew := false
 	if assign {
 		a, err := s.hss.ServerAssignment(cx.AssignRequest{Public: []string{public}, Private: sub.private,
 			ServerName: s.set.Name, Type: cx.AssignRegistration, HSS: sub.hss})
@@ -465,6 +484,12 @@ func (s *SCSCF) bind(tx *txn.Server, sub *subscriber, public string, req regRequ
 			s.reject(tx, 500, "user profile from the HSS is unusable")
 			return
 		}
+		services, err := compile(profile)
+		if err != nil {
+			// The same as an unusable profile (see compile).
+			s.reject(tx, 500, "initial filter criteria from the HSS are unusable: "+err.Error())
+			return
+		}
 		// Step 4A — no "reg-id" (we do not support multiple registrations,
 		// RFC 5626): earlier registrations of this private identity from
 		// another contact address end. NOTE 5 — the HSS is told about the
@@ -482,11 +507,13 @@ func (s *SCSCF) bind(tx *txn.Server, sub *subscriber, public string, req regRequ
 			reg = nil
 		}
 		if reg == nil {
-			reg = &registration{public: public, route: s.serviceRoute()}
+			reg = &registration{public: public, route: s.serviceRoute(), as: map[string]*asLink{}}
 			sub.regs[public] = reg
+			isNew = true
 		}
 		reg.profile = profile
 		reg.associated = associated(profile)
+		reg.services = services
 	}
 	if reg == nil {
 		s.reject(tx, 500, "registration state lost")
@@ -502,6 +529,7 @@ func (s *SCSCF) bind(tx *txn.Server, sub *subscriber, public string, req regRequ
 		}
 	}
 	now := time.Now()
+	var granted time.Duration // the longest expiration given in this 200
 	for _, c := range contacts {
 		b := reg.lookup(c.addr.URI)
 		if c.expires == 0 {
@@ -513,6 +541,7 @@ func (s *SCSCF) bind(tx *txn.Server, sub *subscriber, public string, req regRequ
 			reg.bindings = append(reg.bindings, b)
 		}
 		life := min(c.expires, s.set.MaxExpires) // step 8 — "may reduce"
+		granted = max(granted, life)
 		b.contact, b.path, b.callID, b.cseq, b.expires = c.addr, req.path, req.callID, req.cseq, now.Add(life)
 		if b.timer != nil {
 			b.timer.Stop()
@@ -520,20 +549,31 @@ func (s *SCSCF) bind(tx *txn.Server, sub *subscriber, public string, req regRequ
 		bb := b
 		b.timer = time.AfterFunc(life, func() { s.expire(sub, reg, bb) })
 	}
-	if len(reg.bindings) == 0 {
+	gone := len(reg.bindings) == 0
+	if gone {
 		delete(sub.regs, public)
 		s.assign(sub, []string{public}, cx.UserDeregistration)
 	}
+	reg.last = tx.Req
 	r := s.response(tx, 200)
 	// §5.4.1.2.2F a) to c), f).
 	r.SetList("Path", req.path)
 	r.SetList("P-Associated-URI", reg.associated)
 	r.Set("Service-Route", "<"+reg.route+">")
 	r.SetList("Contact", reg.contacts(now, nil))
-	// Not yet: P-Charging-Function-Addresses (d), GRUU (g), third-party
-	// REGISTER to the application servers (§5.4.1.7).
+	// Not yet: P-Charging-Function-Addresses (d), GRUU (g).
 	tx.Respond(r)
 	s.log.Info("registered", "public", public, "assign", assign, "contacts", len(reg.bindings))
+	// §5.4.1.2.2, after the 200 — third-party REGISTERs (§5.4.1.7).
+	// TS 29.228 Annex B.2.3 — the registration type of the REGISTER.
+	switch {
+	case gone:
+		go s.sendAS(s.notifyAS(sub, reg, tx.Req, nil, cx.DeRegistrationType, 0, true))
+	case isNew:
+		go s.sendAS(s.notifyAS(sub, reg, tx.Req, r, cx.InitialRegistration, granted, true))
+	default:
+		go s.sendAS(s.notifyAS(sub, reg, tx.Req, r, cx.ReRegistration, granted, true))
+	}
 }
 
 // otherContact reports whether the subscriber has a binding to a contact
@@ -607,11 +647,13 @@ func (s *SCSCF) deregister(tx *txn.Server, sub *subscriber, public string, req r
 		delete(sub.regs, public)
 		s.assign(sub, []string{public}, cx.UserDeregistration)
 	}
-	// Not yet: dialogs released (steps 5, 9) and third-party REGISTER (step 8).
+	// Not yet: dialogs released (steps 5, 9).
 	r := s.response(tx, 200)
 	r.SetList("Contact", reg.contacts(time.Now(), gone)) // step 10
 	tx.Respond(r)
 	s.log.Info("deregistered", "public", public, "contacts", len(gone))
+	// Step 8; §5.4.1.7 f) — expiration zero, even when contacts remain (NOTE 2).
+	go s.sendAS(s.notifyAS(sub, reg, tx.Req, nil, cx.DeRegistrationType, 0, true))
 }
 
 // expire ends a binding whose registration expired. When it was the last one
@@ -627,6 +669,11 @@ func (s *SCSCF) expire(sub *subscriber, reg *registration, b *binding) {
 	if len(reg.bindings) == 0 {
 		delete(sub.regs, reg.public)
 		s.assign(sub, []string{reg.public}, cx.TimeoutDeregistration)
+		// We take the end of a registration by its expiry as a deregistration by
+		// the network, an "internal event in the S-CSCF" (§5.4.1.5 NOTE 1): the
+		// ASs get a third-party REGISTER as if the UE had sent an equivalent
+		// REGISTER (§5.4.1.5), with expiration zero (§5.4.1.7 f)).
+		go s.sendAS(s.notifyAS(sub, reg, reg.last, nil, cx.DeRegistrationType, 0, false))
 	}
 }
 
