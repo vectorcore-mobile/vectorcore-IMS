@@ -14,6 +14,8 @@
 | TS 29.514 | V17.16.0 |
 | TS 23.380 | V17.3.0 |
 | TS 29.229 | V17.3.0 |
+| TS 29.228 | V17.1.0 |
+| TS 23.003 | V17.11.0 |
 
 Implemented for Rx: TS 29.214 §4.4.1, §4.4.2, §4.4.4, §4.4.5, §4.4.6.1, §4.4.6.2, §4.4.6.3, §5.3, §5.5, §5.6 and Annex A.1, A.2.0, A.3, A.4 (TS 29.213 §B.1);
 TS 29.213 §6.2 (UDP media); TS 24.229 §5.2.7.2, §5.2.8.1 (release by the P-CSCF).
@@ -27,6 +29,10 @@ Also used: TS 32.260 V17.5.0 (charging ID).
 P-CSCF restoration: TS 23.380 §5.5.2 step 5; TS 24.229 §4.14.2, §5.2.6.4.1, §7.2.11;
 TS 29.214 §4.4.7, §5.4.1 (Supported-Features, TS 29.229 §6.3.29-31). RFC 7155 §4.2.5
 (Called-Station-Id), RFC 8506 §8.47 (END_USER_IMSI).
+
+I-CSCF: TS 24.229 §5.3.1.1-§5.3.1.3, §5.3.2.1 (not the "orig", PSI, transit and P-Profile-Key
+parts), §5.3.2.2, §5.3.5 (in part); TS 29.228 §6.1.1, §6.1.4, §6.7; TS 29.229 §5.3, §6.1.1,
+§6.1.2, §6.1.5, §6.1.6, §6.3.24; TS 23.003 §13.4 (identities on Cx) (`internal/cx`, `roles/icscf`).
 
 Implemented from 3GPP so far: TS 24.229 §7.7 timers, and parts of §5.2.1, §5.2.2.1, §5.2.2.3, §5.2.3, §5.2.4,
 §5.2.5.1 and §5.2.6 (P-CSCF without IPsec). `OPEN:` comments mark what is missing.
@@ -51,3 +57,5 @@ IETF documents used so far:
 | RFC 4566, 3605, 5761 | Session descriptions |
 | RFC 2045, 2046, 5621 | Multipart bodies: the SDP part next to a location object |
 | RFC 3326 | Reason header |
+| RFC 5627 | GRUU: the "gr" parameter, public GRUU (I-CSCF) |
+| RFC 3966 | tel URI: visual separators (I-CSCF) |

@@ -1,0 +1,71 @@
+# I-CSCF example. Every field is required; there are no hidden defaults.
+# Limits and timeouts here are local choices, not values from a 3GPP spec.
+log:
+  level: info             # debug, info, warn, error
+  file: ""                # path of a log file (JSON lines), or "" for none
+  recent: 50              # records kept for the API's /logs, 1-1000
+shutdown_timeout: 5s
+
+sip:
+  listen: 127.0.0.1:5060   # UDP and TCP; one address, not 0.0.0.0
+  max_message_bytes: 65535 # 1-65535
+  max_tcp_connections: 1000
+  tcp_idle_timeout: 300s
+  tcp_connect_timeout: 3s
+  tcp_write_timeout: 5s
+  tcp_queue: 100           # messages waiting on one connection
+  trace: false             # true logs whole messages: they hold phone numbers and IMSIs
+
+transactions:
+  max: 100000
+  # TS 24.229 table 7.7.1, the column for IM CN subsystem elements.
+  t1: 500ms
+  t2: 4s
+  t4: 5s
+  timer_d: 33s             # more than 32s
+  timer_c: 181s            # more than 3 minutes
+
+ims:
+  host: icscf.ims.example.net  # our name, resolves to sip.listen; a Route with it names us
+  # Addresses inside our trust domain: every P-CSCF, S-CSCF and other core server.
+  # A REGISTER from anywhere else gets 403 (TS 24.229 5.3.1.2).
+  trusted: ["192.0.2.10", "192.0.2.21", "192.0.2.22"]
+  # S-CSCFs to choose from, in order of preference, with the capability numbers each
+  # has. The numbers mean what the operator decides; they must match the HSS's
+  # (TS 29.228 6.7). The URI is the S-CSCF's own, as the HSS names it (Server-Name).
+  scscf:
+    - {uri: "sip:scscf1.ims.example.net:6060", capabilities: [1, 2]}
+    - {uri: "sip:scscf2.ims.example.net:6060", capabilities: [1]}
+  # Whether we support S-CSCF restoration (TS 24.229 5.3.1.3). With true, a
+  # re-REGISTER under IPsec may move to another S-CSCF when its S-CSCF fails;
+  # with false it gets 504.
+  scscf_restoration: true
+  # How long an S-CSCF has to answer a REGISTER before the next is tried, or 504
+  # is sent (TS 24.229 5.3.1.3 NOTE 2). Less than 64 x transactions.t1.
+  # Kamailio's example I-CSCF uses 5s (t_set_fr(5000, 5000)).
+  scscf_register_timeout: 5s
+  dns_server: 192.0.2.53:53
+  dns_timeout: 2s
+
+cx:
+  answer_timeout: 5s       # wait for the HSS; less than 64 x transactions.t1
+
+diameter:
+  local_fqdn: icscf.ims.example.net
+  local_realm: ims.example.net
+  destination_realm: epc.example.net  # where the HSS is
+  policy: backup           # backup: first peer that works; round_robin: share
+  peers:                   # the I-CSCF connects out to each
+    - {name: dra01, fqdn: dra01.epc.example.net, address: "192.0.2.35:3868", transport: tcp}  # tcp or sctp
+  dial_timeout: 5s
+  capability_timeout: 10s
+  disconnect_timeout: 2s
+  reconnect_interval: 30s  # RFC 6733 12 recommends 30s
+  watchdog_interval: 10s   # RFC 3539 3.4.1: default 30s, at least 6s
+  max_message_bytes: 65536
+  queue_length: 1000
+
+api:
+  listen: 127.0.0.1:8081   # there is no login; 0.0.0.0 lets anyone on the network read it
+  read_timeout: 10s
+  idle_timeout: 60s
