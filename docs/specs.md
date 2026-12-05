@@ -35,8 +35,9 @@ I-CSCF: TS 24.229 §5.3.1.1-§5.3.1.3, §5.3.2.1 (not the "orig", PSI, transit a
 parts), §5.3.2.2, §5.3.5 (in part); TS 29.228 §6.1.1, §6.1.4, §6.7; TS 29.229 §5.3, §6.1.1,
 §6.1.2, §6.1.5, §6.1.6, §6.3.24; TS 23.003 §13.4 (identities on Cx) (`internal/cx`, `roles/icscf`).
 
-S-CSCF: TS 24.229 §5.4.1.1, §5.4.1.2 (IMS AKA only), §5.4.1.4, §5.4.1.7, §5.4.1.7A, §5.4.2.1 (reg event), §7.6;
-RFC 3680, RFC 6665 (notifier);
+S-CSCF: TS 24.229 §5.4.1.1, §5.4.1.2 (IMS AKA only), §5.4.1.4, §5.4.1.7, §5.4.1.7A, §5.4.2.1 (reg event), §5.4.3.1, §5.4.3.2,
+§5.4.3.3 (routing, no AS yet), §7.6; RFC 3680, RFC 6665 (notifier); RFC 6116, RFC 3402, RFC 3403 (ENUM,
+`internal/resolve`);
 TS 29.228 §6.1.2, §6.1.3, Annex B.2, C, E, F (iFC matching); TS 23.218 §5.2, §6.3 (`roles/scscf`).
 
 Implemented from 3GPP so far: TS 24.229 §7.7 timers, and parts of §5.2.1, §5.2.2.1, §5.2.2.3, §5.2.3, §5.2.4,

@@ -170,7 +170,7 @@ func TestProfileVectorCoreShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	sp := p.Services[0]
-	if len(sp.Identities) != 2 || sp.Identities[1].Identity != "tel:15550100" || sp.Identities[1].Type != 0 || len(sp.Filters) != 3 {
+	if len(sp.Identities) != 2 || sp.Identities[1].Identity != "tel:15550100" || sp.Identities[1].Type != 0 || sp.Identities[1].AliasGroup != "1" || len(sp.Filters) != 3 {
 		t.Fatalf("%+v", sp)
 	}
 	f := sp.Filters[0]

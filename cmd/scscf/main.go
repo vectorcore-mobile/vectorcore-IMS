@@ -116,7 +116,7 @@ func run(path string, debug bool) error {
 		_ = sipServer.Close(c)
 		return err
 	}
-	core.Attach(layer)
+	core.Attach(layer, wire)
 	wire.Next = layer
 
 	diaCtx, diaStop := context.WithCancel(context.Background())

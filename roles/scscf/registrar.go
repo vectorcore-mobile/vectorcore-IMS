@@ -66,6 +66,7 @@ type binding struct {
 	path    []string     // TS 24.229 §5.4.1.2.2 step 7 — preloaded Route
 	callID  string
 	cseq    uint32
+	q       float64 // RFC 3261 §10.2.1.2 — preference among contacts
 	expires time.Time
 	timer   *time.Timer
 	// event is the last event of its <contact> in reg event documents
@@ -557,7 +558,7 @@ func (s *SCSCF) bind(tx *txn.Server, sub *subscriber, public string, req regRequ
 		}
 		life := min(c.expires, s.set.MaxExpires) // step 8 — "may reduce"
 		granted = max(granted, life)
-		b.contact, b.path, b.callID, b.cseq, b.expires = c.addr, req.path, req.callID, req.cseq, now.Add(life)
+		b.contact, b.path, b.callID, b.cseq, b.q, b.expires = c.addr, req.path, req.callID, req.cseq, c.q, now.Add(life)
 		if b.timer != nil {
 			b.timer.Stop()
 		}

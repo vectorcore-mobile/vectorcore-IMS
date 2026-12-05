@@ -32,8 +32,39 @@ ims:
   # The "realm" of our challenges. Our phones use the home domain (TS 24.229 5.4.1.2.1A
   # asks for "a globally unique name of the S-CSCF"; see the OPEN in roles/scscf).
   realm: ims.example.net
-  dns_server: 192.0.2.53:53  # finds the application servers the HSS names (RFC 3263)
+  dns_server: 192.0.2.53:53  # finds next hops and application servers (RFC 3263), and ENUM
   dns_timeout: 2s
+  # Our trust domain (TS 24.229 5.4.3): P-CSCFs, I-CSCFs, application servers. Addresses or
+  # CIDR ranges. Requests other than REGISTER from anywhere else get 403.
+  trusted: ["192.0.2.10", "192.0.2.20/31", "198.51.100.0/24"]
+
+# What happens to a request from one of our users that no application server takes
+# (TS 24.229 5.4.3.2 step 10). Order: local number analysis (if on), static rules, ENUM,
+# then default_route. Our domains go to the I-CSCF, other domains are found by DNS.
+routing:
+  icscf: "sip:icscf.ims.example.net:5060"
+  home_domains: [ims.example.net]
+  # Where numbers nothing else places go, with the Request-URI unchanged (a BGCF, a
+  # trunk, a softswitch). Empty: they are refused with 404.
+  default_route: ""
+  # LAB QUIRK, off by default (docs/quirks.md): turns local numbers (no "+") into E.164
+  # numbers. The spec leaves that to an application server; with this off, a local
+  # number goes to default_route or is refused. Patterns are POSIX extended regular
+  # expressions matched against the dialled digits; anchor them.
+  local_number_analysis:
+    enabled: false
+    rules:
+      - {match: '^555[0-9]{7}$', prefix: "+1"}
+  # Tried first, in order, on the E.164 number ("+" and digits). Either "uri" (the new
+  # Request-URI; {number} is the number) or "route" (next hop, Request-URI unchanged).
+  static:
+    enabled: true
+    rules:
+      - {match: '^\+1555', uri: "sip:{number}@ims.example.net"}
+  # RFC 6116 ENUM, for numbers no static rule matched. Uses ims.dns_server.
+  enum:
+    enabled: false
+    suffix: e164.arpa
 
 reg_event:
   # Longest reg event subscription granted (RFC 6665 4.2.1.1: we may shorten, never

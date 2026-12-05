@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
-	"strings"
 	"time"
 
 	"vectorcore-ims/internal/config"
@@ -188,24 +187,5 @@ func (s Settings) Validate() error {
 	return errors.Join(errs...)
 }
 
-// parseTrusted reads one ims.trusted entry: an address ("10.0.0.1") or a range
-// in CIDR notation ("10.0.0.0/24"). A range with bits set after the prefix
-// ("10.0.0.1/24") is refused, as it is probably a typing error.
-func parseTrusted(v string) (netip.Prefix, error) {
-	if !strings.Contains(v, "/") {
-		a, err := netip.ParseAddr(v)
-		if err != nil {
-			return netip.Prefix{}, err
-		}
-		a = a.Unmap()
-		return netip.PrefixFrom(a, a.BitLen()), nil
-	}
-	p, err := netip.ParsePrefix(v)
-	if err != nil {
-		return netip.Prefix{}, err
-	}
-	if p != p.Masked() {
-		return netip.Prefix{}, fmt.Errorf("%q has bits set after the prefix; did you mean %q?", v, p.Masked())
-	}
-	return p, nil
-}
+// parseTrusted reads one ims.trusted entry (config.ParsePrefix).
+func parseTrusted(v string) (netip.Prefix, error) { return config.ParsePrefix(v) }

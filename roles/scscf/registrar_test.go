@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -142,20 +143,32 @@ func (r *rig) requests() []sent {
 // noDNS fails every lookup: tests use addresses.
 type noDNS struct{}
 
-func (noDNS) LookupNAPTR(context.Context, string) ([]resolve.NAPTR, error) {
+func (noDNS) LookupNAPTR(_ context.Context, host string) ([]resolve.NAPTR, error) {
+	if host == "pcscf.ims.example.net" {
+		return nil, nil
+	}
 	return nil, errors.New("no")
 }
-func (noDNS) LookupSRV(context.Context, string, string, string) (string, []*net.SRV, error) {
+func (noDNS) LookupSRV(_ context.Context, _, _, host string) (string, []*net.SRV, error) {
+	if host == "pcscf.ims.example.net" {
+		return "", nil, nil
+	}
 	return "", nil, errors.New("no")
 }
-func (noDNS) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+func (noDNS) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
+	if host == "pcscf.ims.example.net" { // the host of the P-CSCF's Path
+		return []netip.Addr{pcscf.Addr()}, nil
+	}
 	return nil, errors.New("no")
 }
 
 func settings() Settings {
 	return Settings{Addr: self, Name: "sip:scscf.ims.example.net:6060", Realm: realm, MinExpires: 60 * time.Second,
 		MaxExpires: 3600 * time.Second, DefaultExpires: 600 * time.Second, AuthWait: 4 * time.Minute,
-		Timers: timers, DNSTimeout: time.Second, TrustAS: true, RegEventMaxExpires: 86400 * time.Second}
+		Timers: timers, DNSTimeout: time.Second, TrustAS: true, RegEventMaxExpires: 86400 * time.Second,
+		TimerC: 181 * time.Second, Trusted: []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")},
+		Routing: Routing{ICSCF: "sip:198.51.100.20:5060", HomeDomains: []string{"ims.example.net"},
+			Static: []staticRule{{match: regexp.MustCompilePOSIX(`^\+1555`), uri: "sip:{number}@ims.example.net"}}}}
 }
 
 func newRig(t *testing.T) *rig {
@@ -169,7 +182,7 @@ func newRig(t *testing.T) *rig {
 		ServerTimers: func(transport.Source) txn.Timers { return timers }}, r, r.s, log); err != nil {
 		t.Fatal(err)
 	}
-	r.s.Attach(r.l)
+	r.s.Attach(r.l, r)
 	return r
 }
 

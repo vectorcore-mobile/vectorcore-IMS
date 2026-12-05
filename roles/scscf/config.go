@@ -27,7 +27,9 @@ type Config struct {
 		Realm      string          `yaml:"realm"`
 		DNSServer  string          `yaml:"dns_server"`
 		DNSTimeout config.Duration `yaml:"dns_timeout"`
+		Trusted    []string        `yaml:"trusted"`
 	} `yaml:"ims"`
+	Routing  RoutingConfig `yaml:"routing"`
 	RegEvent struct {
 		MaxExpires config.Duration `yaml:"max_expires"`
 	} `yaml:"reg_event"`
@@ -53,12 +55,22 @@ func (c *Config) Settings() (Settings, error) {
 	s := Settings{Name: c.IMS.Name, Realm: c.IMS.Realm, MinExpires: time.Duration(r.MinExpires),
 		MaxExpires: time.Duration(r.MaxExpires), DefaultExpires: time.Duration(r.DefaultExpires), AuthWait: time.Duration(r.AuthWait),
 		Timers: c.Transactions.Timers(), DNSTimeout: time.Duration(c.IMS.DNSTimeout),
-		RegEventMaxExpires: time.Duration(c.RegEvent.MaxExpires)}
+		RegEventMaxExpires: time.Duration(c.RegEvent.MaxExpires), TimerC: time.Duration(c.Transactions.TimerC)}
+	for _, v := range c.IMS.Trusted {
+		p, err := config.ParsePrefix(v)
+		if err != nil {
+			return s, fmt.Errorf("ims.trusted: %w", err)
+		}
+		s.Trusted = append(s.Trusted, p)
+	}
+	var err error
+	if s.Routing, err = c.Routing.Settings(); err != nil {
+		return s, err
+	}
 	if c.ISC.TrustDomain == nil {
 		return s, errors.New("isc.trust_domain is required")
 	}
 	s.TrustAS = *c.ISC.TrustDomain
-	var err error
 	if s.Addr, err = netip.ParseAddrPort(c.SIP.Listen); err != nil {
 		return s, fmt.Errorf("sip.listen: %w", err)
 	}

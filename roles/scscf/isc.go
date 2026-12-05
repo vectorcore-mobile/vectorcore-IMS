@@ -208,7 +208,7 @@ func (s *SCSCF) resolve(u sip.URI) []transport.Dest {
 	defer cancel()
 	list, err := resolve.URI(ctx, s.dns, u)
 	if err != nil {
-		s.log.Warn("application server not found", "host", u.Host, "err", err)
+		s.log.Warn("next hop not found", "host", u.Host, "err", err)
 	}
 	var out []transport.Dest
 	for _, a := range list {

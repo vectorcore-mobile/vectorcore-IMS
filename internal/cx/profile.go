@@ -29,6 +29,8 @@ type PublicIdentity struct {
 	WildcardPSI  string // WildcardedPSI
 	WildcardIMPU string // WildcardedIMPU
 	DisplayName  string
+	// AliasGroup is the AliasIdentityGroupID (Annex B.2.1), "" when absent.
+	AliasGroup string
 }
 
 // Default handling of a filter (TS 29.228 Annex E table E.1, tDefaultHandling).
@@ -113,6 +115,7 @@ type xmlIdentity struct {
 		PSI  string  `xml:"WildcardedPSI"`
 		Ext  struct {
 			Display string `xml:"DisplayName"`
+			Alias   string `xml:"AliasIdentityGroupID"`
 			Ext     struct {
 				IMPU string `xml:"WildcardedIMPU"`
 			} `xml:"Extension"`
@@ -208,7 +211,7 @@ func serviceProfile(xp xmlProfile) (ServiceProfile, error) {
 	for _, xi := range xp.Identities {
 		id := PublicIdentity{Identity: strings.TrimSpace(xi.Identity), Type: -1,
 			WildcardPSI: strings.TrimSpace(xi.Ext.PSI), WildcardIMPU: strings.TrimSpace(xi.Ext.Ext.Ext.IMPU),
-			DisplayName: xi.Ext.Ext.Display}
+			DisplayName: xi.Ext.Ext.Display, AliasGroup: strings.TrimSpace(xi.Ext.Ext.Alias)}
 		if id.Identity == "" {
 			return sp, ErrProfile
 		}

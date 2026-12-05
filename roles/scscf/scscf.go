@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"vectorcore-ims/internal/cx"
+	"vectorcore-ims/internal/proxy"
 	"vectorcore-ims/internal/resolve"
 	"vectorcore-ims/internal/sip"
 	"vectorcore-ims/internal/transport"
@@ -54,6 +55,13 @@ type Settings struct {
 	// domain: they get P-Access-Network-Info and P-Visited-Network-ID in
 	// third-party REGISTERs (TS 24.229 §5.4.1.7).
 	TrustAS bool
+	// Trusted lists the addresses inside our trust domain (TS 24.229 §5.4.3.2,
+	// §5.4.3.3): P-CSCFs, I-CSCFs, application servers.
+	Trusted []netip.Prefix
+	// Routing is what happens to a request no AS takes (§5.4.3.2 step 10).
+	Routing Routing
+	// TimerC is the INVITE timer of the proxy (RFC 3261 §16.6 item 11).
+	TimerC time.Duration
 }
 
 // Validate reports every problem at once.
@@ -89,6 +97,12 @@ func (s Settings) Validate() error {
 	if s.DNSTimeout <= 0 {
 		errs = append(errs, errors.New("ims.dns_timeout must be positive"))
 	}
+	if len(s.Trusted) == 0 {
+		errs = append(errs, errors.New("ims.trusted must list the P-CSCFs, I-CSCFs and application servers"))
+	}
+	if !sipURI(s.Routing.ICSCF) || len(s.Routing.HomeDomains) == 0 {
+		errs = append(errs, errors.New("routing.icscf and routing.home_domains are required"))
+	}
 	return errors.Join(errs...)
 }
 
@@ -115,6 +129,7 @@ type SCSCF struct {
 	hss   HSS
 	dns   resolve.DNS
 	layer *txn.Layer
+	proxy *proxy.Proxy // requests other than ours (TS 24.229 §5.4.3)
 	log   *slog.Logger
 	host  string // our host, from Name
 
@@ -133,12 +148,23 @@ func New(set Settings, hss HSS, dns resolve.DNS, log *slog.Logger) (*SCSCF, erro
 		return nil, errors.New("scscf: an HSS client and a DNS client are required")
 	}
 	u, _ := sip.ParseURI(set.Name)
-	return &SCSCF{set: set, hss: hss, dns: dns, log: log, host: u.Host, subs: map[string]*subscriber{},
-		public: map[string]string{}, watches: map[string]*watch{}}, nil
+	s := &SCSCF{set: set, hss: hss, dns: dns, log: log, host: u.Host, subs: map[string]*subscriber{},
+		public: map[string]string{}, watches: map[string]*watch{}}
+	// OPEN: §5.4.3.2 step 10 — pres:, im: and service URNs are not routed.
+	px, err := proxy.New(proxy.Config{TimerC: set.TimerC, Schemes: []string{"sip", "tel"}}, s, log)
+	if err != nil {
+		return nil, err
+	}
+	s.proxy = px
+	return s, nil
 }
 
-// Attach gives the S-CSCF the transaction layer it sends its own requests with.
-func (s *SCSCF) Attach(l *txn.Layer) { s.layer = l }
+// Attach gives the S-CSCF the transaction layer it sends its own requests
+// with, and the sender that logs them.
+func (s *SCSCF) Attach(l *txn.Layer, w txn.Sender) {
+	s.layer = l
+	s.proxy.Attach(l, w)
+}
 
 // Request implements txn.Core. A REGISTER is answered here; the Cx queries
 // run outside the transport's goroutine.
@@ -152,14 +178,11 @@ func (s *SCSCF) Request(tx *txn.Server) {
 		go s.subscribe(tx)
 		return
 	}
-	// OPEN: TS 24.229 §5.4.3 — session and standalone requests are not built
-	// yet. RFC 3261 §21.5.2.
-	s.Rejected.Add(1)
-	tx.Reply(501)
+	s.proxy.Request(tx) // TS 24.229 §5.4.3
 }
 
-// ACK implements txn.Core. Nothing of ours is answered with a 2xx to an INVITE yet.
-func (s *SCSCF) ACK(transport.Source, *sip.Message) {}
+// ACK implements txn.Core: an ACK to a 2xx is part of a dialog we route.
+func (s *SCSCF) ACK(src transport.Source, m *sip.Message) { s.proxy.ACK(src, m) }
 
 // reject sends an error response and logs why.
 func (s *SCSCF) reject(tx *txn.Server, code int, why string, extra ...string) {

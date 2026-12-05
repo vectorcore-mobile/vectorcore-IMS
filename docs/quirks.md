@@ -39,3 +39,20 @@ Each one needs an evidence pcap (CLAUDE.md §5).
   sec-agree, no `integrity-protected`); lab 2026-12-05: the iPhone's first REGISTER
   through our P-CSCF had no parameter and our S-CSCF answered 403.
 - Test: `TestAKAWithoutIPsec` in `roles/scscf/noipsec_test.go` replays frame 3.
+
+## S-CSCF: local number analysis (lab option, off by default)
+
+- Behaviour: `roles/scscf/numbers.go` (`translate`, `localRule`), setting
+  `routing.local_number_analysis.enabled` (default off) and its rules: a local number
+  (no "+") that matches a rule gets the rule's prefix and is then translated as an E.164
+  number. Operator decision 2026-12-05: "a lot of people will use this in a lab".
+- Departs from: TS 24.229 §5.4.3.2 step 10. Local numbers are for "local number
+  analysis and handling" in "the appropriate AS"; without one the S-CSCF forwards the
+  request to a BGCF (our `routing.default_route`) or answers with an error. Off, we do
+  exactly that.
+- Devices: not a device quirk. Phones dial national numbers (10 or 11 digits) and a TAS
+  normally turns them into E.164; a lab without a TAS has nothing else to do it.
+- Evidence: the operator's TAS (Asterisk) dialplan matches 10- and 11-digit numbers
+  and adds the country code; no pcap, as this is no device behaviour.
+- Test: `TestOriginating` in `roles/scscf/routing_test.go` (refused when off,
+  translated when on).
