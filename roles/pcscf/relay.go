@@ -22,15 +22,34 @@ import (
 // gets no relay and no Rx today. To be decided: handle the SDP part.)
 // OPEN: RFC 3264 §8 — a refused change leaves the session as it was. The ng
 // protocol has no way back, so the server keeps the refused offer. What to send?
-// OPEN: TS 24.229 §6.7.2.2 — media security between phone and network. It
-// applies only if the P-CSCF announced it ("mediasec", §7.2A.7) at
-// registration, which we never do; an SRTP offer is then end-to-end security.
-// Tested 2026-12-05 against rtpengine 12.5 with our offer flags: it adds its
-// own SDES suites and a DTLS fingerprint, and it always decrypts and encrypts
-// again (docs/architecture.md: SRTP pass-through "isn't implemented"), so it
-// cannot keep an end-to-end SRTP call end-to-end. To be decided.
+// Encrypted media (an "SAVP" profile: SDES or DTLS-SRTP) does not use the
+// server. TS 24.229 §6.7.2.2 applies only if the P-CSCF announced media
+// security ("mediasec", §7.2A.7) at registration, which we never do, so such an
+// offer is end-to-end security. Tested 2026-12-05 (12.5.1 and 13.5.1, our
+// flags): rtpengine adds its own SDES suites and DTLS, re-keys when the far
+// side takes one of them, and drops a DTLS handshake. Its "passthrough" flag
+// relays untouched in 12.5.1 but leaves the media out in 13.5.1, and is not in
+// its protocol document. Operator decision 2026-12-05: leave such calls out of
+// the server, and log it.
+//
+// OPEN: encrypted media offered in a call that already uses the server cannot
+// leave it cleanly; the change is refused with 488 (RFC 3261 §21.4.26), so the
+// session stays as it was (RFC 3264 §8). No spec text covers this.
 
-var errSDP = errors.New("session description is not readable")
+var (
+	errSDP       = errors.New("session description is not readable")
+	errEncrypted = errors.New("encrypted media offered in a call that uses rtpengine")
+)
+
+// encrypted reports whether a description has encrypted media in use.
+func encrypted(list []sdp.Media) bool {
+	for _, m := range list {
+		if m.Port != 0 && strings.Contains(strings.ToUpper(m.Proto), "SAVP") {
+			return true
+		}
+	}
+	return false
+}
 
 // UseRTPEngine turns the media server on. It must be called before the first message.
 func (p *PCSCF) UseRTPEngine(c *rtpengine.Client) error {
@@ -73,6 +92,17 @@ func (p *PCSCF) relayed(d *dialog, m *sip.Message, answer, fromUE bool, offerer,
 	c.mu.Unlock()
 	if direct {
 		plain()
+		return before, nil
+	}
+	if !answer && encrypted(before) {
+		if c.relay.Started() {
+			p.log.Warn("encrypted media offered in a call that uses rtpengine: change refused", "call_id", d.callID)
+			return nil, errEncrypted
+		}
+		c.mu.Lock()
+		c.direct = true
+		c.mu.Unlock()
+		p.log.Info("encrypted media: call does not use rtpengine, so encryption stays end-to-end", "call_id", d.callID)
 		return before, nil
 	}
 	// Repeats are known by the sender's CSeq.
@@ -130,7 +160,10 @@ func (p *PCSCF) relayed(d *dialog, m *sip.Message, answer, fromUE bool, offerer,
 // RFC 3261 §21.5.1, §21.4.1.
 func relayFailed(dec *proxy.Decision, err error) {
 	dec.Reject, dec.Why = 500, "media not handled by rtpengine"
-	if errors.Is(err, errSDP) {
+	switch {
+	case errors.Is(err, errSDP):
 		dec.Reject, dec.Why = 400, err.Error()
+	case errors.Is(err, errEncrypted):
+		dec.Reject, dec.Why = 488, err.Error()
 	}
 }
