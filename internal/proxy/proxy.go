@@ -26,6 +26,9 @@ type Hop struct {
 	Route []string
 	// RequestURI, if not "", replaces the Request-URI of the request sent to this hop.
 	RequestURI string
+	// Edit, if set, changes the copy of the request sent to this hop, after
+	// Route and RequestURI are applied and before Via is added.
+	Edit func(m *sip.Message)
 	// Timeout, if not 0, is how long to wait for a final response from this hop
 	// before giving it up and trying the next, like a transport timeout. Only
 	// for requests other than INVITE, which are dropped without a CANCEL

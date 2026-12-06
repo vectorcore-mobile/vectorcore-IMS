@@ -1,0 +1,267 @@
+package ecscf
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+	"regexp"
+	"strings"
+	"time"
+
+	"vectorcore-ims/internal/config"
+	"vectorcore-ims/internal/proxy"
+	"vectorcore-ims/internal/resolve"
+	"vectorcore-ims/internal/sip"
+	"vectorcore-ims/internal/txn"
+)
+
+// Config is the E-CSCF configuration file. Every field is required.
+type Config struct {
+	Log             config.Log          `yaml:"log"`
+	ShutdownTimeout config.Duration     `yaml:"shutdown_timeout"`
+	SIP             config.SIP          `yaml:"sip"`
+	Transactions    config.Transactions `yaml:"transactions"`
+	IMS             struct {
+		Host       string          `yaml:"host"`
+		Trusted    []string        `yaml:"trusted"`
+		IOI        string          `yaml:"ioi"`
+		DNSServer  string          `yaml:"dns_server"`
+		DNSTimeout config.Duration `yaml:"dns_timeout"`
+	} `yaml:"ims"`
+	Emergency struct {
+		Numbers      map[string]string `yaml:"numbers"`
+		AnswerNumber string            `yaml:"answer_number"`
+		CPC          *bool             `yaml:"cpc"`
+		OLI          *string           `yaml:"oli"`
+		PSAPTimeout  config.Duration   `yaml:"psap_timeout"`
+		Routes       []RouteConfig     `yaml:"routes"`
+	} `yaml:"emergency"`
+	Calls struct {
+		ForgetAfter  config.Duration `yaml:"forget_after"`
+		AdminRelease *bool           `yaml:"admin_release"`
+	} `yaml:"calls"`
+	API config.API `yaml:"api"`
+}
+
+// RouteConfig is the PSAPs of one emergency service URN, tried in order.
+type RouteConfig struct {
+	URN     string         `yaml:"urn"`
+	Targets []TargetConfig `yaml:"targets"`
+}
+
+// TargetConfig is one PSAP: psap (with ibcf optional), or tel with bgcf.
+type TargetConfig struct {
+	PSAP string `yaml:"psap"`
+	IBCF string `yaml:"ibcf"`
+	Tel  string `yaml:"tel"`
+	BGCF string `yaml:"bgcf"`
+}
+
+// Settings returns the E-CSCF settings, or an error for a bad value.
+func (c *Config) Settings() (Settings, error) {
+	s := Settings{Host: c.IMS.Host, IOI: c.IMS.IOI, Timers: c.Transactions.Timers(),
+		DNSTimeout: time.Duration(c.IMS.DNSTimeout), Numbers: c.Emergency.Numbers,
+		AnswerNumber: c.Emergency.AnswerNumber, PSAPTimeout: time.Duration(c.Emergency.PSAPTimeout),
+		ForgetAfter: time.Duration(c.Calls.ForgetAfter), Routes: map[string][]Target{}}
+	var err error
+	if s.Addr, err = netip.ParseAddrPort(c.SIP.Listen); err != nil {
+		return s, fmt.Errorf("sip.listen: %w", err)
+	}
+	for _, v := range c.IMS.Trusted {
+		p, err := config.ParsePrefix(v)
+		if err != nil {
+			return s, fmt.Errorf("ims.trusted: %w", err)
+		}
+		s.Trusted = append(s.Trusted, p)
+	}
+	if c.Emergency.CPC == nil || c.Emergency.OLI == nil {
+		return s, errors.New("emergency.cpc and emergency.oli are required")
+	}
+	s.CPC, s.OLI = *c.Emergency.CPC, *c.Emergency.OLI
+	if c.Calls.AdminRelease == nil {
+		return s, errors.New("calls.admin_release must be true or false")
+	}
+	s.AdminRelease = *c.Calls.AdminRelease
+	for _, r := range c.Emergency.Routes {
+		urn := strings.ToLower(r.URN)
+		if _, dup := s.Routes[urn]; dup {
+			return s, fmt.Errorf("emergency.routes: %s is listed twice", r.URN)
+		}
+		var list []Target
+		for _, t := range r.Targets {
+			list = append(list, Target(t))
+		}
+		s.Routes[urn] = list
+	}
+	return s, s.Validate()
+}
+
+// ProxyConfig returns the proxy settings. No option tags are supported.
+// RFC 5031 — the Request-URI is a service URN, or a sip or tel URI with an
+// emergency number.
+func (c *Config) ProxyConfig() proxy.Config {
+	return proxy.Config{TimerC: time.Duration(c.Transactions.TimerC), Schemes: []string{"sip", "sips", "tel", "urn"}}
+}
+
+// Resolver returns the DNS client.
+func (c *Config) Resolver() resolve.DNS {
+	return resolve.NewClient(c.IMS.DNSServer, time.Duration(c.IMS.DNSTimeout))
+}
+
+// Validate reports every problem at once.
+func (c *Config) Validate() error {
+	errs := []error{c.Log.Validate(), c.SIP.Validate(), c.Transactions.Validate(), c.API.Validate()}
+	if c.ShutdownTimeout <= 0 {
+		errs = append(errs, errors.New("shutdown_timeout must be positive"))
+	}
+	if _, err := c.Settings(); err != nil {
+		errs = append(errs, err)
+	}
+	if _, err := netip.ParseAddrPort(c.IMS.DNSServer); err != nil {
+		errs = append(errs, fmt.Errorf("ims.dns_server: %w", err))
+	}
+	return errors.Join(errs...)
+}
+
+// Settings are the E-CSCF's own settings.
+type Settings struct {
+	Addr netip.AddrPort // our SIP address
+	Host string         // our name: a Route or Request-URI with it names us
+	// Trusted lists the addresses that may send to us: the P-CSCFs, S-CSCFs,
+	// application servers and IBCFs that send emergency requests, and the
+	// PSAPs, BGCFs and IBCFs that send requests inside the calls.
+	Trusted []netip.Prefix
+	// IOI names our network in "orig-ioi" and "term-ioi" (TS 24.229 §5.11.2
+	// steps 4 and the response rules; TS 32.260).
+	IOI string
+	// Numbers maps each emergency number to its service URN (TS 24.229
+	// §5.11.2: "an emergency number"; TS 22.101 §10.1.1).
+	Numbers map[string]string
+	// AnswerNumber is the emergency number put in the P-Asserted-Identity of
+	// 1xx and 2xx responses to the phone (§5.11.2, NOTE 9).
+	AnswerNumber string
+	// CPC adds "cpc=emergency", OLI (two digits, or "") "oli", to telephone
+	// numbers in P-Asserted-Identity (§5.11.2 step 12, §7.2A.12): national rules.
+	CPC bool
+	OLI string
+	// Routes maps a service URN (lower case) to its PSAPs, in order
+	// (§5.11.2 step 6, from local configuration as §5.11.1 allows).
+	Routes map[string][]Target
+	// PSAPTimeout: a PSAP that has sent no response by then is given up, and
+	// the next tried (local policy, after the "operator settable timeout" of
+	// §5.11.3).
+	PSAPTimeout time.Duration
+	// ForgetAfter: call state with no BYE seen is dropped after this.
+	ForgetAfter time.Duration
+	// AdminRelease lets the API release a call (§5.11.2 step 10).
+	AdminRelease bool
+	Timers       txn.Timers
+	DNSTimeout   time.Duration
+}
+
+// Target is one PSAP (§5.11.2 step 6): a SIP URI, a) — with an IBCF in
+// front when IBCF is set, step 8 — or a tel URI behind a BGCF, b).
+type Target struct {
+	PSAP string
+	IBCF string
+	Tel  string
+	BGCF string
+}
+
+// String names the target in logs and the API.
+func (t Target) String() string {
+	if t.Tel != "" {
+		return t.Tel + " via " + t.BGCF
+	}
+	if t.IBCF != "" {
+		return t.PSAP + " via " + t.IBCF
+	}
+	return t.PSAP
+}
+
+const urnSOS = "urn:service:sos"
+
+// TS 24.229 §7.2A.12.2 — oli-value = 2DIGIT.
+var oliValue = regexp.MustCompile(`^[0-9]{2}$`)
+
+// isSOS reports a service URN with the top-level service type "sos"
+// (RFC 5031 §3, §4.2). Lower case expected.
+func isSOS(urn string) bool {
+	return urn == urnSOS || strings.HasPrefix(urn, urnSOS+".") && len(urn) > len(urnSOS)+1
+}
+
+// Validate reports every problem at once.
+func (s Settings) Validate() error {
+	var errs []error
+	bad := func(cond bool, text string) {
+		if cond {
+			errs = append(errs, errors.New(text))
+		}
+	}
+	bad(s.Host == "", "ims.host is required")
+	bad(len(s.Trusted) == 0, "ims.trusted must list the P-CSCFs and the PSAPs or gateways")
+	bad(s.IOI == "", "ims.ioi is required")
+	for n, u := range s.Numbers {
+		bad(n == "" || strings.Trim(n, "0123456789*#") != "", "emergency.numbers: "+n+" is not a number")
+		bad(!isSOS(strings.ToLower(u)), "emergency.numbers: "+u+" is not an emergency service URN (urn:service:sos...)")
+	}
+	bad(s.AnswerNumber == "" || strings.Trim(s.AnswerNumber, "0123456789") != "", "emergency.answer_number must be digits")
+	bad(s.OLI != "" && !oliValue.MatchString(s.OLI), "emergency.oli must be empty or two digits")
+	bad(s.Routes[urnSOS] == nil, "emergency.routes needs urn:service:sos: other URNs without a route use it")
+	for urn, list := range s.Routes {
+		bad(!isSOS(urn), "emergency.routes: "+urn+" is not an emergency service URN")
+		bad(len(list) == 0, "emergency.routes: "+urn+" has no targets")
+		for _, t := range list {
+			if err := t.validate(); err != nil {
+				errs = append(errs, fmt.Errorf("emergency.routes %s: %w", urn, err))
+			}
+		}
+	}
+	// Longer than timer B (RFC 3261 §17.1.1.2: 64*T1) would never fire.
+	bad(s.PSAPTimeout <= 0 || s.PSAPTimeout >= 64*s.Timers.T1, "emergency.psap_timeout must be positive and less than 64 times transactions.t1")
+	bad(s.ForgetAfter <= 0, "calls.forget_after must be positive")
+	if err := s.Timers.Validate(); err != nil {
+		errs = append(errs, fmt.Errorf("transactions: %w", err))
+	}
+	bad(s.DNSTimeout <= 0, "ims.dns_timeout must be positive")
+	return errors.Join(errs...)
+}
+
+// looseSIP checks a SIP URI used as a Route entry: loose routing (RFC 3261
+// §16.12), so the Request-URI stays as it is.
+func looseSIP(v string) bool {
+	u, err := sip.ParseURI(v)
+	_, lr := u.Params.Get("lr")
+	return err == nil && u.IsSIP() && u.Host != "" && lr
+}
+
+func (t Target) validate() error {
+	switch {
+	case t.PSAP != "" && t.Tel != "":
+		return errors.New("a target has psap or tel, not both")
+	case t.PSAP != "":
+		if !looseSIP(t.PSAP) {
+			return fmt.Errorf("psap %q must be a sip: URI with lr", t.PSAP)
+		}
+		if t.BGCF != "" {
+			return errors.New("bgcf goes with tel, not psap")
+		}
+		if t.IBCF != "" && !looseSIP(t.IBCF) {
+			return fmt.Errorf("ibcf %q must be a sip: URI with lr", t.IBCF)
+		}
+	case t.Tel != "":
+		// §5.11.2 step 6 b) — "a PSAP URI in tel URI format".
+		if u, err := sip.ParseURI(t.Tel); err != nil || u.Scheme != "tel" {
+			return fmt.Errorf("tel %q must be a tel: URI", t.Tel)
+		}
+		if !looseSIP(t.BGCF) {
+			return fmt.Errorf("bgcf %q must be a sip: URI with lr", t.BGCF)
+		}
+		if t.IBCF != "" {
+			return errors.New("ibcf goes with psap, not tel")
+		}
+	default:
+		return errors.New("a target needs psap or tel")
+	}
+	return nil
+}

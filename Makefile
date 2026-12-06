@@ -8,12 +8,14 @@ build: web
 	go build -ldflags "$(LDFLAGS)" -o bin/pcscf ./cmd/pcscf
 	go build -ldflags "$(LDFLAGS)" -o bin/icscf ./cmd/icscf
 	go build -ldflags "$(LDFLAGS)" -o bin/scscf ./cmd/scscf
+	go build -ldflags "$(LDFLAGS)" -o bin/ecscf ./cmd/ecscf
 
 # Go types -> OpenAPI -> TypeScript types -> web/dist (committed).
 web:
 	go run ./cmd/pcscf -openapi > web/openapi.json
 	go run ./cmd/icscf -openapi > web/openapi-icscf.json
 	go run ./cmd/scscf -openapi > web/openapi-scscf.json
+	go run ./cmd/ecscf -openapi > web/openapi-ecscf.json
 	cd web && npm install --no-fund --no-audit && npm run types && npm run build
 
 test:
@@ -35,6 +37,7 @@ fuzz:
 	go test -run xxx -fuzz FuzzParse -fuzztime 30s ./internal/cx
 	go test -run xxx -fuzz FuzzServerParse -fuzztime 30s ./internal/cx
 	go test -run xxx -fuzz FuzzHeaders -fuzztime 30s ./roles/icscf
+	go test -run xxx -fuzz FuzzMatch -fuzztime 30s ./roles/ecscf
 	go test -run xxx -fuzz FuzzMerge -fuzztime 30s ./internal/sdp
 	go test -run xxx -fuzz FuzzDecode -fuzztime 30s ./internal/rtpengine
 	go test -run xxx -fuzz FuzzAnswer -fuzztime 30s ./internal/stun
@@ -43,5 +46,5 @@ fuzz:
 
 # For CI: fails if the committed UI does not match its source.
 check: web test
-	git diff --exit-code -- web/dist web/openapi.json web/src/api.gen.ts
+	git diff --exit-code -- web/dist web/openapi*.json web/src/*.gen.ts
 	test -z "$$(git ls-files --others --exclude-standard web/dist)"

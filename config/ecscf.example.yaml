@@ -1,0 +1,80 @@
+# E-CSCF example. Every field is required; there are no hidden defaults.
+# Limits and timeouts here are local choices, not values from a 3GPP spec.
+log:
+  level: info             # debug, info, warn, error
+  file: ""                # path of a log file (JSON lines), or "" for none
+  recent: 50              # records kept for the API's /logs, 1-1000
+shutdown_timeout: 5s
+
+sip:
+  listen: 127.0.0.1:5060   # UDP and TCP; one address, not 0.0.0.0
+  max_message_bytes: 65535 # 1-65535
+  max_tcp_connections: 1000
+  tcp_idle_timeout: 300s
+  tcp_connect_timeout: 3s
+  tcp_write_timeout: 5s
+  tcp_queue: 100           # messages waiting on one connection
+  trace: false             # true logs whole messages: they hold phone numbers and locations
+
+transactions:
+  max: 100000
+  # TS 24.229 table 7.7.1, the column for IM CN subsystem elements.
+  t1: 500ms
+  t2: 4s
+  t4: 5s
+  timer_d: 33s             # more than 32s
+  timer_c: 181s            # more than 3 minutes
+
+ims:
+  host: ecscf.ims.example.net  # our name, resolves to sip.listen; it goes in our Record-Route
+  # Who may send to us, one by one or as ranges in CIDR notation: the P-CSCFs (and
+  # S-CSCFs, application servers) that send emergency calls, and the PSAPs, BGCFs and
+  # gateways that answer them, since their BYE and re-INVITE come to us. Anything else
+  # gets 403.
+  trusted: ["192.0.2.10", "192.0.2.80/31", "198.51.100.0/24"]
+  ioi: ims.example.net     # names this network in the orig-ioi and term-ioi of charging headers
+  dns_server: 192.0.2.53:53
+  dns_timeout: 2s
+
+emergency:
+  # Emergency numbers that may arrive in place of a service URN (from an S-CSCF or
+  # application server; a P-CSCF sends the URN), and the service each means.
+  numbers:
+    "911": urn:service:sos
+    "112": urn:service:sos
+  # The number put in the caller ID (P-Asserted-Identity) of answers going back to the
+  # phone, as TS 24.229 5.11.2 asks: the emergency number the phone would recognise.
+  answer_number: "911"
+  # National rules: true adds cpc=emergency to the caller's phone numbers (TS 24.229
+  # 5.11.2 step 12, 7.2A.12); oli is "" or the two-digit originating line information.
+  cpc: false
+  oli: ""
+  # A PSAP that has not answered at all by then is given up and the next one tried;
+  # a 4xx or 5xx answer also moves on. Less than 64 x transactions.t1.
+  psap_timeout: 5s
+  # Where each emergency service goes, tried in order. A target is either
+  #   psap: the PSAP's SIP URI, with lr (the Request-URI stays the service URN);
+  #         ibcf optional, an IBCF in front of it (another network);
+  #   tel:  the PSAP's number as a tel URI, with bgcf: the BGCF or gateway that reaches
+  #         the phone network.
+  # urn:service:sos is required; a service without a route uses the one above it
+  # (urn:service:sos.fire uses urn:service:sos).
+  routes:
+    - urn: urn:service:sos
+      targets:
+        - {psap: "sip:sos.psap.example.net;lr"}
+        - {tel: "tel:+15550100911", bgcf: "sip:bgcf.ims.example.net;lr"}
+    - urn: urn:service:sos.police
+      targets:
+        - {psap: "sip:police.psap.example.net;lr", ibcf: "sip:ibcf.ims.example.net;lr"}
+
+calls:
+  # Answered calls are kept so that they can be released. A call whose BYE never
+  # passes through us is forgotten after this (its session timer ends it sooner).
+  forget_after: 12h
+  admin_release: false     # true: the API may end a call (a BYE to each side)
+
+api:
+  listen: 127.0.0.1:8083   # there is no login; 0.0.0.0 lets anyone on the network read it
+  read_timeout: 10s
+  idle_timeout: 60s

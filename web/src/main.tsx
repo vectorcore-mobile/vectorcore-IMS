@@ -5,6 +5,7 @@ import { BrowserRouter, NavLink, Route, Routes } from "react-router";
 import type { components } from "./api.gen";
 import type { components as icscf } from "./icscf.gen";
 import type { components as scscf } from "./scscf.gen";
+import type { components as ecscf } from "./ecscf.gen";
 import "./style.css";
 
 type Status = components["schemas"]["Status"];
@@ -12,7 +13,13 @@ type ICSCFStatus = icscf["schemas"]["ICSCFStatus"];
 // Each program answers /status with its own kind; role tells which.
 type SCSCFStatus = scscf["schemas"]["SCSCFStatus"];
 type SCSCFUser = scscf["schemas"]["SCSCFUser"];
-type AnyStatus = (Status & { role: Exclude<Status["role"], "icscf" | "scscf"> }) | ICSCFStatus | SCSCFStatus;
+type ECSCFStatus = ecscf["schemas"]["ECSCFStatus"];
+type ECSCFCall = ecscf["schemas"]["ECSCFCall"];
+type AnyStatus =
+  | (Status & { role: Exclude<Status["role"], "icscf" | "scscf" | "ecscf"> })
+  | ICSCFStatus
+  | SCSCFStatus
+  | ECSCFStatus;
 type Phone = components["schemas"]["Phone"];
 type Call = components["schemas"]["Call"];
 type LogLine = components["schemas"]["LogLine"];
@@ -130,6 +137,119 @@ function SCSCFOverview({ s }: { s: SCSCFStatus }) {
     ...s.diameter.map((d): [string, string] => [`Diameter ${d.name} (${d.transport})`, d.state]),
   ];
   return <Rows rows={rows} />;
+}
+
+function ECSCFOverview({ s }: { s: ECSCFStatus }) {
+  const rows: [string, string | number][] = [
+    ["Version", s.version],
+    ["Started", new Date(s.started_at).toLocaleString()],
+    ["SIP address", s.sip_listen],
+    ["Emergency requests routed", s.emergency],
+    ["Emergency calls answered", s.answered],
+    ["Emergency requests no PSAP accepted", s.failed],
+    ["Requests refused here", s.rejected],
+    ["Calls held", s.calls],
+    ["Calls released here", s.released],
+    ["UDP messages", s.sip.udp_messages],
+    ["TCP messages", s.sip.tcp_messages],
+    ["Messages refused", s.sip.parse_errors],
+    ["TCP connections open", s.sip.tcp_open],
+    ["TCP connections refused", s.sip.tcp_refused],
+  ];
+  return (
+    <>
+      <Rows rows={rows} />
+      <h2>PSAP routes, tried in order</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Service</th>
+            <th>PSAPs</th>
+          </tr>
+        </thead>
+        <tbody>
+          {s.routes.map((r) => (
+            <tr key={r.urn}>
+              <td>{r.urn}</td>
+              <td>
+                {r.targets.map((t) => (
+                  <div key={t}>{t}</div>
+                ))}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </>
+  );
+}
+
+async function getEmergencyCalls(): Promise<ECSCFCall[]> {
+  const r = await fetch("/api/v1/calls");
+  if (!r.ok) throw new Error(`Server answered ${r.status}`);
+  return r.json();
+}
+
+async function releaseCall(id: string): Promise<void> {
+  const r = await fetch(`/api/v1/calls?${new URLSearchParams({ id })}`, { method: "DELETE" });
+  if (!r.ok) {
+    const body = await r.json().catch(() => null);
+    throw new Error(body?.detail ?? `Server answered ${r.status}`);
+  }
+}
+
+function EmergencyCalls({ allowRelease }: { allowRelease: boolean }) {
+  const { data, error, refetch } = useQuery({ queryKey: ["ecalls"], queryFn: getEmergencyCalls, refetchInterval: 2000 });
+  const [failed, setFailed] = useState("");
+  const release = async (c: ECSCFCall) => {
+    if (!window.confirm(`End the emergency call from ${c.from}? Both sides get a BYE.`)) return;
+    try {
+      await releaseCall(c.id);
+      setFailed("");
+    } catch (e) {
+      setFailed(`Cannot release the call: ${(e as Error).message}`);
+    }
+    refetch();
+  };
+  if (error) return <p role="alert">Cannot read the calls: {error.message}</p>;
+  if (!data) return null;
+  if (data.length === 0) return <p>No emergency calls.</p>;
+  return (
+    <>
+      <p>{data.length === 1 ? "1 emergency call." : `${data.length} emergency calls.`}</p>
+      {failed && <p role="alert">{failed}</p>}
+      <table>
+        <thead>
+          <tr>
+            <th>Caller</th>
+            <th>Service</th>
+            <th>Answered by</th>
+            <th>Answered</th>
+            <th>State</th>
+            {allowRelease && <th>Release</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {data.map((c) => (
+            <tr key={c.id}>
+              <td>{c.from}</td>
+              <td>{c.urn}</td>
+              <td>{c.psap || "–"}</td>
+              <td>{new Date(c.started).toLocaleTimeString()}</td>
+              <td>{c.released ? "Being released" : "Up"}</td>
+              {allowRelease && (
+                <td>
+                  <button disabled={c.released} onClick={() => release(c)}>
+                    Release
+                  </button>
+                </td>
+              )}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </>
+  );
 }
 
 async function deregister(pub: string, reject: boolean): Promise<void> {
@@ -458,6 +578,7 @@ function App() {
             {data.role === "pcscf" && <NavLink to="/phones">Phones</NavLink>}
             {data.role === "pcscf" && <NavLink to="/calls">Calls</NavLink>}
             {data.role === "scscf" && <NavLink to="/users">Users</NavLink>}
+            {data.role === "ecscf" && <NavLink to="/calls">Calls</NavLink>}
             <NavLink to="/logs">Logs</NavLink>
           </nav>
         )}
@@ -473,6 +594,8 @@ function App() {
                   <ICSCFOverview s={data} />
                 ) : data.role === "scscf" ? (
                   <SCSCFOverview s={data} />
+                ) : data.role === "ecscf" ? (
+                  <ECSCFOverview s={data} />
                 ) : (
                   <Overview s={data} />
                 )
@@ -481,6 +604,7 @@ function App() {
             {data.role === "scscf" && <Route path="/users" element={<Users allowDeregister={data.admin_deregister} />} />}
             {data.role === "pcscf" && <Route path="/phones" element={<Phones />} />}
             {data.role === "pcscf" && <Route path="/calls" element={<Calls />} />}
+            {data.role === "ecscf" && <Route path="/calls" element={<EmergencyCalls allowRelease={data.admin_release} />} />}
             <Route path="/logs" element={<Logs />} />
             <Route path="*" element={<p>Page not found.</p>} />
           </Routes>

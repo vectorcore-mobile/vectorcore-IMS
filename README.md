@@ -7,8 +7,8 @@
 > [Status](#status). The web UI is basic. Settings and the API may still change. Not yet for
 > production use.
 
-An IMS core for VoLTE, written in Go. Each CSCF is its own program. Built so far: the P-CSCF
-and the I-CSCF; the S-CSCF is under way. The E-CSCF comes later.
+An IMS core for VoLTE, written in Go. Each CSCF is its own program: the P-CSCF, I-CSCF,
+S-CSCF and E-CSCF.
 
 Behaviour follows 3GPP Release 17 (TS 24.229 V17.19.0 and the other versions pinned in
 [docs/specs.md](docs/specs.md)) and the RFCs those specifications cite. The rules for writing
@@ -23,7 +23,7 @@ code here, including how sources are cited and what to do when a spec is unclear
 | P-CSCF: emergency calls to an E-CSCF, encrypted (SRTP) calls, multipart bodies, flood limit, P-CSCF restoration | Built and tested with unit and end-to-end tests; not yet tested in a lab |
 | I-CSCF: registration (UAR, S-CSCF selection), calls to users (LIR), requests passed on | Tested in a lab with real phones (registration, calls between phones and to outside numbers) |
 | S-CSCF: registration with IMS AKA (MAR, SAR, user profile), reregistration, deregistration, expiry; iFC matching and third-party REGISTER to application servers; reg event (SUBSCRIBE/NOTIFY); routing of calls and other requests (static rules, ENUM, default route); requests sent to application servers by iFC, with original dialog identifier and default handling; deregistration by the HSS (RTR), the operator or a failed application server, profile updates (PPR); P-CSCF restoration (HSS or PCRF based); session release when a registration ends; web UI (overview, users, logs) | Registration, reg event and calls between our phones tested in a lab with real phones; calls through the Asterisk TAS tested in the lab; deregistration by the HSS, the operator or an application server, profile updates and session release built with unit tests, not yet tested in a lab; P-CSCF restoration unit-tested only (needs restoration support in the MME and the PGW) |
-| E-CSCF | Not started |
+| E-CSCF: emergency calls routed to a PSAP chosen by emergency service (a SIP PSAP, through an IBCF, or a phone number through a BGCF or gateway), with the next PSAP tried on no answer or failure; charging headers; the emergency number as caller ID back to the phone; optional CPC/OLI; calls kept so that the operator can release them | Built with unit tests, and tested end to end with all four CSCFs and rtpengine (fake HSS, PCRF, phone and PSAP): 911 by service URN and by number, location (cell ID, PIDF-LO) passed on, failover to a phone number through a BGCF, release by the operator; not yet tested in a lab. Not built: LRF and location-based PSAP selection, EATF, the J-STD-036 callback number, privacy (not allowed for 911 here) |
 
 Open questions are marked `OPEN:` in the code. Places where we deliberately behave differently
 from Kamailio are listed in [docs/kamailio-differences.md](docs/kamailio-differences.md), and
@@ -33,15 +33,16 @@ workarounds for phones that break the spec in [docs/quirks.md](docs/quirks.md).
 
 Needs Go 1.26. Node is needed only to rebuild the web UI.
 
-    make build      # bin/pcscf, bin/icscf and bin/scscf; also rebuilds the web UI (needs Node)
+    make build      # bin/pcscf, bin/icscf, bin/scscf and bin/ecscf; also rebuilds the web UI (needs Node)
     make test       # gofmt, go vet, tests with the race detector
     make fuzz       # 30 s per parser fuzz test
 
     bin/pcscf -c config/pcscf.example.yaml
     bin/icscf -c config/icscf.example.yaml
     bin/scscf -c config/scscf.example.yaml
+    bin/ecscf -c config/ecscf.example.yaml
 
-`go build ./cmd/pcscf ./cmd/icscf ./cmd/scscf` works without Node, because the built UI (`web/dist`) is
+`go build ./cmd/pcscf ./cmd/icscf ./cmd/scscf ./cmd/ecscf` works without Node, because the built UI (`web/dist`) is
 committed. `-d` also logs to the console. `-openapi` prints the API description. `-v` prints the version and exits.
 
 Every setting in a config file is required; there are no hidden defaults. The example files
@@ -54,10 +55,12 @@ Each program serves, on the `api.listen` address:
 
 - a REST API under `/api/v1`: `/health`, `/status` and `/logs`; for the P-CSCF also
   `/registrations` and `/calls`; for the S-CSCF also `/registrations` (GET lists the users,
-  DELETE deregisters one when `registration.admin_deregister` is on)
+  DELETE deregisters one when `registration.admin_deregister` is on); for the E-CSCF also
+  `/calls` (GET lists the emergency calls, DELETE releases one when `calls.admin_release` is on)
 - Prometheus metrics at `/metrics`
 - a web UI: an overview and the recent logs; for the P-CSCF also the phones and calls; for the
-  S-CSCF also the users, with Deregister and Reject buttons
+  S-CSCF also the users, with Deregister and Reject buttons; for the E-CSCF also the PSAP
+  routes and the emergency calls, with a Release button
 
 The API has no login. Keep it on 127.0.0.1 or a management network.
 
@@ -70,7 +73,7 @@ The API has no login. Keep it on 127.0.0.1 or a management network.
     api/             REST handlers and metrics
     web/             web UI source (React) and its built files
     config/          example config files
-    systemd/         example service units (P-CSCF, I-CSCF, S-CSCF)
+    systemd/         example service units (P-CSCF, I-CSCF, S-CSCF, E-CSCF)
     testdata/pcaps/  anonymised captures used by the tests
     tools/           anonymize_pcap.py, used to anonymise captures before committing them
     docs/            pinned spec versions, quirks, differences from Kamailio

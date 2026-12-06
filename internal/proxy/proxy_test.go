@@ -323,6 +323,23 @@ func TestHopRequestURI(t *testing.T) {
 	})
 }
 
+// Hop.Edit changes only the copy sent to its own hop.
+func TestHopEdit(t *testing.T) {
+	test(t, func(r *rig) {
+		r.d.Hops[0].Edit = func(m *sip.Message) { m.Set("X-Hop", "a") }
+		r.in(ue, msg("MESSAGE", ""))
+		if got := r.find(hopA, "MESSAGE").Get("X-Hop"); got != "a" {
+			t.Errorf("first hop %q", got)
+		}
+		r.answer(hopA, "MESSAGE", 503)
+		if got := r.find(hopB, "MESSAGE").Get("X-Hop"); got != "" {
+			t.Errorf("second hop %q", got)
+		}
+		r.answer(hopB, "MESSAGE", 200)
+		r.want(ue, "200")
+	})
+}
+
 func TestHopTimeout(t *testing.T) {
 	test(t, func(r *rig) { // the first hop is given up, the second answers
 		r.d.Hops[0].Timeout = 5 * time.Second

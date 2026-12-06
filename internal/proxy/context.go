@@ -115,6 +115,9 @@ func (c *respContext) tryNext(last *sip.Message, lastLocal bool) {
 				m.Add("Route", r)
 			}
 		}
+		if hop.Edit != nil {
+			hop.Edit(m)
+		}
 		// §16.6 item 7 — each try is a new branch.
 		via := c.p.layer.Via(hop.Dest, sip.NewBranch())
 		m.Prepend("Via", via.String())
