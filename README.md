@@ -1,5 +1,12 @@
 # vectorcore-ims
 
+> [!WARNING]
+> **Alpha software, under active development.** The core paths (registration, calls between
+> phones and to outside numbers) are tested in a lab with real phones and work, but features are
+> still missing and some that are built have only been tested with unit tests: see
+> [Status](#status). The web UI is basic. Settings and the API may still change. Not yet for
+> production use.
+
 An IMS core for VoLTE, written in Go. Each CSCF is its own program. Built so far: the P-CSCF
 and the I-CSCF; the S-CSCF is under way. The E-CSCF comes later.
 
