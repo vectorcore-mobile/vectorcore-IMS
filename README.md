@@ -15,7 +15,7 @@ code here, including how sources are cited and what to do when a spec is unclear
 | P-CSCF: registration, routing, IPsec (sec-agree), Rx to the PCRF, media through rtpengine, transcoding | Tested in a lab with real phones (iPhone, Nokia, Sonim) |
 | P-CSCF: emergency calls to an E-CSCF, encrypted (SRTP) calls, multipart bodies, flood limit, P-CSCF restoration | Built and tested with unit and end-to-end tests; not yet tested in a lab |
 | I-CSCF: registration (UAR, S-CSCF selection), calls to users (LIR), requests passed on | Tested in a lab with real phones (registration, calls between phones and to outside numbers) |
-| S-CSCF: registration with IMS AKA (MAR, SAR, user profile), reregistration, deregistration, expiry; iFC matching and third-party REGISTER to application servers; reg event (SUBSCRIBE/NOTIFY); routing of calls and other requests (static rules, ENUM, default route); requests sent to application servers by iFC, with original dialog identifier and default handling; deregistration by the HSS (RTR), the operator or a failed application server, profile updates (PPR); P-CSCF restoration (HSS or PCRF based); session release when a registration ends; web UI (overview, users, logs) | Registration, reg event and calls between our phones tested in a lab with real phones; calls through the Asterisk TAS tested in the lab; RTR/PPR and P-CSCF restoration unit-tested only (our HSS does not support them yet) |
+| S-CSCF: registration with IMS AKA (MAR, SAR, user profile), reregistration, deregistration, expiry; iFC matching and third-party REGISTER to application servers; reg event (SUBSCRIBE/NOTIFY); routing of calls and other requests (static rules, ENUM, default route); requests sent to application servers by iFC, with original dialog identifier and default handling; deregistration by the HSS (RTR), the operator or a failed application server, profile updates (PPR); P-CSCF restoration (HSS or PCRF based); session release when a registration ends; web UI (overview, users, logs) | Registration, reg event and calls between our phones tested in a lab with real phones; calls through the Asterisk TAS tested in the lab; deregistration by the HSS, the operator or an application server, profile updates and session release built with unit tests, not yet tested in a lab; P-CSCF restoration unit-tested only (needs restoration support in the MME and the PGW) |
 | E-CSCF | Not started |
 
 Open questions are marked `OPEN:` in the code. Places where we deliberately behave differently
@@ -32,6 +32,7 @@ Needs Go 1.26. Node is needed only to rebuild the web UI.
 
     bin/pcscf -c config/pcscf.example.yaml
     bin/icscf -c config/icscf.example.yaml
+    bin/scscf -c config/scscf.example.yaml
 
 `go build ./cmd/pcscf ./cmd/icscf ./cmd/scscf` works without Node, because the built UI (`web/dist`) is
 committed. `-d` also logs to the console. `-openapi` prints the API description. `-v` prints the version and exits.
@@ -44,10 +45,12 @@ or `CAP_NET_ADMIN`.
 
 Each program serves, on the `api.listen` address:
 
-- a REST API under `/api/v1`: `/health`, `/status` and `/logs`, and for the P-CSCF also
-  `/registrations` and `/calls`
+- a REST API under `/api/v1`: `/health`, `/status` and `/logs`; for the P-CSCF also
+  `/registrations` and `/calls`; for the S-CSCF also `/registrations` (GET lists the users,
+  DELETE deregisters one when `registration.admin_deregister` is on)
 - Prometheus metrics at `/metrics`
-- a web UI: an overview and the recent logs, and for the P-CSCF also the phones and calls
+- a web UI: an overview and the recent logs; for the P-CSCF also the phones and calls; for the
+  S-CSCF also the users, with Deregister and Reject buttons
 
 The API has no login. Keep it on 127.0.0.1 or a management network.
 
@@ -60,7 +63,7 @@ The API has no login. Keep it on 127.0.0.1 or a management network.
     api/             REST handlers and metrics
     web/             web UI source (React) and its built files
     config/          example config files
-    systemd/         example service units (P-CSCF, I-CSCF)
+    systemd/         example service units (P-CSCF, I-CSCF, S-CSCF)
     testdata/pcaps/  anonymised captures used by the tests
     tools/           anonymize_pcap.py, used to anonymise captures before committing them
     docs/            pinned spec versions, quirks, differences from Kamailio
