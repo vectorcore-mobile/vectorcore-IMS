@@ -379,21 +379,52 @@ func (s *SCSCF) toContacts(m *sip.Message, ch *chain) proxy.Decision {
 		contact string
 		path    []string
 		q       float64
+		pcscf   string // pcscfKey of path
+		ics     bool   // registered with +g.3gpp.ics="server"
 	}
 	var routes []route
+	imsi := ""
 	if id != nil && !id.Barred && live {
 		for _, r := range sub.regs {
 			if !slices.ContainsFunc(r.services, func(x service) bool { return containsID(x, c) }) {
 				continue
 			}
+			if r.profile != nil && validIMSI(r.profile.IMSI) {
+				imsi = r.profile.IMSI
+			}
 			for _, b := range r.bindings {
-				routes = append(routes, route{b.contact.URI, append([]string(nil), b.path...), b.q})
+				ics := false
+				for _, p := range b.contact.Params {
+					ics = ics || strings.EqualFold(p.Name, "+g.3gpp.ics") && strings.EqualFold(strings.Trim(p.Value, `"`), "server")
+				}
+				routes = append(routes, route{b.contact.URI, append([]string(nil), b.path...), b.q, pcscfKey(b.path), ics})
 			}
 		}
 	}
 	s.release(sub)
 	if len(routes) == 0 {
 		return proxy.Decision{Reject: 480, Why: "no contact registered"} // step 10 a)
+	}
+	method := s.set.Restoration.Method
+	if method == RestoreHSS {
+		// Step 13E — a P-CSCF not reachable: 480 and restoration. TS 23.380
+		// §5.4.2.2.1 — it is not contacted again until it sends a request.
+		var up []route
+		var down []string
+		for _, r := range routes {
+			if s.isDown(r.pcscf) {
+				down = append(down, r.pcscf)
+			} else {
+				up = append(up, r)
+			}
+		}
+		if len(up) == 0 {
+			for _, k := range down {
+				go s.restore(ch.private, c, k)
+			}
+			return proxy.Decision{Reject: 480, Why: "P-CSCF not reachable; restoration started"}
+		}
+		routes = up
 	}
 	m.Del("P-User-Database") // step 13A
 	m.Del("P-Served-User")
@@ -411,9 +442,25 @@ func (s *SCSCF) toContacts(m *sip.Message, ch *chain) proxy.Decision {
 		}
 		return 0
 	})
+	if method == RestorePCRF && imsi != "" {
+		// Step 13F — the IMSI from the user profile, as a quoted string
+		// (table 7.2.11-1).
+		m.Set("Restoration-Info", `IMSI="`+imsi+`"`)
+	}
 	var hops []proxy.Hop
 	for _, r := range routes {
-		hops = append(hops, s.contactHops(r.contact, r.path)...) // step 10 b), d)
+		path := r.path
+		if method == RestorePCRF && s.isDown(r.pcscf) {
+			// Step 13G — Route set to the alternative P-CSCF only.
+			path = []string{"<" + s.set.Restoration.Alternative + ">"}
+		}
+		h := s.contactHops(r.contact, path) // step 10 b), d)
+		if method == RestoreHSS {
+			for i := range h {
+				h[i].Wait = s.set.Restoration.Wait // after step 14, b)
+			}
+		}
+		hops = append(hops, h...)
 	}
 	if len(hops) == 0 {
 		return proxy.Decision{Reject: 480, Why: "no address for any contact"}
@@ -423,7 +470,25 @@ func (s *SCSCF) toContacts(m *sip.Message, ch *chain) proxy.Decision {
 	if dialogCreating(m.Method) {
 		rr = s.leg(ch) // step 13
 	}
-	return proxy.Decision{Hops: hops, RecordRoute: rr,
+	// Which P-CSCF failed is known when every contact is behind the same one
+	// (see the OPEN in restoration.go).
+	same := routes[0].pcscf != ""
+	for _, r := range routes {
+		same = same && r.pcscf == routes[0].pcscf
+	}
+	var recover func(*sip.Message, bool) (*sip.Message, proxy.Decision, bool)
+	if method != RestoreNone && same {
+		key, ics := routes[0].pcscf, routes[0].ics
+		for _, r := range routes {
+			ics = ics || r.ics
+		}
+		var contacts []string
+		for _, r := range routes {
+			contacts = append(contacts, r.contact)
+		}
+		recover = s.restoration(m, ch, c, key, ics, imsi != "", hops, contacts, rr)
+	}
+	return proxy.Decision{Hops: hops, RecordRoute: rr, Recover: recover,
 		// Sequential search: a failure from one contact tries the next
 		// (RFC 3261 §16.7 item 6 — not after a 6xx).
 		TryNext: func(code int) bool { return code >= 300 && code < 600 }}

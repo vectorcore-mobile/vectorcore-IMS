@@ -361,6 +361,16 @@
             "minimum": 0,
             "type": "integer"
           },
+          "restoration": {
+            "description": "P-CSCF restoration method: none, hss or pcrf.",
+            "type": "string"
+          },
+          "restorations": {
+            "description": "P-CSCF restorations started (TS 23.380).",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "role": {
             "enum": [
               "scscf"
@@ -433,6 +443,8 @@
           "notify_failed",
           "deregistered",
           "profile_updates",
+          "restorations",
+          "restoration",
           "admin_deregister",
           "cx",
           "diameter"

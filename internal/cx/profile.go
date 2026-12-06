@@ -13,6 +13,9 @@ import (
 type Profile struct {
 	PrivateID string
 	Services  []ServiceProfile
+	// IMSI is the subscriber's IMSI, "" when absent (TS 29.228 Annex E,
+	// tIMSSubscriptionExtension; table E.1: syntax of TS 23.003).
+	IMSI string
 }
 
 // ServiceProfile is one ServiceProfile element (TS 29.228 Annex B.2).
@@ -100,6 +103,9 @@ type xmlSubscription struct {
 	XMLName  xml.Name     `xml:"IMSSubscription"`
 	Private  string       `xml:"PrivateID"`
 	Profiles []xmlProfile `xml:"ServiceProfile"`
+	Ext      struct {
+		IMSI string `xml:"IMSI"`
+	} `xml:"Extension"`
 }
 
 type xmlProfile struct {
@@ -189,7 +195,7 @@ func ParseProfile(b []byte) (*Profile, error) {
 			}
 		}
 	}
-	p := &Profile{PrivateID: strings.TrimSpace(x.Private)}
+	p := &Profile{PrivateID: strings.TrimSpace(x.Private), IMSI: strings.TrimSpace(x.Ext.IMSI)}
 	if len(x.Profiles) == 0 {
 		return nil, ErrProfile // maxOccurs unbounded, minOccurs 1
 	}

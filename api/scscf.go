@@ -44,6 +44,8 @@ type SCSCFStatus struct {
 	NotifyFailed     uint64 `json:"notify_failed" doc:"Reg event NOTIFY requests with no answer or a failure response."`
 	Deregistered     uint64 `json:"deregistered" doc:"Registrations ended by the network: by the HSS (RTR) or through this API."`
 	ProfileUpdates   uint64 `json:"profile_updates" doc:"User profiles replaced by the HSS (PPR)."`
+	Restorations     uint64 `json:"restorations" doc:"P-CSCF restorations started (TS 23.380)."`
+	Restoration      string `json:"restoration" doc:"P-CSCF restoration method: none, hss or pcrf."`
 	AdminDeregister  bool   `json:"admin_deregister" doc:"Whether this API may deregister users (registration.admin_deregister)."`
 
 	Cx       SCSCFCx        `json:"cx"`
@@ -134,6 +136,7 @@ func (p SCSCF) status() SCSCFStatus {
 		s.Subscribes, s.Notifies, s.NotifyFailed = c.Subscribes.Load(), c.Notifies.Load(), c.NotifyFailed.Load()
 		s.Deregistered, s.ProfileUpdates = c.Deregistered.Load(), c.ProfileUpdates.Load()
 		s.AdminDeregister = p.Core.Settings().AdminDeregister
+		s.Restorations, s.Restoration = c.Restorations.Load(), p.Core.Settings().Restoration.Method
 	}
 	if p.Cx != nil {
 		s.Cx = SCSCFCx{p.Cx.MARs.Load(), p.Cx.SARs.Load(), p.Cx.NoAnswer.Load(), p.Cx.RTRs.Load(), p.Cx.PPRs.Load()}
@@ -215,6 +218,7 @@ func (p SCSCF) Metrics(w io.Writer) {
 	one("scscf_cx_sar_total", "counter", "Server-Assignment-Requests sent.", "", s.Cx.SARs)
 	one("scscf_deregistered_total", "counter", "Registrations ended by the network (RTR or the API).", "", s.Deregistered)
 	one("scscf_profile_updates_total", "counter", "User profiles replaced by the HSS (PPR).", "", s.ProfileUpdates)
+	one("scscf_restorations_total", "counter", "P-CSCF restorations started.", "", s.Restorations)
 	one("scscf_cx_rtr_total", "counter", "Registration-Termination-Requests received.", "", s.Cx.RTRs)
 	one("scscf_cx_ppr_total", "counter", "Push-Profile-Requests received.", "", s.Cx.PPRs)
 	one("scscf_cx_no_answer_total", "counter", "Cx requests without an answer.", "", s.Cx.NoAnswer)

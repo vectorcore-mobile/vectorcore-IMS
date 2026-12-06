@@ -78,6 +78,8 @@ type Settings struct {
 	// AdminDeregister lets the management API deregister a user
 	// (TS 24.229 §5.4.1.5 NOTE 1: an internal event in the S-CSCF).
 	AdminDeregister bool
+	// Restoration is P-CSCF restoration (TS 23.380 §5.4, §5.5).
+	Restoration Restoration
 }
 
 // Validate reports every problem at once.
@@ -121,6 +123,20 @@ func (s Settings) Validate() error {
 	if s.ASWait <= 0 || s.ASWait >= 64*s.Timers.T1 {
 		errs = append(errs, errors.New("isc.as_response_timeout must be positive and less than 64 times transactions.t1"))
 	}
+	switch r := s.Restoration; r.Method {
+	case RestoreNone:
+	case RestoreHSS:
+		// TS 24.229 §5.4.3.3 NOTE 24 — "less than timer B and timer F".
+		if r.Wait <= 0 || r.Wait >= 64*s.Timers.T1 {
+			errs = append(errs, errors.New("restoration.pcscf_timeout must be positive and less than 64 times transactions.t1"))
+		}
+	case RestorePCRF:
+		if !sipURI(r.Alternative) {
+			errs = append(errs, errors.New("restoration.alternative_pcscf must be a SIP URI"))
+		}
+	default:
+		errs = append(errs, errors.New("restoration.method must be none, hss or pcrf"))
+	}
 	if !sipURI(s.Routing.ICSCF) || len(s.Routing.HomeDomains) == 0 {
 		errs = append(errs, errors.New("routing.icscf and routing.home_domains are required"))
 	}
@@ -149,6 +165,8 @@ type Counters struct {
 	// API); ProfileUpdates the user profiles replaced by a PPR.
 	Deregistered   atomic.Uint64
 	ProfileUpdates atomic.Uint64
+	// Restorations counts P-CSCF restorations started (restoration.go).
+	Restorations atomic.Uint64
 }
 
 // SCSCF is the S-CSCF.
@@ -169,6 +187,9 @@ type SCSCF struct {
 
 	chainMu sync.Mutex
 	visits  map[string]*visit // requests at an application server, by token
+
+	downMu sync.Mutex
+	down   map[string][]netip.Addr // P-CSCFs not reachable, by pcscfKey (restoration.go)
 }
 
 // New creates an S-CSCF. Attach must be called before requests arrive.
@@ -181,7 +202,7 @@ func New(set Settings, hss HSS, dns resolve.DNS, log *slog.Logger) (*SCSCF, erro
 	}
 	u, _ := sip.ParseURI(set.Name)
 	s := &SCSCF{set: set, hss: hss, dns: dns, log: log, host: u.Host, subs: map[string]*subscriber{},
-		public: map[string]string{}, watches: map[string]*watch{}, visits: map[string]*visit{}}
+		public: map[string]string{}, watches: map[string]*watch{}, visits: map[string]*visit{}, down: map[string][]netip.Addr{}}
 	// OPEN: §5.4.3.2 step 10 — pres:, im: and service URNs are not routed.
 	px, err := proxy.New(proxy.Config{TimerC: set.TimerC, Schemes: []string{"sip", "tel"}}, s, log)
 	if err != nil {
@@ -201,6 +222,9 @@ func (s *SCSCF) Attach(l *txn.Layer, w txn.Sender) {
 // Request implements txn.Core. A REGISTER is answered here; the Cx queries
 // run outside the transport's goroutine.
 func (s *SCSCF) Request(tx *txn.Server) {
+	if s.set.Restoration.Method != RestoreNone {
+		s.heardFrom(tx.Src.Remote.Addr())
+	}
 	switch {
 	case tx.Req.Method == "REGISTER":
 		go s.register(tx)

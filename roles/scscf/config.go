@@ -49,6 +49,11 @@ type Config struct {
 	Cx struct {
 		AnswerTimeout config.Duration `yaml:"answer_timeout"`
 	} `yaml:"cx"`
+	Restoration struct {
+		Method      string          `yaml:"method"`
+		Timeout     config.Duration `yaml:"pcscf_timeout"`
+		Alternative string          `yaml:"alternative_pcscf"`
+	} `yaml:"restoration"`
 	Diameter config.Diameter `yaml:"diameter"`
 	API      config.API      `yaml:"api"`
 }
@@ -88,6 +93,8 @@ func (c *Config) Settings() (Settings, error) {
 		return s, errors.New("registration.admin_deregister is required")
 	}
 	s.AdminDeregister = *r.AdminDeregister
+	s.Restoration = Restoration{Method: c.Restoration.Method, Wait: time.Duration(c.Restoration.Timeout),
+		Alternative: c.Restoration.Alternative}
 	if s.Addr, err = netip.ParseAddrPort(c.SIP.Listen); err != nil {
 		return s, fmt.Errorf("sip.listen: %w", err)
 	}

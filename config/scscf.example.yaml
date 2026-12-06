@@ -126,3 +126,9 @@ api:
   listen: 127.0.0.1:8082   # there is no login; 0.0.0.0 lets anyone on the network read it
   read_timeout: 10s
   idle_timeout: 60s
+
+restoration:
+  # P-CSCF restoration by the terminating S-CSCF (TS 23.380 5.4 hss, 5.5 pcrf), or none.
+  method: none
+  pcscf_timeout: 4s        # hss: no response from the P-CSCF in this time (less than 64*T1)
+  alternative_pcscf: ""    # pcrf: SIP URI of the alternative P-CSCF

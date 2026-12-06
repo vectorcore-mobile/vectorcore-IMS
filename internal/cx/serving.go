@@ -132,6 +132,9 @@ type AssignRequest struct {
 	Type       AssignmentType
 	HaveData   bool   // User-Data-Already-Available
 	HSS        string // Destination-Host when known
+	// Restoration sets SAR-Flags bit 0, P-CSCF Restoration Indication
+	// (TS 29.229 §6.3.63; TS 23.380 §5.4.2.1 step 4).
+	Restoration bool
 }
 
 // AssignAnswer is what an SAA says.
@@ -161,9 +164,23 @@ func (c *Client) ServerAssignment(q AssignRequest) (AssignAnswer, error) {
 	if q.HaveData {
 		have = 1
 	}
+	if q.Restoration {
+		// TS 29.229 §7.2.1 — a request that uses a feature carries
+		// Supported-Features naming it, M set: Feature-List-ID 1, bit 3
+		// P-CSCF-Restoration-mechanism (table 7.1.1). Table 6.3.1: the
+		// children and SAR-Flags have V set, M not set.
+		sf, _ := codec.NewGrouped(avpSupportedFeatures, gpp, codec.FlagMandatory, []*codec.AVP{
+			u32(codec.CodeVendorID, 0, gpp),
+			codec.NewUint32(avpFeatureListID, gpp, 0, 1),
+			codec.NewUint32(avpFeatureList, gpp, 0, featureRestoration)})
+		b.Add(sf)
+	}
 	b.Add(str(avpServerName, gpp, q.ServerName),
 		u32(avpAssignmentType, gpp, uint32(q.Type)),
 		u32(avpDataAvailable, gpp, have))
+	if q.Restoration {
+		b.Add(codec.NewUint32(avpSARFlags, gpp, 0, 1))
+	}
 	m, err := c.exchange(b.Build())
 	if err != nil {
 		return AssignAnswer{}, err
@@ -199,3 +216,18 @@ func originHost(m *codec.Message) string {
 	}
 	return ""
 }
+
+// TS 29.229 table 6.3.1 — AVPs for feature negotiation and SAR-Flags.
+const (
+	avpSupportedFeatures uint32 = 628
+	avpFeatureListID     uint32 = 629
+	avpFeatureList       uint32 = 630
+	avpSARFlags          uint32 = 655
+)
+
+// featureRestoration is P-CSCF-Restoration-mechanism, bit 3 of Feature-List-ID 1
+// (TS 29.229 table 7.1.1).
+const featureRestoration uint32 = 1 << 3
+
+// TS 29.229 §6.2.2.12 — DIAMETER_ERROR_SERVING_NODE_FEATURE_UNSUPPORTED.
+const ServingNodeFeatureUnsupported uint32 = 5012

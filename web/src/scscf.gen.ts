@@ -264,6 +264,13 @@ export interface components {
              * @description Other requests answered with an error.
              */
             rejected: number;
+            /** @description P-CSCF restoration method: none, hss or pcrf. */
+            restoration: string;
+            /**
+             * Format: int64
+             * @description P-CSCF restorations started (TS 23.380).
+             */
+            restorations: number;
             /** @enum {string} */
             role: "scscf";
             sip: components["schemas"]["SIPCounters"];

@@ -80,6 +80,33 @@ func TestSAR(t *testing.T) {
 	if val(t, m, codec.CodeDestinationHost, 0) != "hss1" || val(t, m, avpServerName, gpp) != "sip:s" {
 		t.Error("request fields")
 	}
+	if m.FindAVP(avpSARFlags, gpp) != nil || m.FindAVP(avpSupportedFeatures, gpp) != nil {
+		t.Error("restoration AVPs without restoration")
+	}
+	// TS 23.380 §5.4.2.1 step 4 — P-CSCF Restoration Indication, with the feature.
+	c.ServerAssignment(AssignRequest{Public: []string{"sip:a@x"}, Private: "a@x", ServerName: "sip:s", Type: UnregisteredUser, Restoration: true})
+	if fl := f.got.FindAVP(avpSARFlags, gpp); fl == nil || fl.Flags&codec.FlagMandatory != 0 {
+		t.Error("SAR-Flags missing or M set")
+	} else if v, _ := fl.Uint32(); v != 1 {
+		t.Errorf("SAR-Flags %d", v)
+	}
+	sf := f.got.FindAVP(avpSupportedFeatures, gpp)
+	if sf == nil || sf.Flags&codec.FlagMandatory == 0 {
+		t.Fatal("Supported-Features missing or M not set")
+	}
+	kids, _ := codec.DecodeGrouped(sf)
+	var id, list uint32
+	for _, k := range kids {
+		switch k.Code {
+		case avpFeatureListID:
+			id, _ = k.Uint32()
+		case avpFeatureList:
+			list, _ = k.Uint32()
+		}
+	}
+	if id != 1 || list != 8 {
+		t.Errorf("Supported-Features: list %d, features %#x", id, list)
+	}
 	// Timeout deregistration by private identity only.
 	c.ServerAssignment(AssignRequest{Private: "a@x", ServerName: "sip:s", Type: TimeoutDeregistration, HaveData: true})
 	if f.got.FindAVP(avpPublicIdentity, gpp) != nil {
