@@ -167,6 +167,8 @@ type Counters struct {
 	ProfileUpdates atomic.Uint64
 	// Restorations counts P-CSCF restorations started (restoration.go).
 	Restorations atomic.Uint64
+	// Released counts sessions released by the S-CSCF (dialogs.go).
+	Released atomic.Uint64
 }
 
 // SCSCF is the S-CSCF.
@@ -190,6 +192,9 @@ type SCSCF struct {
 
 	downMu sync.Mutex
 	down   map[string][]netip.Addr // P-CSCFs not reachable, by pcscfKey (restoration.go)
+
+	dlgMu   sync.Mutex
+	dialogs map[string]*dialog // INVITE dialogs through our legs (dialogs.go)
 }
 
 // New creates an S-CSCF. Attach must be called before requests arrive.
@@ -202,7 +207,7 @@ func New(set Settings, hss HSS, dns resolve.DNS, log *slog.Logger) (*SCSCF, erro
 	}
 	u, _ := sip.ParseURI(set.Name)
 	s := &SCSCF{set: set, hss: hss, dns: dns, log: log, host: u.Host, subs: map[string]*subscriber{},
-		public: map[string]string{}, watches: map[string]*watch{}, visits: map[string]*visit{}, down: map[string][]netip.Addr{}}
+		public: map[string]string{}, watches: map[string]*watch{}, visits: map[string]*visit{}, down: map[string][]netip.Addr{}, dialogs: map[string]*dialog{}}
 	// OPEN: §5.4.3.2 step 10 — pres:, im: and service URNs are not routed.
 	px, err := proxy.New(proxy.Config{TimerC: set.TimerC, Schemes: []string{"sip", "tel"}}, s, log)
 	if err != nil {

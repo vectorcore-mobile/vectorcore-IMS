@@ -45,6 +45,8 @@ type SCSCFStatus struct {
 	Deregistered     uint64 `json:"deregistered" doc:"Registrations ended by the network: by the HSS (RTR) or through this API."`
 	ProfileUpdates   uint64 `json:"profile_updates" doc:"User profiles replaced by the HSS (PPR)."`
 	Restorations     uint64 `json:"restorations" doc:"P-CSCF restorations started (TS 23.380)."`
+	Released         uint64 `json:"sessions_released" doc:"Sessions released by the S-CSCF (TS 24.229 5.4.5.1.2)."`
+	Dialogs          int    `json:"dialogs" doc:"INVITE dialogs held."`
 	Restoration      string `json:"restoration" doc:"P-CSCF restoration method: none, hss or pcrf."`
 	AdminDeregister  bool   `json:"admin_deregister" doc:"Whether this API may deregister users (registration.admin_deregister)."`
 
@@ -137,6 +139,7 @@ func (p SCSCF) status() SCSCFStatus {
 		s.Deregistered, s.ProfileUpdates = c.Deregistered.Load(), c.ProfileUpdates.Load()
 		s.AdminDeregister = p.Core.Settings().AdminDeregister
 		s.Restorations, s.Restoration = c.Restorations.Load(), p.Core.Settings().Restoration.Method
+		s.Released, s.Dialogs = c.Released.Load(), p.Core.Dialogs()
 	}
 	if p.Cx != nil {
 		s.Cx = SCSCFCx{p.Cx.MARs.Load(), p.Cx.SARs.Load(), p.Cx.NoAnswer.Load(), p.Cx.RTRs.Load(), p.Cx.PPRs.Load()}
@@ -218,6 +221,8 @@ func (p SCSCF) Metrics(w io.Writer) {
 	one("scscf_cx_sar_total", "counter", "Server-Assignment-Requests sent.", "", s.Cx.SARs)
 	one("scscf_deregistered_total", "counter", "Registrations ended by the network (RTR or the API).", "", s.Deregistered)
 	one("scscf_profile_updates_total", "counter", "User profiles replaced by the HSS (PPR).", "", s.ProfileUpdates)
+	one("scscf_sessions_released_total", "counter", "Sessions released by the S-CSCF.", "", s.Released)
+	one("scscf_dialogs", "gauge", "INVITE dialogs held.", "", uint64(s.Dialogs))
 	one("scscf_restorations_total", "counter", "P-CSCF restorations started.", "", s.Restorations)
 	one("scscf_cx_rtr_total", "counter", "Registration-Termination-Requests received.", "", s.Cx.RTRs)
 	one("scscf_cx_ppr_total", "counter", "Push-Profile-Requests received.", "", s.Cx.PPRs)

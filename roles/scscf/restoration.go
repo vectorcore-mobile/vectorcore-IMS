@@ -29,6 +29,8 @@ import (
 //   - OPEN: a public identity registered with more than one private identity
 //     (TS 23.380 §5.4.2.1 step 4 second bullet: ADMINISTRATIVE_DEREGISTRATION)
 //     is not detected; the one-private-identity case is used.
+//   - OPEN: sessions of the contacts removed are not released (TS 23.380
+//     names no release; the P-CSCF that held them failed).
 //   - OPEN: with several contacts behind different P-CSCFs, which one failed
 //     is not known at the end of the sequential search; restoration then
 //     does not start.
@@ -192,7 +194,7 @@ func (s *SCSCF) restore(private, public, key string) {
 // restoration is the Decision.Recover of a request to the served user's
 // contacts, all behind the P-CSCF key (TS 24.229 §5.4.3.3, after step 14).
 func (s *SCSCF) restoration(m *sip.Message, ch *chain, public, key string, ics, haveIMSI bool, hops []proxy.Hop,
-	contacts []string, rr string) func(*sip.Message, bool) (*sip.Message, proxy.Decision, bool) {
+	contacts []string, rr string, track func(*sip.Message, bool)) func(*sip.Message, bool) (*sip.Message, proxy.Decision, bool) {
 	orig := m.Clone() // before the proxy readies it
 	viaAlt := false
 	var rec func(*sip.Message, bool) (*sip.Message, proxy.Decision, bool)
@@ -232,7 +234,7 @@ func (s *SCSCF) restoration(m *sip.Message, ch *chain, public, key string, ics, 
 				return nil, proxy.Decision{}, false
 			}
 			viaAlt = true
-			return orig.Clone(), proxy.Decision{Hops: alt, RecordRoute: rr, Recover: rec,
+			return orig.Clone(), proxy.Decision{Hops: alt, RecordRoute: rr, Recover: rec, OnResponse: track,
 				TryNext: func(code int) bool { return code >= 300 && code < 600 }}, true
 		}
 		return nil, proxy.Decision{}, false

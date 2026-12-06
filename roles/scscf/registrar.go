@@ -501,7 +501,8 @@ func (s *SCSCF) bind(tx *txn.Server, sub *subscriber, public string, req regRequ
 		// RFC 5626): earlier registrations of this private identity from
 		// another contact address end. NOTE 5 — the HSS is told about the
 		// public identities other than the one being registered.
-		// Not yet: dialogs ended (a) and reg-event NOTIFY (b).
+		// Step 4A a) — the old contacts' dialogs end, Reason 480
+		// (§5.4.5.1.2; dialogs.go).
 		if sub.otherContact(contacts) {
 			for p, old := range sub.regs {
 				// §5.4.1.2.2 step 4A b) — the subscribers learn that the old
@@ -509,6 +510,7 @@ func (s *SCSCF) bind(tx *txn.Server, sub *subscriber, public string, req regRequ
 				changes = append(changes, change{reg: old, gone: append([]*binding(nil), old.bindings...), event: "unregistered"})
 				old.stop()
 				delete(sub.regs, p)
+				s.endSessions(sub, old.bindings, "registration replaced")
 				if p != public {
 					s.assign(sub, []string{p}, cx.UserDeregistration)
 				}
@@ -565,6 +567,8 @@ func (s *SCSCF) bind(tx *txn.Server, sub *subscriber, public string, req regRequ
 		bb := b
 		b.timer = time.AfterFunc(life, func() { s.expire(sub, reg, bb) })
 	}
+	// §5.4.1.4.1 steps 5, 9 — dialogs of the contacts deregistered.
+	s.endSessions(sub, removed, "deregistered")
 	gone := len(reg.bindings) == 0
 	if gone {
 		delete(sub.regs, public)
@@ -667,7 +671,7 @@ func (s *SCSCF) deregister(tx *txn.Server, sub *subscriber, public string, req r
 		delete(sub.regs, public)
 		s.assign(sub, []string{public}, cx.UserDeregistration)
 	}
-	// Not yet: dialogs released (steps 5, 9).
+	s.endSessions(sub, gone, "deregistered") // steps 5, 9 (dialogs.go)
 	r := s.response(tx, 200)
 	r.SetList("Contact", reg.contacts(time.Now(), gone)) // step 10
 	tx.Respond(r)
@@ -688,6 +692,7 @@ func (s *SCSCF) expire(sub *subscriber, reg *registration, b *binding) {
 	}
 	reg.remove(b)
 	s.log.Info("registration expired", "public", reg.public, "contact", b.contact.URI)
+	s.endSessions(sub, []*binding{b}, "registration expired")                           // §5.4.5.1.2A
 	defer s.notifyAll(sub, []change{{reg: reg, gone: []*binding{b}, event: "expired"}}) // §5.4.2.1.2
 	if len(reg.bindings) == 0 {
 		delete(sub.regs, reg.public)

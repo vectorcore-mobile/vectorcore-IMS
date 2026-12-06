@@ -194,7 +194,7 @@ func (s *SCSCF) out(m *sip.Message, ch *chain) proxy.Decision {
 	} else if dialogCreating(m.Method) {
 		rr = s.leg(ch)
 	}
-	return proxy.Decision{Hops: s.hops(m, dest.next), RecordRoute: rr}
+	return proxy.Decision{Hops: s.hops(m, dest.next), RecordRoute: rr, OnResponse: s.track(m, ch, rr)}
 }
 
 // served is the served user of a request, found while the subscriber was locked.
@@ -486,9 +486,9 @@ func (s *SCSCF) toContacts(m *sip.Message, ch *chain) proxy.Decision {
 		for _, r := range routes {
 			contacts = append(contacts, r.contact)
 		}
-		recover = s.restoration(m, ch, c, key, ics, imsi != "", hops, contacts, rr)
+		recover = s.restoration(m, ch, c, key, ics, imsi != "", hops, contacts, rr, s.track(m, ch, rr))
 	}
-	return proxy.Decision{Hops: hops, RecordRoute: rr, Recover: recover,
+	return proxy.Decision{Hops: hops, RecordRoute: rr, Recover: recover, OnResponse: s.track(m, ch, rr),
 		// Sequential search: a failure from one contact tries the next
 		// (RFC 3261 §16.7 item 6 — not after a 6xx).
 		TryNext: func(code int) bool { return code >= 300 && code < 600 }}
@@ -518,6 +518,7 @@ func (s *SCSCF) subsequent(req *proxy.Request) proxy.Decision {
 	}
 	// We record-route twice when one request passes as originating and then
 	// as terminating; the second entry is ours too.
+	legs := []string{s.legOf("<" + req.OwnRoute + ">")}
 	routes, _ := m.List("Route")
 	for len(routes) > 0 {
 		n, err := sip.ParseNameAddr(routes[0])
@@ -525,7 +526,12 @@ func (s *SCSCF) subsequent(req *proxy.Request) proxy.Decision {
 		if err != nil || err2 != nil || !s.Local(u) {
 			break
 		}
+		legs = append(legs, s.legOf(routes[0]))
 		routes = routes[1:]
+	}
+	reject, onResponse := s.inDialog(m, legs)
+	if reject != 0 {
+		return proxy.Decision{Reject: reject, Why: "session released by the S-CSCF"} // §5.4.5.1.3
 	}
 	m.SetList("Route", routes)
 	if len(routes) == 0 {
@@ -536,7 +542,7 @@ func (s *SCSCF) subsequent(req *proxy.Request) proxy.Decision {
 		// §5.4.3.2 target refresh step 2 — our entry as recorded for this dialog.
 		rr = "<" + req.OwnRoute + ">"
 	}
-	return proxy.Decision{Hops: s.hops(m, ""), RecordRoute: rr}
+	return proxy.Decision{Hops: s.hops(m, ""), RecordRoute: rr, OnResponse: onResponse}
 }
 
 // hops returns the addresses to try. next, if set, is put ahead in Route and

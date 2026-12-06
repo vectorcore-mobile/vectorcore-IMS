@@ -231,6 +231,11 @@ export interface components {
              * @description Registrations ended by the network: by the HSS (RTR) or through this API.
              */
             deregistered: number;
+            /**
+             * Format: int64
+             * @description INVITE dialogs held.
+             */
+            dialogs: number;
             diameter: components["schemas"]["DiameterPeer"][];
             /** @description Our SIP URI, the Server-Name on Cx. */
             name: string;
@@ -273,6 +278,11 @@ export interface components {
             restorations: number;
             /** @enum {string} */
             role: "scscf";
+            /**
+             * Format: int64
+             * @description Sessions released by the S-CSCF (TS 24.229 5.4.5.1.2).
+             */
+            sessions_released: number;
             sip: components["schemas"]["SIPCounters"];
             sip_listen: string;
             /** Format: date-time */

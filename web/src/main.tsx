@@ -113,6 +113,8 @@ function SCSCFOverview({ s }: { s: SCSCFStatus }) {
     ["Reg event NOTIFY failed", s.notify_failed],
     ["Deregistered by the network (HSS or here)", s.deregistered],
     ["Profiles updated by the HSS", s.profile_updates],
+    ["Calls held", s.dialogs],
+    ["Sessions released", s.sessions_released],
     ["P-CSCF restoration", s.restoration],
     ["P-CSCF restorations started", s.restorations],
     ["UDP messages", s.sip.udp_messages],

@@ -316,6 +316,11 @@
             "minimum": 0,
             "type": "integer"
           },
+          "dialogs": {
+            "description": "INVITE dialogs held.",
+            "format": "int64",
+            "type": "integer"
+          },
           "diameter": {
             "items": {
               "$ref": "#/components/schemas/DiameterPeer"
@@ -376,6 +381,12 @@
               "scscf"
             ],
             "type": "string"
+          },
+          "sessions_released": {
+            "description": "Sessions released by the S-CSCF (TS 24.229 5.4.5.1.2).",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
           },
           "sip": {
             "$ref": "#/components/schemas/SIPCounters"
@@ -444,6 +455,8 @@
           "deregistered",
           "profile_updates",
           "restorations",
+          "sessions_released",
+          "dialogs",
           "restoration",
           "admin_deregister",
           "cx",

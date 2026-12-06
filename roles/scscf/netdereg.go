@@ -148,6 +148,9 @@ func (s *SCSCF) netDeregister(sub *subscriber, public []string, event string, qu
 		reg.stop()
 		delete(sub.regs, reg.public)
 		changes = append(changes, change{reg: reg, gone: gone, event: event})
+		// §5.4.1.5 — the sessions of the contact, for "rejected" and
+		// "deactivated" alike (5.4.5.1.2).
+		s.endSessions(sub, gone, "deregistered by the network")
 		s.Counters.Deregistered.Add(1)
 		s.log.Info("deregistered by the network", "public", reg.public, "contacts", len(gone), "event", event, "quiet", quiet)
 		if sar {
@@ -292,6 +295,7 @@ func (s *SCSCF) asTerminated(q asRequest) {
 	for _, b := range gone {
 		reg.remove(b)
 	}
+	s.endSessions(sub, gone, "application server failed") // §5.4.1.5
 	s.Counters.Deregistered.Add(1)
 	s.log.Info("deregistered by the network: application server failed", "public", reg.public, "server", q.server.Name, "contacts", len(gone))
 	if len(reg.bindings) == 0 {
