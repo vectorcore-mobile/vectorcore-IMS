@@ -1,6 +1,38 @@
 {
   "components": {
     "schemas": {
+      "ECSCFBeat": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "description": "Its final response code; 0 for none.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "last_ok": {
+            "description": "Last time one was answered.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "last_sent": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "up": {
+            "description": "The last OPTIONS was answered (any final response).",
+            "type": "boolean"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "uri",
+          "up",
+          "code"
+        ],
+        "type": "object"
+      },
       "ECSCFCall": {
         "additionalProperties": false,
         "properties": {
@@ -105,6 +137,19 @@
             "minimum": 0,
             "type": "integer"
           },
+          "heartbeat": {
+            "description": "OPTIONS heartbeat of each first hop; empty when emergency.heartbeat is 0s.",
+            "items": {
+              "$ref": "#/components/schemas/ECSCFBeat"
+            },
+            "type": "array"
+          },
+          "redirects": {
+            "description": "Redirects (3xx) from the PSAP side followed.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "rejected": {
             "description": "Requests answered here with an error (non-emergency requests included).",
             "format": "int64",
@@ -155,9 +200,11 @@
           "failed",
           "rejected",
           "released",
+          "redirects",
           "calls",
           "admin_release",
-          "routes"
+          "routes",
+          "heartbeat"
         ],
         "type": "object"
       },

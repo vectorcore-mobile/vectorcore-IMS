@@ -6,7 +6,10 @@
 // Built: §5.11.1 (PSAP in the IM CN subsystem, another network or the PSTN)
 // and §5.11.2 steps 1A to 6, 8 to 10, 12 and 13, the 403 for requests that
 // are not emergency requests, the charging rules and the P-Asserted-Identity
-// of responses.
+// of responses. Also what 911 service providers ask of the network that
+// hands them calls (ref: Motorola VESTA Router i3 SIP and Basic SIP OSP
+// interface specifications v3.0): OPTIONS answered and sent as a heartbeat,
+// 302 followed, RFC 7852 additional data, urn:service:sos only.
 //
 // Not built:
 //   - OPEN: §5.11.2 step 1 — the EATF (emergency session transfer, SRVCC).
@@ -16,9 +19,6 @@
 //     not by location. The location (PIDF-LO, P-Access-Network-Info,
 //     Geolocation) is passed on unchanged. A national 911 service provider
 //     routes by location itself.
-//   - OPEN: §5.11.2 step 6 b) — the "handling" parameter of the
-//     Content-Disposition of an application/pidf+xml body is not set to
-//     "optional": internal/multipart cannot change a part's header yet.
 //   - OPEN: §5.11.2 step 11 — the non-dialable callback number of
 //     ANSI/J-STD-036-B. Its format could not be checked against the standard,
 //     so a request without P-Asserted-Identity goes on without one.
@@ -43,6 +43,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"vectorcore-ims/internal/multipart"
 	"vectorcore-ims/internal/proxy"
 	"vectorcore-ims/internal/resolve"
 	"vectorcore-ims/internal/sip"
@@ -57,6 +58,7 @@ type Counters struct {
 	Rejected  atomic.Uint64 // requests answered here with an error
 	Failed    atomic.Uint64 // emergency requests no PSAP accepted
 	Released  atomic.Uint64 // calls released through the API
+	Redirects atomic.Uint64 // 3xx from a PSAP side followed
 }
 
 // sender sends our own requests (the BYEs of a release). *txn.Layer
@@ -77,6 +79,8 @@ type ECSCF struct {
 
 	mu      sync.Mutex
 	dialogs map[string]*dialog
+	data    map[string]*blocks // RFC 7852 blocks by reference
+	beats   map[string]*Beat   // heartbeat state by first-hop URI
 }
 
 // New creates an E-CSCF. Attach must be called before a call is released.
@@ -87,7 +91,7 @@ func New(set Settings, dns resolve.DNS, log *slog.Logger) (*ECSCF, error) {
 	if dns == nil {
 		return nil, errors.New("ecscf: a DNS client is required")
 	}
-	e := &ECSCF{set: set, dns: dns, log: log, dialogs: map[string]*dialog{}}
+	e := &ECSCF{set: set, dns: dns, log: log, dialogs: map[string]*dialog{}, data: map[string]*blocks{}, beats: map[string]*Beat{}}
 	for _, p := range set.Trusted {
 		e.trusted = append(e.trusted, p.Masked())
 	}
@@ -129,7 +133,7 @@ func (e *ECSCF) recordRoute() string {
 // Route implements proxy.Router.
 func (e *ECSCF) Route(req *proxy.Request) proxy.Decision {
 	d := e.route(req)
-	if d.Reject != 0 {
+	if d.Reject >= 300 {
 		e.Rejected.Add(1)
 		e.log.Warn("request rejected", "code", d.Reject, "why", d.Why, "method", req.Msg.Method,
 			"remote", req.Src.Remote, "call_id", req.Msg.Get("Call-ID"))
@@ -148,12 +152,30 @@ func (e *ECSCF) route(req *proxy.Request) proxy.Decision {
 	if inDialog(m) {
 		return e.subsequent(m)
 	}
+	if u, err := sip.ParseURI(m.RequestURI); m.Method == "OPTIONS" && err == nil && e.Local(u) {
+		return e.options()
+	}
 	urn, ok := e.match(m.RequestURI)
 	if !ok {
 		// §5.11.2 — not an emergency service URN or emergency number: 403.
 		return proxy.Decision{Reject: 403, Why: "not an emergency request"}
 	}
 	return e.initial(m, urn)
+}
+
+// options answers an OPTIONS addressed to us (RFC 3261 §11.2), the
+// heartbeat 911 service providers send (ref: VESTA Router OSP interface
+// specification v3.0, assumption 12: "by both sending and responding to
+// these SIP OPTIONS").
+func (e *ECSCF) options() proxy.Decision {
+	return proxy.Decision{Reject: 200, Why: "OPTIONS", OnResponse: func(r *sip.Message, local bool) {
+		if local {
+			// §11.2 — Allow, Accept and Supported SHOULD be present. A proxy
+			// passes any method on; these are the ones of an emergency call.
+			r.Set("Allow", "INVITE, ACK, CANCEL, BYE, OPTIONS, UPDATE, PRACK, INFO, MESSAGE")
+			r.Set("Accept", "application/sdp, application/pidf+xml, multipart/mixed")
+		}
+	}}
 }
 
 // initial is §5.11.2 for an initial request for a dialog, a standalone
@@ -170,11 +192,12 @@ func (e *ECSCF) initial(m *sip.Message, urn string) proxy.Decision {
 	}
 	origIOI := pcvParam(pcv, "orig-ioi") // step 1C
 	e.callType(m)                        // step 12
+	e.addData(m)
 	targets := e.targets(urn)
 	rest, _ := m.List("Route")
 	var hops []proxy.Hop
 	for _, t := range targets {
-		hops = append(hops, e.hops(t, rest, pcv)...)
+		hops = append(hops, e.hops(t, m.RequestURI, rest, pcv)...)
 	}
 	if len(hops) == 0 {
 		e.Failed.Add(1)
@@ -187,7 +210,7 @@ func (e *ECSCF) initial(m *sip.Message, urn string) proxy.Decision {
 	if m.Method == "INVITE" {
 		call = &callStart{req: m.Clone(), urn: urn, icid: icid, origIOI: origIOI}
 	}
-	return proxy.Decision{
+	d := proxy.Decision{
 		Hops:        hops,
 		RecordRoute: e.recordRoute(), // step 9
 		// §5.11.3, used here for the PSAPs of local configuration too (local
@@ -207,6 +230,91 @@ func (e *ECSCF) initial(m *sip.Message, urn string) proxy.Decision {
 			}
 		},
 	}
+	d.Recover = e.redirect(m.Clone(), d, rest, 0, map[string]bool{})
+	return d
+}
+
+// redirect follows a 3xx from the PSAP side (RFC 3261 §16.5: a proxy may
+// recurse on the Contacts of a 3xx; 911 service providers ask for it, ref:
+// VESTA Router OSP interface specification v3.0, assumption 11). As §16.6
+// item 2: each Contact becomes the Request-URI of a new branch, highest
+// q-value first; the Route entries under ours stay. Contacts already tried
+// are skipped, so a loop of redirects ends.
+//
+// After a redirect the PSAPs left in the route are not tried (the proxy
+// does not say which hop sent the 3xx). OPEN: whether they should be, if the
+// redirected-to PSAPs fail, is a question for the 911 service provider.
+//
+// OPEN: §5.11.3 a) puts the Contact of an LRF's 3xx in the topmost Route and
+// keeps the service URN as Request-URI. No clause covers a 3xx from a PSAP;
+// RFC 3261 retargeting is used, as the provider specification cites.
+func (e *ECSCF) redirect(orig *sip.Message, d proxy.Decision, rest []string, depth int, tried map[string]bool) func(*sip.Message, bool) (*sip.Message, proxy.Decision, bool) {
+	return func(last *sip.Message, _ bool) (*sip.Message, proxy.Decision, bool) {
+		if last == nil || last.StatusCode < 300 || last.StatusCode >= 400 || depth >= e.set.MaxRedirects {
+			return nil, proxy.Decision{}, false
+		}
+		type target struct {
+			uri string
+			q   float64
+		}
+		var list []target
+		contacts, _ := last.List("Contact")
+		for _, c := range contacts {
+			n, err := sip.ParseNameAddr(c)
+			if err != nil {
+				continue
+			}
+			u, err := sip.ParseURI(n.URI)
+			if err != nil || !u.IsSIP() || tried[u.String()] {
+				continue
+			}
+			// RFC 3261 §19.1.5 — headers in the URI are not used here.
+			u.Headers = ""
+			q := 1.0
+			if v, ok := n.Params.Get("q"); ok {
+				if f, err := strconv.ParseFloat(v, 64); err == nil {
+					q = f
+				}
+			}
+			list = append(list, target{u.String(), q})
+		}
+		slices.SortStableFunc(list, func(a, b target) int {
+			switch {
+			case a.q > b.q:
+				return -1
+			case a.q < b.q:
+				return 1
+			}
+			return 0
+		})
+		var hops []proxy.Hop
+		for _, t := range list {
+			tried[t.uri] = true
+			u, _ := sip.ParseURI(t.uri)
+			for _, a := range e.resolve(u) {
+				h := proxy.Hop{Timers: e.set.Timers, Route: append([]string{}, rest...), RequestURI: t.uri,
+					Edit: toPSAPEdit, Wait: e.set.PSAPTimeout}
+				h.Dest.Network, h.Dest.Addr = a.Network, a.Addr
+				hops = append(hops, h)
+			}
+		}
+		if len(hops) == 0 {
+			return nil, proxy.Decision{}, false
+		}
+		e.Redirects.Add(1)
+		e.log.Info("following redirect", "code", last.StatusCode, "to", list[0].uri, "call_id", orig.Get("Call-ID"))
+		next := d
+		next.Hops = hops
+		next.Recover = e.redirect(orig, d, rest, depth+1, tried)
+		return orig.Clone(), next, true
+	}
+}
+
+// toPSAPEdit is steps 2, 3 for a PSAP as next hop: the icid-value is kept
+// (in the call); the charging headers do not go to the PSAP.
+func toPSAPEdit(m *sip.Message) {
+	m.Del("P-Charging-Vector")
+	m.Del("P-Charging-Function-Addresses")
 }
 
 // targets returns the PSAPs of a service URN. A URN without a route of its
@@ -228,7 +336,7 @@ func (e *ECSCF) targets(urn string) []Target {
 
 // hops is step 6 (and 8) for one PSAP, with the charging changes of steps
 // 2 to 4 for its next hop.
-func (e *ECSCF) hops(t Target, rest []string, pcv string) []proxy.Hop {
+func (e *ECSCF) hops(t Target, requestURI string, rest []string, pcv string) []proxy.Hop {
 	var route []string
 	var ruri string
 	toPSAP := false
@@ -243,20 +351,27 @@ func (e *ECSCF) hops(t Target, rest []string, pcv string) []proxy.Hop {
 		// Step 6 a) — the PSAP URI on top of the Route list.
 		route, toPSAP = []string{"<" + t.PSAP + ">"}, true
 	}
+	if t.PlainURN && strings.HasPrefix(strings.ToLower(requestURI), urnSOS+".") {
+		// §5.11.1 — the E-CSCF is responsible for emergency service URNs;
+		// the provider takes urn:service:sos only (ref: VESTA Router i3 SIP
+		// OSP interface specification v3.0: "Request URI must be
+		// urn:service:sos").
+		ruri = urnSOS
+	}
 	route = append(route, rest...)
 	first, _ := sip.ParseNameAddr(route[0])
 	u, _ := sip.ParseURI(first.URI) // checked by Validate
 	edit := func(m *sip.Message) {
 		if toPSAP {
-			// Steps 2, 3 — the icid-value is kept (in the call); the charging
-			// headers do not go to the PSAP.
-			m.Del("P-Charging-Vector")
-			m.Del("P-Charging-Function-Addresses")
+			toPSAPEdit(m)
 			return
 		}
 		// Step 4 — to an IBCF or BGCF: a type 2 "orig-ioi" of our network in
 		// place of the received one, no "term-ioi".
 		m.Set("P-Charging-Vector", withoutParams(pcv, "orig-ioi", "term-ioi")+";orig-ioi="+e.set.IOI)
+		if t.Tel != "" {
+			locationOptional(m) // step 6 b)
+		}
 	}
 	var out []proxy.Hop
 	for _, a := range e.resolve(u) {
@@ -265,6 +380,48 @@ func (e *ECSCF) hops(t Target, rest []string, pcv string) []proxy.Hop {
 		out = append(out, h)
 	}
 	return out
+}
+
+// locationOptional is §5.11.2 step 6 b): the "handling" parameter of the
+// Content-Disposition of each application/pidf+xml body part is set to
+// "optional", so that a gateway that cannot read it goes on without it
+// (RFC 3204, RFC 5621). The disposition type is kept; without one it is
+// "render" (RFC 3261 §20.11: the default for other bodies than session
+// descriptions).
+//
+// OPEN: a whole body of type application/pidf+xml (not multipart) would need
+// the message's own Content-Disposition; SDP then is missing, so it is left.
+func locationOptional(m *sip.Message) {
+	ct := m.Get("Content-Type")
+	if !multipart.IsMultipart(ct) {
+		return
+	}
+	for range 16 { // one part per round; a body has few
+		b, err := multipart.Parse(ct, m.Body)
+		if err != nil {
+			return
+		}
+		i := slices.IndexFunc(b.Parts, func(p multipart.Part) bool {
+			return p.ContentType() == "application/pidf+xml" && !strings.Contains(
+				strings.ToLower(strings.ReplaceAll(p.Header["content-disposition"], " ", "")), ";handling=optional")
+		})
+		if i < 0 {
+			return
+		}
+		v := b.Parts[i].Header["content-disposition"]
+		var keep []string
+		for _, x := range strings.Split(v, ";") {
+			n, _, _ := strings.Cut(strings.TrimSpace(x), "=")
+			if x = strings.TrimSpace(x); x != "" && !strings.EqualFold(n, "handling") {
+				keep = append(keep, x)
+			}
+		}
+		if len(keep) == 0 {
+			keep = []string{"render"}
+		}
+		m.Body = b.SetHeader(i, "Content-Disposition", strings.Join(append(keep, "handling=optional"), ";"))
+		m.Set("Content-Length", strconv.Itoa(len(m.Body)))
+	}
 }
 
 // callType is step 12: "cpc" and "oli" on the telephone numbers of

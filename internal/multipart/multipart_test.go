@@ -49,6 +49,32 @@ func TestReplaceKeepsTheRest(t *testing.T) {
 	}
 }
 
+// SetHeader replaces every field of the name (folded lines too), keeps every
+// other byte, and the result parses with the new value.
+func TestSetHeader(t *testing.T) {
+	b, _ := Parse(ct, []byte(mixed))
+	out := string(b.SetHeader(1, "Content-Disposition", "render;handling=optional"))
+	want := strings.Replace(mixed, "Content-ID: <target123@example.com>\r\n\r\n",
+		"Content-ID: <target123@example.com>\r\nContent-Disposition: render;handling=optional\r\n\r\n", 1)
+	if out != want {
+		t.Errorf("got:\n%q", out)
+	}
+	folded := strings.Replace(mixed, "Content-ID:", "content-disposition: render;\r\n handling=required\r\nContent-ID:", 1)
+	b, _ = Parse(ct, []byte(folded))
+	if got := string(b.SetHeader(1, "Content-Disposition", "x")); got != strings.Replace(want, "render;handling=optional", "x", 1) {
+		t.Errorf("folded:\n%q", got)
+	}
+	bare := "--boundary1\r\n\r\nplain\r\n--boundary1--"
+	b, _ = Parse(ct, []byte(bare))
+	out = string(b.SetHeader(0, "Content-Type", "text/plain"))
+	if out != "--boundary1\r\nContent-Type: text/plain\r\n\r\nplain\r\n--boundary1--" {
+		t.Errorf("no headers: %q", out)
+	}
+	if p, err := Parse(ct, []byte(out)); err != nil || string(p.Parts[0].Content) != "plain" || p.Parts[0].ContentType() != "text/plain" {
+		t.Errorf("does not parse: %v", err)
+	}
+}
+
 func TestParseForms(t *testing.T) {
 	for name, c := range map[string]struct {
 		ct, body string
@@ -114,6 +140,13 @@ func FuzzParse(f *testing.F) {
 			again, err := Parse(ct, out)
 			if err != nil || len(again.Parts) != len(b.Parts) || string(again.Parts[i].Content) != "new" {
 				t.Fatalf("part %d: after Replace: %v", i, err)
+			}
+			// A header field set reads back, with the content unchanged.
+			out = b.SetHeader(i, "Content-Disposition", "render;handling=optional")
+			again, err = Parse(ct, out)
+			if err != nil || len(again.Parts) != len(b.Parts) || !bytes.Equal(again.Parts[i].Content, p.Content) ||
+				again.Parts[i].Header["content-disposition"] != "render;handling=optional" {
+				t.Fatalf("part %d: after SetHeader: %v %q", i, err, out)
 			}
 		}
 	})

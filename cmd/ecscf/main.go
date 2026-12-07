@@ -127,14 +127,23 @@ func run(path string, debug bool) error {
 	core.Attach(layer)
 	wire.Next = layer
 	sipServer.Start(wire)
+	core.Start(ctx)
 
+	data, err := core.ServeData(cfg.API.Limits())
 	stopAll := func(s *mgmt.Server) {
 		c, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.ShutdownTimeout))
 		defer cancel()
 		if s != nil {
 			_ = s.Stop(c)
 		}
+		if data != nil {
+			_ = data.Shutdown(c)
+		}
 		_ = sipServer.Close(c)
+	}
+	if err != nil {
+		stopAll(nil)
+		return err
 	}
 	role := api.ECSCF{Version: version, BuildDate: buildDate, StartedAt: time.Now(), SIP: sipServer, Core: core, Logs: recent}
 	h, _ := mgmt.New(mgmt.Options{Title: "VectorCore E-CSCF", Version: version, UI: web.Files(), Metrics: role.Metrics, Register: role.Register})

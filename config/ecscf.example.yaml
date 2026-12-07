@@ -52,9 +52,19 @@ emergency:
   # A PSAP that has not answered at all by then is given up and the next one tried;
   # a 4xx or 5xx answer also moves on. Less than 64 x transactions.t1.
   psap_timeout: 5s
+  # A 3xx (redirect) from the PSAP side is followed this many times, to the Contacts it
+  # gives; 0 passes it back to the phone. 911 service providers ask for 302 support.
+  max_redirects: 2
+  # An OPTIONS is sent this often to the first hop of every target (PSAP, IBCF or BGCF)
+  # and its answer shown in the API; 0s sends none. It does not change routing. OPTIONS
+  # sent to us are always answered with 200 (from addresses in ims.trusted).
+  heartbeat: 30s
   # Where each emergency service goes, tried in order. A target is either
-  #   psap: the PSAP's SIP URI, with lr (the Request-URI stays the service URN);
+  #   psap: the PSAP's SIP URI, with lr (the Request-URI stays the service URN); add
+  #         ;transport=tcp to use TCP only;
   #         ibcf optional, an IBCF in front of it (another network);
+  #         plain_urn optional, true sends urn:service:sos in place of a sub-service
+  #         such as urn:service:sos.fire (some 911 service providers take only that);
   #   tel:  the PSAP's number as a tel URI, with bgcf: the BGCF or gateway that reaches
   #         the phone network.
   # urn:service:sos is required; a service without a route uses the one above it
@@ -67,6 +77,28 @@ emergency:
     - urn: urn:service:sos.police
       targets:
         - {psap: "sip:police.psap.example.net;lr", ibcf: "sip:ibcf.ims.example.net;lr"}
+
+# Information about us that the PSAP can fetch for each call (RFC 7852 "additional
+# data": the Data Provider and Service Information blocks). 911 service providers ask
+# for it. Each INVITE gets two Call-Info links to https://<url>/acd/<random>/...; the
+# links work for "keep" and only from addresses in ims.trusted.
+additional_data:
+  enabled: false
+  listen: 127.0.0.1:8443            # HTTPS
+  url: https://ecscf.ims.example.net:8443   # how the PSAP side reaches listen
+  cert_file: /etc/vectorcore/ecscf.crt
+  key_file: /etc/vectorcore/ecscf.key
+  keep: 2h
+  provider_name: Example Mobile     # shown to the call taker
+  # With provider_id_series NENA, provider_id is urn:nena:companyid:<your NENA
+  # Company ID>; without one, use domain and your domain name.
+  provider_id: ims.example.net
+  provider_id_series: domain
+  contact_uri: tel:+15550100100      # 24/7 line for PSAPs to reach your operations
+  languages: [en]
+  service_type: wireless            # RFC 7852 4.2.2
+  service_mobility: Mobile          # Mobile, Fixed, Nomadic or Unknown
+  service_environment: ""           # Business, Residence or Unknown; "" allowed for wireless
 
 calls:
   # Answered calls are kept so that they can be released. A call whose BYE never

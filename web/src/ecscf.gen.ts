@@ -86,6 +86,23 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        ECSCFBeat: {
+            /**
+             * Format: int64
+             * @description Its final response code; 0 for none.
+             */
+            code: number;
+            /**
+             * Format: date-time
+             * @description Last time one was answered.
+             */
+            last_ok?: string;
+            /** Format: date-time */
+            last_sent?: string;
+            /** @description The last OPTIONS was answered (any final response). */
+            up: boolean;
+            uri: string;
+        };
         ECSCFCall: {
             call_id: string;
             /** @description From of the INVITE: the caller. */
@@ -138,6 +155,13 @@ export interface components {
              * @description Emergency requests no PSAP accepted.
              */
             failed: number;
+            /** @description OPTIONS heartbeat of each first hop; empty when emergency.heartbeat is 0s. */
+            heartbeat: components["schemas"]["ECSCFBeat"][];
+            /**
+             * Format: int64
+             * @description Redirects (3xx) from the PSAP side followed.
+             */
+            redirects: number;
             /**
              * Format: int64
              * @description Requests answered here with an error (non-emergency requests included).

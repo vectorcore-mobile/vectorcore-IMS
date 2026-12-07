@@ -34,9 +34,12 @@ type Config struct {
 		CPC          *bool             `yaml:"cpc"`
 		OLI          *string           `yaml:"oli"`
 		PSAPTimeout  config.Duration   `yaml:"psap_timeout"`
+		MaxRedirects *int              `yaml:"max_redirects"`
+		Heartbeat    *config.Duration  `yaml:"heartbeat"`
 		Routes       []RouteConfig     `yaml:"routes"`
 	} `yaml:"emergency"`
-	Calls struct {
+	AdditionalData AdditionalDataConfig `yaml:"additional_data"`
+	Calls          struct {
 		ForgetAfter  config.Duration `yaml:"forget_after"`
 		AdminRelease *bool           `yaml:"admin_release"`
 	} `yaml:"calls"`
@@ -49,12 +52,33 @@ type RouteConfig struct {
 	Targets []TargetConfig `yaml:"targets"`
 }
 
-// TargetConfig is one PSAP: psap (with ibcf optional), or tel with bgcf.
+// TargetConfig is one PSAP: psap (with ibcf and plain_urn optional), or tel
+// with bgcf.
 type TargetConfig struct {
-	PSAP string `yaml:"psap"`
-	IBCF string `yaml:"ibcf"`
-	Tel  string `yaml:"tel"`
-	BGCF string `yaml:"bgcf"`
+	PSAP     string `yaml:"psap"`
+	IBCF     string `yaml:"ibcf"`
+	PlainURN bool   `yaml:"plain_urn"`
+	Tel      string `yaml:"tel"`
+	BGCF     string `yaml:"bgcf"`
+}
+
+// AdditionalDataConfig is the additional_data section (RFC 7852). With
+// enabled false the rest may be left out.
+type AdditionalDataConfig struct {
+	Enabled            *bool           `yaml:"enabled"`
+	Listen             string          `yaml:"listen"`
+	URL                string          `yaml:"url"`
+	CertFile           string          `yaml:"cert_file"`
+	KeyFile            string          `yaml:"key_file"`
+	Keep               config.Duration `yaml:"keep"`
+	ProviderName       string          `yaml:"provider_name"`
+	ProviderID         string          `yaml:"provider_id"`
+	ProviderIDSeries   string          `yaml:"provider_id_series"`
+	ContactURI         string          `yaml:"contact_uri"`
+	Languages          []string        `yaml:"languages"`
+	ServiceType        string          `yaml:"service_type"`
+	ServiceMobility    string          `yaml:"service_mobility"`
+	ServiceEnvironment string          `yaml:"service_environment"`
 }
 
 // Settings returns the E-CSCF settings, or an error for a bad value.
@@ -82,6 +106,18 @@ func (c *Config) Settings() (Settings, error) {
 		return s, errors.New("calls.admin_release must be true or false")
 	}
 	s.AdminRelease = *c.Calls.AdminRelease
+	if c.Emergency.MaxRedirects == nil || c.Emergency.Heartbeat == nil {
+		return s, errors.New("emergency.max_redirects and emergency.heartbeat are required")
+	}
+	s.MaxRedirects, s.Heartbeat = *c.Emergency.MaxRedirects, time.Duration(*c.Emergency.Heartbeat)
+	a := c.AdditionalData
+	if a.Enabled == nil {
+		return s, errors.New("additional_data.enabled must be true or false")
+	}
+	s.AdditionalData = AdditionalData{Enabled: *a.Enabled, Listen: a.Listen, URL: strings.TrimSuffix(a.URL, "/"),
+		CertFile: a.CertFile, KeyFile: a.KeyFile, Keep: time.Duration(a.Keep), ProviderName: a.ProviderName,
+		ProviderID: a.ProviderID, ProviderIDSeries: a.ProviderIDSeries, ContactURI: a.ContactURI, Languages: a.Languages,
+		ServiceType: a.ServiceType, ServiceMobility: a.ServiceMobility, ServiceEnvironment: a.ServiceEnvironment}
 	for _, r := range c.Emergency.Routes {
 		urn := strings.ToLower(r.URN)
 		if _, dup := s.Routes[urn]; dup {
@@ -155,8 +191,16 @@ type Settings struct {
 	ForgetAfter time.Duration
 	// AdminRelease lets the API release a call (§5.11.2 step 10).
 	AdminRelease bool
-	Timers       txn.Timers
-	DNSTimeout   time.Duration
+	// MaxRedirects: how many times a 3xx from a PSAP is followed (RFC 3261
+	// §16.5: a proxy may recurse); 0 passes it back to the phone.
+	MaxRedirects int
+	// Heartbeat: how often each PSAP route's first hop is sent an OPTIONS
+	// (as 911 service providers ask); 0 sends none.
+	Heartbeat time.Duration
+	// AdditionalData: RFC 7852 blocks offered to the PSAP by reference.
+	AdditionalData AdditionalData
+	Timers         txn.Timers
+	DNSTimeout     time.Duration
 }
 
 // Target is one PSAP (§5.11.2 step 6): a SIP URI, a) — with an IBCF in
@@ -164,8 +208,12 @@ type Settings struct {
 type Target struct {
 	PSAP string
 	IBCF string
-	Tel  string
-	BGCF string
+	// PlainURN sends urn:service:sos as the Request-URI in place of a
+	// sub-service (urn:service:sos.fire): some 911 service providers accept
+	// only that one.
+	PlainURN bool
+	Tel      string
+	BGCF     string
 }
 
 // String names the target in logs and the API.
@@ -220,6 +268,11 @@ func (s Settings) Validate() error {
 	// Longer than timer B (RFC 3261 §17.1.1.2: 64*T1) would never fire.
 	bad(s.PSAPTimeout <= 0 || s.PSAPTimeout >= 64*s.Timers.T1, "emergency.psap_timeout must be positive and less than 64 times transactions.t1")
 	bad(s.ForgetAfter <= 0, "calls.forget_after must be positive")
+	bad(s.MaxRedirects < 0 || s.MaxRedirects > 10, "emergency.max_redirects must be 0 to 10")
+	bad(s.Heartbeat < 0, "emergency.heartbeat must be 0s or positive")
+	if err := s.AdditionalData.validate(); err != nil {
+		errs = append(errs, err)
+	}
 	if err := s.Timers.Validate(); err != nil {
 		errs = append(errs, fmt.Errorf("transactions: %w", err))
 	}
@@ -257,8 +310,8 @@ func (t Target) validate() error {
 		if !looseSIP(t.BGCF) {
 			return fmt.Errorf("bgcf %q must be a sip: URI with lr", t.BGCF)
 		}
-		if t.IBCF != "" {
-			return errors.New("ibcf goes with psap, not tel")
+		if t.IBCF != "" || t.PlainURN {
+			return errors.New("ibcf and plain_urn go with psap, not tel")
 		}
 	default:
 		return errors.New("a target needs psap or tel")

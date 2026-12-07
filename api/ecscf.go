@@ -30,10 +30,21 @@ type ECSCFStatus struct {
 	Failed       uint64 `json:"failed" doc:"Emergency requests no PSAP accepted."`
 	Rejected     uint64 `json:"rejected" doc:"Requests answered here with an error (non-emergency requests included)."`
 	Released     uint64 `json:"released" doc:"Calls released through this API."`
+	Redirects    uint64 `json:"redirects" doc:"Redirects (3xx) from the PSAP side followed."`
 	Calls        int    `json:"calls" doc:"Emergency calls held."`
 	AdminRelease bool   `json:"admin_release" doc:"Whether this API may release calls (calls.admin_release)."`
 
-	Routes []ECSCFRoute `json:"routes" nullable:"false"`
+	Routes    []ECSCFRoute `json:"routes" nullable:"false"`
+	Heartbeat []ECSCFBeat  `json:"heartbeat" nullable:"false" doc:"OPTIONS heartbeat of each first hop; empty when emergency.heartbeat is 0s."`
+}
+
+// ECSCFBeat is the heartbeat state of one first hop (PSAP, IBCF or BGCF).
+type ECSCFBeat struct {
+	URI      string     `json:"uri"`
+	Up       bool       `json:"up" doc:"The last OPTIONS was answered (any final response)."`
+	Code     int        `json:"code" doc:"Its final response code; 0 for none."`
+	LastSent *time.Time `json:"last_sent,omitempty"`
+	LastOK   *time.Time `json:"last_ok,omitempty" doc:"Last time one was answered."`
 }
 
 // ECSCFRoute is the PSAPs of one emergency service URN, in order.
@@ -64,7 +75,8 @@ type ECSCF struct {
 }
 
 func (p ECSCF) status() ECSCFStatus {
-	s := ECSCFStatus{Role: "ecscf", Version: p.Version, BuildDate: p.BuildDate, StartedAt: p.StartedAt, Routes: []ECSCFRoute{}}
+	s := ECSCFStatus{Role: "ecscf", Version: p.Version, BuildDate: p.BuildDate, StartedAt: p.StartedAt, Routes: []ECSCFRoute{},
+		Heartbeat: []ECSCFBeat{}}
 	if p.SIP != nil {
 		c := &p.SIP.Counters
 		s.SIPListen = p.SIP.Addr().String()
@@ -74,6 +86,17 @@ func (p ECSCF) status() ECSCFStatus {
 		c := &p.Core.Counters
 		s.Emergency, s.Answered, s.Failed, s.Rejected, s.Released = c.Emergency.Load(), c.Answered.Load(), c.Failed.Load(),
 			c.Rejected.Load(), c.Released.Load()
+		s.Redirects = c.Redirects.Load()
+		for _, b := range p.Core.Beats() {
+			x := ECSCFBeat{URI: b.URI, Up: b.Up, Code: b.Code}
+			if !b.LastSent.IsZero() {
+				x.LastSent = &b.LastSent
+			}
+			if !b.LastOK.IsZero() {
+				x.LastOK = &b.LastOK
+			}
+			s.Heartbeat = append(s.Heartbeat, x)
+		}
 		s.Calls = len(p.Core.Calls())
 		set := p.Core.Settings()
 		s.AdminRelease = set.AdminRelease
@@ -157,4 +180,15 @@ func (p ECSCF) Metrics(w io.Writer) {
 	one("ecscf_rejected_total", "counter", "Requests answered here with an error.", "", s.Rejected)
 	one("ecscf_released_total", "counter", "Calls released through the API.", "", s.Released)
 	one("ecscf_calls", "gauge", "Emergency calls held.", "", s.Calls)
+	one("ecscf_redirects_total", "counter", "Redirects from the PSAP side followed.", "", s.Redirects)
+	if len(s.Heartbeat) > 0 {
+		fmt.Fprintf(w, "# HELP ecscf_heartbeat_up Whether the last OPTIONS to a first hop was answered.\n# TYPE ecscf_heartbeat_up gauge\n")
+		for _, b := range s.Heartbeat {
+			v := 0
+			if b.Up {
+				v = 1
+			}
+			fmt.Fprintf(w, "ecscf_heartbeat_up{uri=%q} %d\n", b.URI, v)
+		}
+	}
 }

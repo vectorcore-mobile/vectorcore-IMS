@@ -150,6 +150,7 @@ function ECSCFOverview({ s }: { s: ECSCFStatus }) {
     ["Requests refused here", s.rejected],
     ["Calls held", s.calls],
     ["Calls released here", s.released],
+    ["Redirects followed", s.redirects],
     ["UDP messages", s.sip.udp_messages],
     ["TCP messages", s.sip.tcp_messages],
     ["Messages refused", s.sip.parse_errors],
@@ -180,6 +181,31 @@ function ECSCFOverview({ s }: { s: ECSCFStatus }) {
           ))}
         </tbody>
       </table>
+      {s.heartbeat.length > 0 && (
+        <>
+          <h2>Heartbeat (OPTIONS)</h2>
+          <table>
+            <thead>
+              <tr>
+                <th>Next hop</th>
+                <th>State</th>
+                <th>Answer</th>
+                <th>Last answered</th>
+              </tr>
+            </thead>
+            <tbody>
+              {s.heartbeat.map((b) => (
+                <tr key={b.uri}>
+                  <td>{b.uri}</td>
+                  <td>{b.last_sent ? (b.up ? "up" : "not answering") : "not sent yet"}</td>
+                  <td>{b.code || ""}</td>
+                  <td>{b.last_ok ? new Date(b.last_ok).toLocaleString() : ""}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
     </>
   );
 }

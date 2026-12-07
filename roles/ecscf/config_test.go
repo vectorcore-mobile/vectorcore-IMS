@@ -44,8 +44,26 @@ func TestExampleConfig(t *testing.T) {
 	sos := set.Routes["urn:service:sos"]
 	if len(sos) != 2 || sos[1].Tel != "tel:+15550100911" || set.Routes["urn:service:sos.police"][0].IBCF == "" ||
 		set.Numbers["911"] != "urn:service:sos" || set.AnswerNumber != "911" || set.CPC || set.OLI != "" ||
-		set.PSAPTimeout.Seconds() != 5 || set.ForgetAfter.Hours() != 12 || set.AdminRelease || len(set.Trusted) != 3 {
+		set.PSAPTimeout.Seconds() != 5 || set.ForgetAfter.Hours() != 12 || set.AdminRelease || len(set.Trusted) != 3 ||
+		set.MaxRedirects != 2 || set.Heartbeat.Seconds() != 30 || set.AdditionalData.Enabled {
 		t.Errorf("%+v", set)
+	}
+	// Additional data on: the example's values are good.
+	on := strings.Replace(s, "additional_data:\n  enabled: false", "additional_data:\n  enabled: true", 1)
+	c, err = load(on)
+	if err != nil {
+		t.Fatalf("additional data on: %v", err)
+	}
+	set, _ = c.Settings()
+	if a := set.AdditionalData; !a.Enabled || a.URL != "https://ecscf.ims.example.net:8443" || a.Keep.Hours() != 2 ||
+		a.ServiceType != "wireless" || len(a.Languages) != 1 {
+		t.Errorf("%+v", a)
+	}
+	plain := strings.Replace(s, `{psap: "sip:sos.psap.example.net;lr"}`, `{psap: "sip:sos.psap.example.net;lr", plain_urn: true}`, 1)
+	if c, err = load(plain); err != nil {
+		t.Fatalf("plain_urn: %v", err)
+	} else if set, _ = c.Settings(); !set.Routes["urn:service:sos"][0].PlainURN {
+		t.Error("plain_urn not read")
 	}
 	for name, bad := range map[string]string{
 		"empty":          "",
@@ -76,6 +94,27 @@ func TestExampleConfig(t *testing.T) {
 		"unknown field":  s + "extra: 1\n",
 		"no targets":     strings.Replace(s, "    - urn: urn:service:sos.police\n      targets:\n        - {psap: \"sip:police.psap.example.net;lr\", ibcf: \"sip:ibcf.ims.example.net;lr\"}\n", "    - urn: urn:service:sos.police\n      targets: []\n", 1),
 		"ibcf with tel":  strings.Replace(s, `{tel: "tel:+15550100911", bgcf: "sip:bgcf.ims.example.net;lr"}`, `{tel: "tel:+15550100911", bgcf: "sip:bgcf.ims.example.net;lr", ibcf: "sip:i;lr"}`, 1),
+		"no redirects":   strings.Replace(s, "  max_redirects: 2\n", "", 1),
+		"redirects":      strings.Replace(s, "max_redirects: 2", "max_redirects: 11", 1),
+		"no heartbeat":   strings.Replace(s, "  heartbeat: 30s\n", "", 1),
+		"heartbeat":      strings.Replace(s, "heartbeat: 30s", "heartbeat: -1s", 1),
+		"plain with tel": strings.Replace(s, `bgcf: "sip:bgcf.ims.example.net;lr"}`, `bgcf: "sip:bgcf.ims.example.net;lr", plain_urn: true}`, 1),
+		"no add. data":   strings.Replace(s, "  enabled: false\n", "", 1),
+		"data http":      strings.Replace(on, "url: https://", "url: http://", 1),
+		"data path":      strings.Replace(on, "example.net:8443 ", "example.net:8443/x", 1),
+		"data listen":    strings.Replace(on, "listen: 127.0.0.1:8443", "listen: x", 1),
+		"data cert":      strings.Replace(on, "cert_file: /etc/vectorcore/ecscf.crt", `cert_file: ""`, 1),
+		"data keep":      strings.Replace(on, "keep: 2h", "keep: 0s", 1),
+		"data name":      strings.Replace(on, "provider_name: Example Mobile", `provider_name: ""`, 1),
+		"data id":        strings.Replace(on, "provider_id: ims.example.net", `provider_id: ""`, 1),
+		"data series":    strings.Replace(on, "provider_id_series: domain", "provider_id_series: FCC", 1),
+		"data nena":      strings.Replace(on, "provider_id_series: domain", "provider_id_series: NENA", 1),
+		"data contact":   strings.Replace(on, "contact_uri: tel:+15550100100", "contact_uri: mailto:x@y", 1),
+		"data language":  strings.Replace(on, "languages: [en]", "languages: []", 1),
+		"data type":      strings.Replace(on, "service_type: wireless", "service_type: cellular", 1),
+		"data mobility":  strings.Replace(on, "service_mobility: Mobile", "service_mobility: Moving", 1),
+		"data env":       strings.Replace(on, "service_type: wireless", "service_type: POTS", 1),
+		"data env value": strings.Replace(on, `service_environment: ""`, "service_environment: Home", 1),
 		"bgcf with psap": strings.Replace(s, `{psap: "sip:sos.psap.example.net;lr"}`, `{psap: "sip:sos.psap.example.net;lr", bgcf: "sip:b;lr"}`, 1),
 	} {
 		if bad == s {
