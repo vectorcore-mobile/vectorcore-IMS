@@ -15,6 +15,7 @@ import (
 	"vectorcore-ims/internal/diameter"
 	"vectorcore-ims/internal/logs"
 	"vectorcore-ims/internal/mgmt"
+	"vectorcore-ims/internal/n5"
 	"vectorcore-ims/internal/rtpengine"
 	"vectorcore-ims/internal/rx"
 	"vectorcore-ims/internal/transport"
@@ -59,6 +60,22 @@ type RxStatus struct {
 	RestoreUnsupported uint64 `json:"restore_unsupported"`
 }
 
+// N5Status is the N5 interface to the PCF (TS 29.514). Counters are totals
+// since start.
+type N5Status struct {
+	Enabled bool `json:"enabled"`
+	// PCF is the configured apiRoot, or "" when the SCP finds one; SCP is "" when
+	// requests go straight to the PCF.
+	PCF          string `json:"pcf"`
+	SCP          string `json:"scp"`
+	Sessions     int    `json:"sessions"`
+	Requests     uint64 `json:"requests"`
+	Refused      uint64 `json:"refused"`
+	NoAnswer     uint64 `json:"no_answer"`
+	Terminations uint64 `json:"terminations"`
+	DeleteFailed uint64 `json:"delete_failed"`
+}
+
 // RTPEngineServer is one media server.
 type RTPEngineServer struct {
 	Address string           `json:"address"`
@@ -98,6 +115,7 @@ type Status struct {
 	Flood         FloodStatus `json:"flood"`
 
 	Rx       RxStatus       `json:"rx"`
+	N5       N5Status       `json:"n5"`
 	Diameter []DiameterPeer `json:"diameter" nullable:"false"`
 
 	RTPEngine RTPEngineStatus `json:"rtpengine"`
@@ -219,10 +237,13 @@ type PCSCF struct {
 	SIP                *transport.Server
 	Core               *pcscf.PCSCF
 	Rx                 *rx.Client
-	Diameter           *diameter.Pool
-	Relay              *rtpengine.Client // nil when rtpengine is off
-	Logs               *logs.Ring        // nil: no records shown
-	Settings           *config.Manager   // nil: GET and PUT /settings answer 503
+	N5                 *n5.Client // nil when N5 is off
+	// N5PCF and N5SCP are shown on the status page.
+	N5PCF, N5SCP string
+	Diameter     *diameter.Pool
+	Relay        *rtpengine.Client // nil when rtpengine is off
+	Logs         *logs.Ring        // nil: no records shown
+	Settings     *config.Manager   // nil: GET and PUT /settings answer 503
 }
 
 func (p PCSCF) status() Status {
@@ -239,6 +260,10 @@ func (p PCSCF) status() Status {
 		c := &p.Rx.Counters
 		s.Rx = RxStatus{true, p.Rx.Open(), c.Requests.Load(), c.Refused.Load(), c.NoAnswer.Load(), c.Aborts.Load(), c.TerminateFailed.Load(),
 			c.Restores.Load(), c.RestoreFailed.Load(), c.RestoreUnsupported.Load()}
+	}
+	if p.N5 != nil {
+		c := &p.N5.Counters
+		s.N5 = N5Status{true, p.N5PCF, p.N5SCP, p.N5.Open(), c.Requests.Load(), c.Refused.Load(), c.NoAnswer.Load(), c.Terminations.Load(), c.DeleteFailed.Load()}
 	}
 	s.RTPEngine.Servers = []RTPEngineServer{}
 	if p.Relay != nil {
@@ -331,6 +356,12 @@ func (p PCSCF) Metrics(w io.Writer) {
 	one("pcscf_rx_restores_total", "counter", "P-CSCF restoration requests sent.", "", s.Rx.Restores)
 	one("pcscf_rx_restore_failed_total", "counter", "P-CSCF restoration requests without a success answer.", "", s.Rx.RestoreFailed)
 	one("pcscf_rx_restore_unsupported_total", "counter", "P-CSCF restoration requests the PCRF does not show support for.", "", s.Rx.RestoreUnsupported)
+	one("pcscf_n5_sessions", "gauge", "N5 application sessions open.", "", s.N5.Sessions)
+	one("pcscf_n5_requests_total", "counter", "N5 creates and updates sent.", "", s.N5.Requests)
+	one("pcscf_n5_refused_total", "counter", "N5 requests refused.", "", s.N5.Refused)
+	one("pcscf_n5_no_answer_total", "counter", "N5 requests without a decision.", "", s.N5.NoAnswer)
+	one("pcscf_n5_terminations_total", "counter", "Sessions ended by the PCF.", "", s.N5.Terminations)
+	one("pcscf_n5_delete_failed_total", "counter", "Sessions not deleted at the PCF.", "", s.N5.DeleteFailed)
 	if len(s.Diameter) > 0 {
 		fmt.Fprintf(w, "# HELP pcscf_diameter_peer_open Whether the connection is open.\n# TYPE pcscf_diameter_peer_open gauge\n")
 		for _, d := range s.Diameter {

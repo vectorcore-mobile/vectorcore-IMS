@@ -358,6 +358,61 @@
         ],
         "type": "object"
       },
+      "N5Status": {
+        "additionalProperties": false,
+        "properties": {
+          "delete_failed": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "no_answer": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pcf": {
+            "type": "string"
+          },
+          "refused": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requests": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "scp": {
+            "type": "string"
+          },
+          "sessions": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "terminations": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enabled",
+          "pcf",
+          "scp",
+          "sessions",
+          "requests",
+          "refused",
+          "no_answer",
+          "terminations",
+          "delete_failed"
+        ],
+        "type": "object"
+      },
       "Phone": {
         "additionalProperties": false,
         "properties": {
@@ -759,6 +814,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "n5": {
+            "$ref": "#/components/schemas/N5Status"
+          },
           "registrations": {
             "format": "int64",
             "type": "integer"
@@ -806,6 +864,7 @@
           "discarded",
           "flood",
           "rx",
+          "n5",
           "diameter",
           "rtpengine"
         ],

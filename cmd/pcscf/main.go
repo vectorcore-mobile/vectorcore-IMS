@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -18,9 +19,11 @@ import (
 	"vectorcore-ims/internal/diameter"
 	"vectorcore-ims/internal/logs"
 	"vectorcore-ims/internal/mgmt"
+	"vectorcore-ims/internal/n5"
 	"vectorcore-ims/internal/proxy"
 	"vectorcore-ims/internal/rtpengine"
 	"vectorcore-ims/internal/rx"
+	"vectorcore-ims/internal/sbi"
 	"vectorcore-ims/internal/siplog"
 	"vectorcore-ims/internal/transport"
 	"vectorcore-ims/internal/txn"
@@ -147,6 +150,20 @@ func run(path string, debug bool) error {
 			return err
 		}
 	}
+	var n5Client *n5.Client
+	var n5Server *http.Server
+	if cfg.N5Enabled() {
+		if n5Client, err = cfg.NewN5(version, log); err == nil {
+			err = core.UseN5(n5Client)
+		}
+		if err == nil {
+			n5Server, err = sbi.Serve(cfg.N5.Listen, n5Client.Handler(), time.Duration(cfg.N5.AnswerTimeout), log)
+		}
+		if err != nil {
+			closeSIP()
+			return fmt.Errorf("n5: %w", err)
+		}
+	}
 	var relay *rtpengine.Client
 	if cfg.RTPEngineEnabled() {
 		rc, err := cfg.RTPEngineConfig()
@@ -223,6 +240,11 @@ func run(path string, debug bool) error {
 		if relay != nil {
 			relay.Wait(c)
 		}
+		if n5Client != nil {
+			// The PCF hears about every call that ends with us.
+			n5Client.Wait(c)
+			_ = n5Server.Shutdown(c)
+		}
 		if pool != nil {
 			// The PCRF hears about every call that ends with us.
 			rxClient.Wait(c)
@@ -233,7 +255,7 @@ func run(path string, debug bool) error {
 			}
 		}
 	}
-	role := api.PCSCF{Version: version, BuildDate: buildDate, StartedAt: time.Now(), SIP: sipServer, Core: core, Rx: rxClient, Relay: relay, Diameter: pool, Logs: recent, Settings: settings}
+	role := api.PCSCF{Version: version, BuildDate: buildDate, StartedAt: time.Now(), SIP: sipServer, Core: core, Rx: rxClient, N5: n5Client, N5PCF: cfg.N5.PCF, N5SCP: cfg.N5.SCP, Relay: relay, Diameter: pool, Logs: recent, Settings: settings}
 	h, _ := mgmt.New(mgmt.Options{Title: "VectorCore P-CSCF", Version: version, UI: web.Files(),
 		Metrics: role.Metrics, Register: role.Register})
 	srv, err := mgmt.Start(cfg.API.Listen, h, cfg.APILimits(), log)
@@ -241,7 +263,7 @@ func run(path string, debug bool) error {
 		stopAll(nil)
 		return err
 	}
-	log.Info("pcscf started", "version", version, "ipsec", cfg.IPsecEnabled(), "sip", sipServer.Addr(), "api", srv.Addr())
+	log.Info("pcscf started", "version", version, "ipsec", cfg.IPsecEnabled(), "rx", cfg.RxEnabled(), "n5", cfg.N5Enabled(), "sip", sipServer.Addr(), "api", srv.Addr())
 	<-ctx.Done()
 	log.Info("pcscf stopping")
 	stopAll(srv)

@@ -1,11 +1,11 @@
 # Quirks
 
-Each one needs an evidence pcap (CLAUDE.md §5).
+Each one needs an evidence pcap.
 
 ## Security-Server lists only suites the phone also offers
 
 - Behaviour: `roles/pcscf/ipsec.go`, always on, no flag (operator decision 2026-12-04;
-  CLAUDE.md §5 asks for a flag). The admin chooses our suites in `ipsec.suites`.
+  quirks normally have an on/off flag). The admin chooses our suites in `ipsec.suites`.
 - Departs from: RFC 3329 §2.3.1 (the list must not depend on the phone's), TS 24.229
   §5.2.2.2 3) (static list), TS 33.203 §7.2 (all we support).
 - Device: Sonim XP5800. It closes the connection after a 401 whose list has AES-GCM,
@@ -26,7 +26,7 @@ Each one needs an evidence pcap (CLAUDE.md §5).
 
 - Behaviour: `roles/scscf/registrar.go` (`register`), always on, no flag (operator
   decision 2026-12-05: "many UEs do not use IPSec it's not required so we should not
-  have a on/off setting we should just accept it"; CLAUDE.md §5 asks for a flag).
+  have a on/off setting we should just accept it"; quirks normally have an on/off flag).
 - Departs from: TS 24.229 §5.4.1.1 items 9 and 10. Without IPsec the P-CSCF marks a
   REGISTER as for SIP digest (§5.2.2.1 4B): no `integrity-protected` on the first one,
   `ip-assoc-pending` on the challenge response, `ip-assoc-yes` on a reregistration from
@@ -56,3 +56,23 @@ Each one needs an evidence pcap (CLAUDE.md §5).
   and adds the country code; no pcap, as this is no device behaviour.
 - Test: `TestOriginating` in `roles/scscf/routing_test.go` (refused when off,
   translated when on).
+
+## N5 (VoNR): departures from the spec
+
+Done to work with our 5G core (the VectorCore HSS's PCF) and Open5GS, which others run with the
+Kamailio `WITH_N5` script. These are things not built yet rather than device workarounds, so
+there is no flag and no device capture. Local interop test against the VectorCore HSS PCF:
+2026-12-07, `TestInterop` in `internal/n5/n5_test.go` (needs `N5_INTEROP_*`, see the test).
+No capture with Open5GS or real 5G phones yet.
+
+- **No TLS on our callback server.** `n5.listen` speaks HTTP/2 without TLS only (requests to
+  the PCF may use `https://`). Departs from: TS 33.501 §13.1 (NFs support TLS on the SBI);
+  TS 29.500 §5.2.1. Both the HSS PCF and Open5GS use `http://` by default. Keep N5 on a
+  protected network.
+- **No OAuth2 access tokens.** Requests carry no `Authorization` header. Departs from:
+  TS 33.501 §13.4.1, TS 29.500 §6.7.3, when the PCF demands tokens. The HSS PCF has OAuth2 off
+  by default (`oauth2_enabled: false`); Open5GS does not demand tokens by default.
+- **Signalling flows without ports.** For `n5.registration` the flow is all IP packets between
+  the phone and us, with flow number 1. TS 29.514 §4.2.2.16 asks for the signalling IP flows,
+  numbered by Annex C; which ports are meant is open (`OPEN:` in `roles/pcscf/n5.go`). The HSS
+  PCF installs no rule for signalling either way.

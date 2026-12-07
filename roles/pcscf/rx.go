@@ -34,9 +34,9 @@ const (
 //
 // OPEN: TS 29.214 A.7 — early session disposition and multipart bodies.
 
-// callMedia is what one call has negotiated and told the PCRF.
+// callMedia is what one call has negotiated and told the PCRF or PCF.
 type callMedia struct {
-	session *rx.Session     // nil without Rx
+	session policySession   // Rx or N5; nil without either
 	relay   *rtpengine.Call // nil without rtpengine
 	codecs  *transcoding    // with relay
 	appID   string
@@ -54,21 +54,22 @@ type callMedia struct {
 // end is run however the call ends.
 func (c *callMedia) end() {
 	if c.session != nil {
-		c.session.End() // TS 29.214 §4.4.4
+		c.session.End() // TS 29.214 §4.4.4, TS 29.514 §4.2.4.2
 	}
 	if c.relay != nil {
 		c.relay.End()
 	}
 }
 
-// startMedia gives a new call its Rx session and its place at the media server.
+// startMedia gives a new call its Rx or N5 session and its place at the media
+// server.
 func (p *PCSCF) startMedia(d *dialog) {
-	if p.rx == nil && p.relay == nil {
+	if p.rx == nil && p.n5 == nil && p.relay == nil {
 		return
 	}
 	d.media = &callMedia{both: map[uint32]bool{}, offers: map[string][]sdp.Media{}, answers: map[string][]rx.Media{}}
-	if p.rx != nil {
-		d.media.session = p.rx.NewSession(func(cause uint32) { p.mediaLost(d, cause) })
+	if s := p.newPolicySession(d); s != nil {
+		d.media.session = s
 	}
 	if p.relay != nil {
 		// Not the Call-ID alone: a call between two phones here passes twice.
@@ -213,6 +214,9 @@ func (p *PCSCF) authorize(d *dialog, tag string, final bool) error {
 
 // refused reports whether the call may not go on.
 func (p *PCSCF) refused(d *dialog, err error) bool {
+	if no, known := p.refusedN5(d, err); known {
+		return no
+	}
 	var no *rx.Refused
 	switch {
 	case errors.As(err, &no):
@@ -351,8 +355,10 @@ func (p *PCSCF) subsequentMedia(m *sip.Message, d *dialog, tag string, fromUE bo
 	}
 }
 
-// mediaLost handles an abort by the PCRF (TS 29.214 §4.4.6.1, §4.4.6.2).
-func (p *PCSCF) mediaLost(d *dialog, cause uint32) {
+// mediaLost handles an abort by the PCRF (TS 29.214 §4.4.6.1, §4.4.6.2) or a
+// termination request by the PCF (TS 29.514 §4.2.5.3; TS 24.229 §5.2.8.1.2
+// applies to both).
+func (p *PCSCF) mediaLost(d *dialog, cause string, wait time.Duration) {
 	d.media.session.End()
 	p.store.mu.Lock()
 	defer p.store.mu.Unlock()
@@ -361,7 +367,7 @@ func (p *PCSCF) mediaLost(d *dialog, cause uint32) {
 	}
 	p.log.Warn("media resources lost", "call_id", d.callID, "cause", cause)
 	// TS 24.229 §5.2.8.1.1, §5.2.8.1.2 — an operator defined time.
-	d.lost = time.AfterFunc(p.cfg().RxReleaseWait, func() { p.release(d) })
+	d.lost = time.AfterFunc(wait, func() { p.release(d) })
 }
 
 // release ends a call from here (TS 24.229 §5.2.8.1).
@@ -466,7 +472,7 @@ func (p *PCSCF) abandoned(routes func(*sip.Message) []string, hops func(*sip.Mes
 }
 
 // Close ends every registration and call, so that the PCRF is told.
-// CLAUDE.md §7 — the same cleanup as for any other end.
+// The same cleanup as for any other end.
 func (p *PCSCF) Close() {
 	p.store.mu.Lock()
 	defer p.store.mu.Unlock()

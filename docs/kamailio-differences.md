@@ -43,3 +43,21 @@
 | S-CSCF reg event: the final NOTIFY when every registration is gone has `Subscription-State: terminated;reason=noresource` | ims_registrar_scscf sends `terminated` with no reason | RFC 6665 §4.2.2 (a reason SHOULD be given), §4.1.3 |
 | S-CSCF iFC: SIPHeader/SessionDescription `<Content>` is used as written; surrounding quotes are literal characters | ims_registrar_scscf strips surrounding quotes and spaces when it reads the profile (`userdata_parser.c` space_quotes_trim_dup) | TS 29.228 Annex F: Content is a POSIX ERE matched against the header value |
 | S-CSCF iFC: `<Content>` matches with case | ims_isc compiles Content with REG_ICASE (`checker.c`) | TS 29.228 Annex F names ERE and no case rule; header values such as URIs are not all case-insensitive. OPEN: confirm with operator data |
+
+## N5 (VoNR), compared with the Kamailio `WITH_N5` script
+
+Kamailio does N5 in its config script; we compared with that script, not with Kamailio code.
+
+| We | Kamailio (`WITH_N5` script) | Source |
+|---|---|---|
+| Rx and N5 at the same time, chosen per phone by the REGISTER's access type | One or the other for every phone | local policy (operator decision 2026-12-07) |
+| A failed N5 request for a registration leaves the registration alone | Answers the REGISTER with 412 | TS 29.214 A.4 / TS 29.514 §4.2.2.16: the registration does not depend on it |
+| Media components from the SDP: bandwidth from b=AS, filters from both SDPs, RTCP its own sub-component, codecs from the SDP | Fixed 5000/3000 Kbps, `from any` filters, fixed codec text, `qosReference` | TS 29.513 §7.2.3, table 7.2.3-1 |
+| medComponents and medSubComps keyed by medCompN and fNum | Keyed "0", "1" | TS 29.514 §5.6.2.3, §5.6.2.7 |
+| suppFeat names what we use: IMS_SBI, and ProvAFsignalFlow for signalling | "2" or "4" | TS 29.514 §5.8 |
+| No evSubsc (QOS_NOTIF, ANI_REPORT not asked for) | Asks for both | TS 29.514 §4.2.2.2: optional; not used yet |
+| Updates as merge patches with only what changed; removed media as null | — | TS 29.514 §4.2.3.2 |
+| One notifUri per session; the PCF's "terminate" ends that session | One notifUri for all | TS 29.514 §4.2.5.3 |
+| Through an SCP: 3gpp-Sbi-Target-apiRoot on requests to a known session | Sends to the SCP with the path only | TS 29.500 §6.10.2.5 |
+| Not registered with an NRF | Registers as NF type AF and sends heartbeats | TS 29.510: optional for a consumer; not needed for direct or delegated discovery |
+| A delete with no answer is sent again (n5.retry_*) | Sent once | local policy, as for Rx |

@@ -52,6 +52,7 @@ type Emergency struct {
 	// ResourcePriority is added when the network uses it (RFC 7135), or "".
 	ResourcePriority string
 	RxNoAnswer       string // continue or reject an emergency call with no PCRF decision
+	N5NoAnswer       string // the same with no PCF decision
 	Reason           string // <reason> of the 380 (§5.2.10.5 IV) a) ii))
 	Action           string // <action> of the 380, or ""
 	Contact          bool   // a Contact with the service URN in the 380 (§5.2.10.5 III) c))
@@ -99,6 +100,7 @@ func (e Emergency) Validate() error {
 	}
 	bad(e.ResourcePriority != "" && !esnetValue.MatchString(e.ResourcePriority), "emergency.resource_priority must be empty or esnet.0 to esnet.4")
 	bad(e.RxNoAnswer != rxReject && e.RxNoAnswer != rxContinue, "emergency.rx_no_answer must be reject or continue")
+	bad(e.N5NoAnswer != rxReject && e.N5NoAnswer != rxContinue, "emergency.n5_no_answer must be reject or continue")
 	return errors.Join(errs...)
 }
 

@@ -3,7 +3,9 @@ package pcscf
 import "vectorcore-ims/internal/rx"
 
 // Rx for the signalling path of a registration: TS 29.214 §4.4.5, §4.4.6.3, A.4
-// and TS 29.213 §B.1. All optional; rx.registration turns it on.
+// and TS 29.213 §B.1. All optional; rx.registration turns it on. For phones on
+// N5 the same is done with TS 29.514 §4.2.2.16 (n5.go); n5.registration turns
+// it on.
 
 // watchSignalling asks the PCRF to tell us when the signalling bearer is lost.
 // TS 29.213 §B.1 steps 1-5 — after the registration, which it cannot undo.
@@ -12,7 +14,7 @@ import "vectorcore-ims/internal/rx"
 // OPEN: TS 29.214 A.4 speaks of the initial REGISTER. After a failed request or
 // a lost bearer we ask again at the next REGISTER; is that intended?
 func (p *PCSCF) watchSignalling(reg *registration) {
-	if p.rx == nil || !p.cfg().RxRegistration {
+	if (p.rx == nil || !p.cfg().RxRegistration) && (p.n5 == nil || !p.cfg().N5Registration) {
 		return
 	}
 	p.store.mu.Lock()
@@ -27,17 +29,31 @@ func (p *PCSCF) watchSignalling(reg *registration) {
 		p.store.mu.Unlock()
 		return
 	}
+	if p.n5 != nil && (p.rx == nil || r.nr) { // useN5, with mu held
+		if !p.cfg().N5Registration {
+			p.store.mu.Unlock()
+			return
+		}
+		p.watchSignallingN5(r) // unlocks mu
+		return
+	}
+	if p.rx == nil || !p.cfg().RxRegistration {
+		p.store.mu.Unlock()
+		return
+	}
 	var s *rx.Session
-	s = p.rx.NewSession(func(cause uint32) { p.signallingAborted(r, s, cause) })
+	var ps policySession
+	s = p.rx.NewSession(func(cause uint32) { p.signallingAborted(r, ps, cause) })
+	ps = rxSession{s}
 	s.OnEvent(func(actions []uint32) {
 		for _, a := range actions {
 			if a == rx.LossOfBearer || a == rx.ReleaseOfBearer {
-				p.signallingLost(r, s, "reported by the PCRF")
+				p.signallingLost(r, ps, "reported by the PCRF")
 				return
 			}
 		}
 	})
-	r.signal = s
+	r.signal = ps
 	q := rx.Request{UE: r.place.ueAddr(), Signalling: true}
 	p.store.mu.Unlock()
 	go func() {
@@ -49,12 +65,12 @@ func (p *PCSCF) watchSignalling(reg *registration) {
 		// The registration goes on. The session is closed, so that the next
 		// REGISTER asks with a new one.
 		p.log.Warn("signalling path not watched", "reg", short(r.token), "err", err)
-		p.endSignal(r, s)
+		p.endSignal(r, ps)
 	}()
 }
 
 // endSignal closes s if it is still the one in use.
-func (p *PCSCF) endSignal(r *registration, s *rx.Session) (current bool) {
+func (p *PCSCF) endSignal(r *registration, s policySession) (current bool) {
 	p.store.mu.Lock()
 	defer p.store.mu.Unlock()
 	if r.signal == s {
@@ -71,7 +87,7 @@ func (p *PCSCF) endSignal(r *registration, s *rx.Session) (current bool) {
 // OPEN: TS 29.214 §4.4.6.1 names no Abort-Cause. Must other causes, or none, count
 // as a lost signalling bearer? They only end the session here; a missing cause
 // reads as BEARER_RELEASED.
-func (p *PCSCF) signallingAborted(r *registration, s *rx.Session, cause uint32) {
+func (p *PCSCF) signallingAborted(r *registration, s policySession, cause uint32) {
 	if cause == rx.BearerReleased || cause == rx.InsufficientBearerResources {
 		p.signallingLost(r, s, "session aborted by the PCRF")
 		return
@@ -82,7 +98,7 @@ func (p *PCSCF) signallingAborted(r *registration, s *rx.Session, cause uint32) 
 // signallingLost ends the calls of the phone and refuses new ones until it
 // registers again. TS 24.229 §5.2.6.4.3 1), §5.2.6.4.7 1), §5.2.8.1.1, §5.2.8.1.2.
 // TS 29.214 §4.4.6.3 — we may end the session then.
-func (p *PCSCF) signallingLost(r *registration, s *rx.Session, why string) {
+func (p *PCSCF) signallingLost(r *registration, s policySession, why string) {
 	p.store.mu.Lock()
 	if r.removed || r.signal != s {
 		p.store.mu.Unlock()

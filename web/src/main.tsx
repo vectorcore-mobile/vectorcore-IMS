@@ -22,6 +22,7 @@ import {
   since,
   useRate,
   type Neighbour,
+  type Tone,
 } from "./ui";
 import "./style.css";
 
@@ -469,6 +470,12 @@ function Users({ allowDeregister }: { allowDeregister: boolean }) {
   );
 }
 
+// policyNote names the policy sessions open: Rx (PCRF) and N5 (PCF).
+function policyNote(s: Status): string {
+  const parts = [s.rx.enabled ? `${fmt(s.rx.sessions)} Rx` : "", s.n5.enabled ? `${fmt(s.n5.sessions)} N5` : ""].filter(Boolean);
+  return parts.length ? `${parts.join(" · ")} sessions` : "Rx and N5 off";
+}
+
 function Overview({ s, rates }: { s: Status; rates: number[] }) {
   const rows: [string, string | number][] = [
     ["Version", s.version],
@@ -495,6 +502,19 @@ function Overview({ s, rates }: { s: Status; rates: number[] }) {
           ["Rx not closed at the PCRF", s.rx.terminate_failed],
         ] as [string, string | number][])
       : []),
+    ["N5 (VoNR)", s.n5.enabled ? "on" : "off"],
+    ...(s.n5.enabled
+      ? ([
+          ["N5 PCF", s.n5.pcf || "found by the SCP"],
+          ["N5 SCP", s.n5.scp || "none (straight to the PCF)"],
+          ["N5 sessions", s.n5.sessions],
+          ["N5 requests", s.n5.requests],
+          ["N5 refused", s.n5.refused],
+          ["N5 without a decision", s.n5.no_answer],
+          ["N5 ended by the PCF", s.n5.terminations],
+          ["N5 not deleted at the PCF", s.n5.delete_failed],
+        ] as [string, string | number][])
+      : []),
     ["rtpengine", s.rtpengine.enabled ? "on" : "off"],
     ...(s.rtpengine.enabled
       ? ([
@@ -512,13 +532,24 @@ function Overview({ s, rates }: { s: Status; rates: number[] }) {
       (r): Neighbour => ({ name: "rtpengine", detail: r.address, state: r.state, tone: r.state === "up" ? "ok" : r.state === "down" ? "bad" : "idle" }),
     ),
     ...(s.rx.enabled ? peers(s.diameter) : []),
+    // HTTP/2 keeps no peer state: the PCF is shown with what its answers say.
+    ...(s.n5.enabled
+      ? [
+          {
+            name: "PCF (N5)",
+            detail: s.n5.scp ? `via SCP ${s.n5.scp}` : s.n5.pcf,
+            state: s.n5.requests === 0 ? "no requests yet" : s.n5.no_answer > 0 ? `${fmt(s.n5.no_answer)} without a decision` : "answering",
+            tone: (s.n5.requests === 0 ? "idle" : s.n5.no_answer > 0 ? "warn" : "ok") as Tone,
+          },
+        ]
+      : []),
   ];
   return (
     <>
       <PageHead title="P-CSCF overview" sub={`${s.sip_listen} · up ${since(s.started_at)}`} />
       <div className="tiles">
         <Tile label="Registered phones" value={fmt(s.registrations)} note={`${fmt(s.discarded)} requests from unregistered sources`} />
-        <Tile label="Calls and subscriptions" value={fmt(s.dialogs)} note={s.rx.enabled ? `${fmt(s.rx.sessions)} Rx sessions` : "Rx off"} />
+        <Tile label="Calls and subscriptions" value={fmt(s.dialogs)} note={policyNote(s)} />
         <Tile
           label="IPsec sessions"
           value={s.ipsec_enabled ? fmt(s.ipsec_sets) : "off"}
@@ -531,7 +562,7 @@ function Overview({ s, rates }: { s: Status; rates: number[] }) {
           note={`${fmt(s.flood.dropped)} requests dropped`}
         />
       </div>
-      <Health rates={rates} neighbours={near} empty="rtpengine and Rx are off." />
+      <Health rates={rates} neighbours={near} empty="rtpengine, Rx and N5 are off." />
       <LiveLog />
       <Rows rows={rows} />
     </>

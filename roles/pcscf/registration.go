@@ -6,7 +6,6 @@ import (
 	"sync"
 	"time"
 
-	"vectorcore-ims/internal/rx"
 	"vectorcore-ims/internal/sip"
 	"vectorcore-ims/internal/transport"
 )
@@ -35,9 +34,10 @@ type registration struct {
 	sub          *subscription
 	sets         []*saSet // IPsec; cur is used to send, next was not used yet
 	cur, next    *saSet
-	signal       *rx.Session // signalling path; nil when not watched
-	lost         bool        // the signalling bearer is lost
-	signedOff    bool        // deregistered; kept until the last transaction is over
+	signal       policySession // signalling path, Rx or N5; nil when not watched
+	lost         bool          // the signalling bearer is lost
+	nr           bool          // the last REGISTER came over NR (onNR)
+	signedOff    bool          // deregistered; kept until the last transaction is over
 	// guest is a phone that is not registered and makes an emergency request
 	// (TS 24.229 §5.2.10.2). It is not in byToken or byAddr; it holds its
 	// dialogs and goes away with the last one.
@@ -148,7 +148,7 @@ func (s *store) save(r *registration, serviceRoute []string, ids []sip.NameAddr,
 	defer s.mu.Unlock()
 	old := s.byAddr[r.place]
 	if old != nil && old.token == r.token {
-		old.source, old.sentBy, old.contact, old.network, old.conn, old.agent = r.source, r.sentBy, r.contact, r.network, r.conn, r.agent
+		old.source, old.sentBy, old.contact, old.network, old.conn, old.agent, old.nr = r.source, r.sentBy, r.contact, r.network, r.conn, r.agent, r.nr
 		r = old
 	} else {
 		if old != nil {

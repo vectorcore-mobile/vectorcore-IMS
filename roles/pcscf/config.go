@@ -14,10 +14,12 @@ import (
 	"vectorcore-ims/internal/diameter"
 	"vectorcore-ims/internal/flood"
 	"vectorcore-ims/internal/mgmt"
+	"vectorcore-ims/internal/n5"
 	"vectorcore-ims/internal/proxy"
 	"vectorcore-ims/internal/resolve"
 	"vectorcore-ims/internal/rtpengine"
 	"vectorcore-ims/internal/rx"
+	"vectorcore-ims/internal/sbi"
 	"vectorcore-ims/internal/secagree"
 	"vectorcore-ims/internal/transport"
 	"vectorcore-ims/internal/txn"
@@ -25,7 +27,7 @@ import (
 
 // Config is the P-CSCF configuration file. Every field is required, except that
 // only one of ims.icscf_uri and ims.icscf is set, and that diameter and the rest
-// of rx, rtpengine and ipsec are not read when they are off.
+// of rx, n5, rtpengine and ipsec are not read when they are off.
 type Config struct {
 	Log             config.Log          `yaml:"log"`
 	ShutdownTimeout config.Duration     `yaml:"shutdown_timeout"`
@@ -68,6 +70,23 @@ type Config struct {
 		Restoration   *bool            `yaml:"restoration"`
 		APN           string           `yaml:"apn"`
 	} `yaml:"rx"`
+	// N5 (TS 29.514) for phones on 5G; with Rx also on, the access type of a
+	// phone's REGISTER picks one (useN5).
+	N5 struct {
+		Enabled       *bool            `yaml:"enabled"`
+		PCF           string           `yaml:"pcf"`
+		SCP           string           `yaml:"scp"`
+		NFType        string           `yaml:"nf_type" enum:"PCSCF,AF"`
+		Listen        string           `yaml:"listen"`
+		NotifyURI     string           `yaml:"notify_uri"`
+		DNN           *string          `yaml:"dnn"`
+		AnswerTimeout config.Duration  `yaml:"answer_timeout"`
+		NoAnswer      string           `yaml:"no_answer" enum:"continue,reject"`
+		ReleaseWait   *config.Duration `yaml:"release_wait"`
+		Registration  *bool            `yaml:"registration"`
+		RetryInterval config.Duration  `yaml:"retry_interval"`
+		RetryFor      *config.Duration `yaml:"retry_for"`
+	} `yaml:"n5"`
 	RTPEngine struct {
 		Enabled      *bool           `yaml:"enabled"`
 		Servers      []string        `yaml:"servers"`
@@ -103,6 +122,7 @@ type Config struct {
 		ECSCF            []string          `yaml:"ecscf"`
 		ResourcePriority *string           `yaml:"resource_priority" enum:",esnet.0,esnet.1,esnet.2,esnet.3,esnet.4"`
 		RxNoAnswer       string            `yaml:"rx_no_answer" enum:"reject,continue"`
+		N5NoAnswer       string            `yaml:"n5_no_answer" enum:",reject,continue"`
 		Reject           struct {
 			Reason  string  `yaml:"reason"`
 			Action  *string `yaml:"action" enum:",emergency-registration"`
@@ -118,6 +138,8 @@ type Config struct {
 // registration watching, and the rtpengine connection and codecs.
 var RestartPaths = append(slices.Clone(config.CommonRestart), "ims.host", "ims.dns_server", "ims.dns_timeout", "ipsec",
 	"rx.enabled", "rx.answer_timeout", "rx.registration", "rx.retry_interval", "rx.retry_for", "rx.restoration", "rx.apn",
+	"n5.enabled", "n5.pcf", "n5.scp", "n5.nf_type", "n5.listen", "n5.notify_uri", "n5.dnn", "n5.answer_timeout",
+	"n5.registration", "n5.retry_interval", "n5.retry_for",
 	"rtpengine.enabled", "rtpengine.servers", "rtpengine.timeout", "rtpengine.retransmit", "rtpengine.ping_interval",
 	"rtpengine.transcoding", "rtpengine.codecs")
 
@@ -161,6 +183,41 @@ func (c *Config) RxConfig() rx.Config {
 		rc.RetryFor = time.Duration(*c.Rx.RetryFor)
 	}
 	return rc
+}
+
+// N5Enabled reports whether N5 is on, for a validated Config.
+func (c *Config) N5Enabled() bool { return c.N5.Enabled != nil && *c.N5.Enabled }
+
+// SBIConfig returns the settings of the HTTP/2 client towards the PCF or SCP.
+func (c *Config) SBIConfig(version string) sbi.Config {
+	return sbi.Config{SCP: c.N5.SCP, NFType: c.N5.NFType, Name: "VectorCore-P-CSCF-" + version,
+		Timeout: time.Duration(c.N5.AnswerTimeout), MaxBody: maxSBIBody}
+}
+
+// maxSBIBody is the largest answer read from a PCF. An AppSessionContext with
+// a few media components is a few kB; TS 29.500 sets no limit.
+const maxSBIBody = 1 << 20
+
+// N5Config returns the N5 settings.
+func (c *Config) N5Config() n5.Config {
+	x := c.N5
+	out := n5.Config{PCF: x.PCF, NotifyBase: x.NotifyURI, AnswerTimeout: time.Duration(x.AnswerTimeout), RetryInterval: time.Duration(x.RetryInterval)}
+	if x.DNN != nil {
+		out.DNN = *x.DNN
+	}
+	if x.RetryFor != nil {
+		out.RetryFor = time.Duration(*x.RetryFor)
+	}
+	return out
+}
+
+// NewN5 creates the N5 client and its HTTP/2 client. Nothing is sent yet.
+func (c *Config) NewN5(version string, log *slog.Logger) (*n5.Client, error) {
+	s, err := sbi.New(c.SBIConfig(version))
+	if err != nil {
+		return nil, err
+	}
+	return n5.New(c.N5Config(), s, log)
 }
 
 // PeerConfigs returns the Diameter peers, in order of preference.
@@ -239,6 +296,13 @@ func (c *Config) Settings() (Settings, error) {
 	if c.Rx.ReleaseWait != nil {
 		s.RxReleaseWait = time.Duration(*c.Rx.ReleaseWait)
 	}
+	s.N5NoAnswer, s.N5Registration = c.N5.NoAnswer, c.N5.Registration != nil && *c.N5.Registration
+	if !c.N5Enabled() && s.N5NoAnswer == "" {
+		s.N5NoAnswer = rxContinue // not used without N5
+	}
+	if c.N5.ReleaseWait != nil {
+		s.N5ReleaseWait = time.Duration(*c.N5.ReleaseWait)
+	}
 	if t := c.SessionTimer; t.Enabled != nil && *t.Enabled {
 		s.SessionInterval = time.Duration(t.Interval)
 	}
@@ -267,7 +331,7 @@ func (c *Config) Settings() (Settings, error) {
 func (c *Config) emergency() Emergency {
 	e := c.Emergency
 	out := Emergency{Enabled: e.Enabled != nil && *e.Enabled, Unregistered: e.Unregistered != nil && *e.Unregistered, GuestLimit: time.Duration(e.GuestCallLimit), Numbers: map[string]string{}, ECSCF: e.ECSCF,
-		RxNoAnswer: e.RxNoAnswer, Reason: e.Reject.Reason, Contact: e.Reject.Contact != nil && *e.Reject.Contact}
+		RxNoAnswer: e.RxNoAnswer, N5NoAnswer: e.N5NoAnswer, Reason: e.Reject.Reason, Contact: e.Reject.Contact != nil && *e.Reject.Contact}
 	for n, u := range e.Numbers {
 		out.Numbers[n] = strings.ToLower(u)
 	}
@@ -282,6 +346,9 @@ func (c *Config) emergency() Emergency {
 	}
 	if !c.RxEnabled() && out.RxNoAnswer == "" {
 		out.RxNoAnswer = rxContinue // not used without Rx
+	}
+	if !c.N5Enabled() && out.N5NoAnswer == "" {
+		out.N5NoAnswer = rxContinue // not used without N5
 	}
 	return out
 }
@@ -345,6 +412,11 @@ func (c *Config) Validate() error {
 	} else if *c.Rx.Enabled {
 		errs = append(errs, c.validateRx())
 	}
+	if c.N5.Enabled == nil {
+		errs = append(errs, errors.New("n5.enabled must be true or false"))
+	} else if *c.N5.Enabled {
+		errs = append(errs, c.validateN5())
+	}
 	if c.RTPEngine.Enabled == nil {
 		errs = append(errs, errors.New("rtpengine.enabled must be true or false"))
 	} else if *c.RTPEngine.Enabled {
@@ -369,11 +441,60 @@ func (c *Config) validateRTPEngine() error {
 	// timer F). A message waits for every server in turn and then for the PCRF.
 	// An answer may need an offer before it (TS 24.229 §6.7.2.8).
 	wait := rc.Timeout * time.Duration(max(len(rc.Servers), 2))
+	var policy config.Duration
 	if c.RxEnabled() {
-		wait += time.Duration(c.Rx.AnswerTimeout)
+		policy = c.Rx.AnswerTimeout
 	}
+	if c.N5Enabled() {
+		policy = max(policy, c.N5.AnswerTimeout)
+	}
+	wait += time.Duration(policy)
 	if wait >= 64*time.Duration(c.Transactions.T1) {
-		errs = append(errs, errors.New("rtpengine.timeout for every server, plus rx.answer_timeout, must be less than 64 times transactions.t1"))
+		errs = append(errs, errors.New("rtpengine.timeout for every server, plus rx.answer_timeout or n5.answer_timeout, must be less than 64 times transactions.t1"))
+	}
+	return errors.Join(errs...)
+}
+
+func (c *Config) validateN5() error {
+	x := c.N5
+	var errs []error
+	if x.PCF == "" && x.SCP == "" {
+		errs = append(errs, errors.New("n5.pcf or n5.scp is required"))
+	}
+	if x.NFType != "PCSCF" && x.NFType != "AF" {
+		errs = append(errs, errors.New("n5.nf_type must be PCSCF or AF"))
+	}
+	if _, err := netip.ParseAddrPort(x.Listen); err != nil {
+		errs = append(errs, fmt.Errorf("n5.listen: %w", err))
+	}
+	// Our callback server speaks HTTP/2 without TLS only.
+	if !strings.HasPrefix(x.NotifyURI, "http://") {
+		errs = append(errs, errors.New("n5.notify_uri must start with http://"))
+	}
+	if x.DNN == nil {
+		errs = append(errs, errors.New(`n5.dnn is required ("" to leave it out)`))
+	}
+	if x.NoAnswer != rxContinue && x.NoAnswer != rxReject {
+		errs = append(errs, errors.New("n5.no_answer must be continue or reject"))
+	}
+	if c.Emergency.N5NoAnswer != rxContinue && c.Emergency.N5NoAnswer != rxReject {
+		errs = append(errs, errors.New("emergency.n5_no_answer must be continue or reject when n5 is on"))
+	}
+	if x.ReleaseWait == nil || *x.ReleaseWait < 0 {
+		errs = append(errs, errors.New("n5.release_wait must be 0s or more"))
+	}
+	if x.Registration == nil {
+		errs = append(errs, errors.New("n5.registration must be true or false"))
+	}
+	if x.RetryFor == nil || *x.RetryFor < 0 || x.RetryInterval <= 0 {
+		errs = append(errs, errors.New("n5.retry_for must be 0s or more, and n5.retry_interval positive"))
+	}
+	// As for Rx: a response waits for the PCF (RFC 3261 §17.1.2.2 timer F).
+	if x.AnswerTimeout <= 0 || x.AnswerTimeout >= 64*c.Transactions.T1 {
+		errs = append(errs, errors.New("n5.answer_timeout must be positive and less than 64 times transactions.t1"))
+	}
+	if _, err := c.NewN5("", slog.New(slog.DiscardHandler)); err != nil {
+		errs = append(errs, fmt.Errorf("n5: %w", err))
 	}
 	return errors.Join(errs...)
 }

@@ -70,6 +70,23 @@ rx:                        # tells the PCRF about calls, so that they get a voic
   restoration: false
   apn: ims                 # the phones' IMS access point name, sent with the IMSI
 
+n5:                        # VoNR: tells the PCF about calls of phones on 5G (TS 29.514)
+  # With rx also on, a phone whose REGISTER says it is on NR (P-Access-Network-Info
+  # 3GPP-NR-...) uses N5 and every other phone Rx. With only one of them on, all use it.
+  enabled: false
+  pcf: "http://192.0.2.80:7777"  # the PCF's apiRoot; "" lets the SCP find one
+  scp: ""                  # the SCP's apiRoot, e.g. http://192.0.2.81:7777; "" sends straight to the PCF
+  nf_type: PCSCF           # our NF type towards the PCF and SCP (TS 29.510): PCSCF or AF
+  listen: 192.0.2.50:7778  # where the PCF reaches us (HTTP/2 without TLS)
+  notify_uri: "http://192.0.2.50:7778/n5"  # the address the PCF is given for that
+  dnn: ims                 # the phones' IMS DNN, sent to help the PCF find the PDU session; "" leaves it out
+  answer_timeout: 3s       # a call waits this long for the PCF
+  no_answer: reject        # reject or continue the call when no PCF gives a decision
+  release_wait: 0s         # after the PCF ends a call's session, wait this long before hanging up
+  registration: true       # also tell the PCF about each phone's signalling, to hear when its PDU session ends
+  retry_interval: 30s      # a call's end the PCF did not confirm is sent again this often,
+  retry_for: 10m           # for this long, so the PCF can free the QoS flow; 0s: never
+
 nat:                       # phones behind a NAT between the PGW and us (TS 24.229 annex F)
   keepalive_udp: 29s       # keep-alive frequency offered on UDP; RFC 5626 §4.4.2 uses 24-29 s
   keepalive_tcp: 120s      # on TCP; RFC 5626 §4.4.1 upper bound; below sip.tcp_idle_timeout
@@ -100,6 +117,7 @@ emergency:                 # emergency calls (TS 24.229 5.2.10)
   ecscf: ["sip:192.0.2.70:5060;lr"]  # E-CSCFs, tried in order; their addresses must be in ims.core too
   resource_priority: ""    # "" or esnet.0 (lowest) to esnet.4 (highest), RFC 7135, if the network uses it
   rx_no_answer: continue   # continue or reject an emergency call when no PCRF gives a decision
+  n5_no_answer: continue   # the same when no PCF gives a decision; "" when n5 is off
   reject:                  # the 380 answer when an emergency call cannot be handled (5.2.10.5)
     reason: "Emergency calls are not available here"  # the phone may show this
     action: ""             # "" or emergency-registration: asks the phone to register for emergency first

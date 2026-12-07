@@ -78,6 +78,7 @@ type rig struct {
 	mu   sync.Mutex
 	out  []sent
 	mark int
+	pani string // P-Access-Network-Info of the REGISTER that register sends; "" as captured
 }
 
 func (r *rig) Send(d transport.Dest, b []byte, _ func(error)) {
@@ -97,7 +98,7 @@ func newRig(t *testing.T, change func(*Settings)) *rig {
 		ICSCF: []netip.AddrPort{icscf1, icscf2}, Core: []netip.Addr{sAddr.Addr()},
 		RouteMismatch: routeReject, Timers: timers, DNSTimeout: time.Second,
 		Emergency: Emergency{Numbers: map[string]string{"911": "urn:service:sos"}, URNs: []string{"urn:service:sos", "urn:service:sos.police"},
-			Reason: "no emergency calls here", RxNoAnswer: rxContinue}}
+			Reason: "no emergency calls here", RxNoAnswer: rxContinue, N5NoAnswer: rxContinue}}
 	if change != nil {
 		change(&set)
 	}
@@ -209,6 +210,9 @@ func (r *rig) register() {
 	if c.StatusCode != 401 || strings.Contains(c.Get("WWW-Authenticate"), "ck=") || strings.Contains(c.Get("WWW-Authenticate"), "ik=") ||
 		digestGet(c.Get("WWW-Authenticate"), "nonce") == "" {
 		r.t.Errorf("challenge: %s", c.Bytes())
+	}
+	if r.pani != "" {
+		msgs[6].Set("P-Access-Network-Info", r.pani)
 	}
 	second := r.to(r.in(phone, "udp", msgs[6]), icscf1)
 	if digestGet(second.Get("Authorization"), "integrity-protected") != "ip-assoc-pending" {

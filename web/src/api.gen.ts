@@ -258,6 +258,23 @@ export interface components {
             /** Format: date-time */
             time: string;
         };
+        N5Status: {
+            /** Format: int64 */
+            delete_failed: number;
+            enabled: boolean;
+            /** Format: int64 */
+            no_answer: number;
+            pcf: string;
+            /** Format: int64 */
+            refused: number;
+            /** Format: int64 */
+            requests: number;
+            scp: string;
+            /** Format: int64 */
+            sessions: number;
+            /** Format: int64 */
+            terminations: number;
+        };
         Phone: {
             address: string;
             /** Format: int64 */
@@ -382,6 +399,7 @@ export interface components {
             ipsec_enabled: boolean;
             /** Format: int64 */
             ipsec_sets: number;
+            n5: components["schemas"]["N5Status"];
             /** Format: int64 */
             registrations: number;
             /** @enum {string} */

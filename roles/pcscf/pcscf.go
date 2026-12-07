@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"vectorcore-ims/internal/flood"
+	"vectorcore-ims/internal/n5"
 	"vectorcore-ims/internal/proxy"
 	"vectorcore-ims/internal/resolve"
 	"vectorcore-ims/internal/rtpengine"
@@ -49,7 +50,11 @@ type Settings struct {
 	// With Rx only.
 	RxNoAnswer    string
 	RxReleaseWait time.Duration
-	RelayNoAnswer string // with rtpengine only
+	// N5NoAnswer is continue or reject: a call when no PCF gives a decision.
+	N5NoAnswer     string
+	N5ReleaseWait  time.Duration
+	N5Registration bool
+	RelayNoAnswer  string // with rtpengine only
 	// KeepUDP and KeepTCP are the keep-alive frequencies offered to phones
 	// behind a NAT (RFC 6223 §4.4). Zero offers no frequency.
 	KeepUDP, KeepTCP time.Duration
@@ -126,6 +131,7 @@ type PCSCF struct {
 	proxy txn.Core
 	wire  txn.Sender
 	rx    *rx.Client        // nil: no Rx
+	n5    *n5.Client        // nil: no N5
 	relay *rtpengine.Client // nil: media does not use rtpengine
 	sec   *ipsec            // nil: no IPsec
 }
@@ -463,7 +469,7 @@ func (p *PCSCF) register(req *proxy.Request) proxy.Decision {
 	}
 
 	reg := &registration{token: token, addr: req.Src.Remote.Addr().Unmap(), place: w, source: req.Src.Remote, privateID: privateID, contact: contact,
-		network: req.Src.Network, conn: req.Src.Conn, agent: m.Get("User-Agent")}
+		network: req.Src.Network, conn: req.Src.Conn, agent: m.Get("User-Agent"), nr: onNR(m)}
 	if v, err := m.TopVia(); err == nil {
 		reg.sentBy = v.SentBy()
 	}
@@ -613,7 +619,7 @@ func (p *PCSCF) initialFromUE(m *sip.Message, reg *registration) proxy.Decision 
 		p.priority(m)
 	}
 	m.Set("P-Visited-Network-ID", p.cfg().VisitedNetwork) // §5.2.1 6)
-	if p.noPCRF(m, sos) {
+	if p.noPCRF(m, reg, sos) {
 		return proxy.Decision{Reject: 500, Why: "no PCRF connected"}
 	}
 	dec := proxy.Decision{OnResponse: func(r *sip.Message, _ bool) { toUE(r) }}
@@ -878,7 +884,7 @@ func (p *PCSCF) initialToUE(m *sip.Message, token string) proxy.Decision {
 	if err != nil {
 		return proxy.Decision{Reject: 400, Why: "Via is not readable"}
 	}
-	if p.noPCRF(m, false) {
+	if p.noPCRF(m, reg, false) {
 		return proxy.Decision{Reject: 500, Why: "no PCRF connected"}
 	}
 	info := caller(m) // before toUE takes headers away
@@ -1135,9 +1141,10 @@ func endReason(code int) string {
 // decision, and with no PCRF connected none can. Local policy (operator
 // decision 2026-12-04), so that the other side does not answer a call that is
 // then dropped; the 500 is the one of TS 24.229 §5.2.7.2 for a refusal.
-// Emergency calls go on (emergency.rx_no_answer).
-func (p *PCSCF) noPCRF(m *sip.Message, emergency bool) bool {
-	return m.Method == "INVITE" && p.rx != nil && !emergency && p.cfg().RxNoAnswer == rxReject && !p.rx.Reachable()
+// Emergency calls go on (emergency.rx_no_answer). Only for phones on Rx: HTTP/2
+// has no lasting connection state to tell that no PCF can answer.
+func (p *PCSCF) noPCRF(m *sip.Message, reg *registration, emergency bool) bool {
+	return m.Method == "INVITE" && p.rx != nil && !emergency && p.cfg().RxNoAnswer == rxReject && !p.useN5(reg) && !p.rx.Reachable()
 }
 
 // mayBeGuest reports whether a request from a place with no registration may

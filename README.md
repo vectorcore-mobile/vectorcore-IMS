@@ -7,13 +7,12 @@
 > [Status](#status). The web UI is basic. Settings and the API may still change. Not yet for
 > production use.
 
-An IMS core for VoLTE, written in Go. Each CSCF is its own program: the P-CSCF, I-CSCF,
+An IMS core for VoLTE and VoNR, written in Go. Each CSCF is its own program: the P-CSCF, I-CSCF,
 S-CSCF and E-CSCF.
 
 Behaviour follows 3GPP Release 17 (TS 24.229 V17.19.0 and the other versions pinned in
-[docs/specs.md](docs/specs.md)) and the RFCs those specifications cite. The rules for writing
-code here, including how sources are cited and what to do when a spec is unclear, are in
-[CLAUDE.md](CLAUDE.md).
+[docs/specs.md](docs/specs.md)) and the RFCs those specifications cite. Each behaviour carries a
+comment naming the clause it comes from.
 
 ## Status
 
@@ -21,13 +20,15 @@ code here, including how sources are cited and what to do when a spec is unclear
 |---|---|
 | P-CSCF: registration, routing, IPsec (sec-agree), Rx to the PCRF, media through rtpengine, transcoding | Tested in a lab with real phones (iPhone, Nokia, Sonim) |
 | P-CSCF: emergency calls to an E-CSCF, encrypted (SRTP) calls, multipart bodies, flood limit, P-CSCF restoration | Built and tested with unit and end-to-end tests; not yet tested in a lab |
+| P-CSCF: N5 to the PCF for VoNR (Npcf_PolicyAuthorization, TS 29.514), alone or next to Rx (phones on NR use N5, others Rx); directly to the PCF or through an SCP | Built with unit tests and tested locally against the VectorCore HSS's PCF (with its test tool playing the SMF); not yet tested with real 5G phones, a real SMF or Open5GS |
 | I-CSCF: registration (UAR, S-CSCF selection), calls to users (LIR), requests passed on | Tested in a lab with real phones (registration, calls between phones and to outside numbers) |
 | S-CSCF: registration with IMS AKA (MAR, SAR, user profile), reregistration, deregistration, expiry; iFC matching and third-party REGISTER to application servers; reg event (SUBSCRIBE/NOTIFY); routing of calls and other requests (static rules, ENUM, default route); requests sent to application servers by iFC, with original dialog identifier and default handling; deregistration by the HSS (RTR), the operator or a failed application server, profile updates (PPR); P-CSCF restoration (HSS or PCRF based); session release when a registration ends; web UI (overview, users, logs) | Registration, reg event and calls between our phones tested in a lab with real phones; calls through the Asterisk TAS tested in the lab; deregistration by the HSS, the operator or an application server, profile updates and session release built with unit tests, not yet tested in a lab; P-CSCF restoration unit-tested only (needs restoration support in the MME and the PGW) |
 | E-CSCF: emergency calls routed to a PSAP chosen by emergency service (a SIP PSAP, through an IBCF, or a phone number through a BGCF or gateway), with the next PSAP tried on no answer or failure; charging headers; the emergency number as caller ID back to the phone; optional CPC/OLI; calls kept so that the operator can release them. For 911 service providers: OPTIONS answered and sent as a heartbeat, 302 redirects followed, RFC 7852 provider and service data (served over HTTPS), urn:service:sos only where asked | Built with unit tests, and tested end to end with all four CSCFs and rtpengine (fake HSS, PCRF, phone and PSAP): 911 by service URN and by number, location (cell ID, PIDF-LO) passed on, failover to a phone number through a BGCF, a 302 from a 911 router, heartbeat, release by the operator; not yet tested in a lab or against a real 911 service provider. Not built: LRF and location-based PSAP selection, EATF, the J-STD-036 callback number, privacy (not allowed for 911 here) |
 
 Open questions are marked `OPEN:` in the code. Places where we deliberately behave differently
 from Kamailio are listed in [docs/kamailio-differences.md](docs/kamailio-differences.md), and
-workarounds for phones that break the spec in [docs/quirks.md](docs/quirks.md).
+workarounds for phones that break the spec, and places where N5 departs from the spec to work
+with Open5GS and our 5G core, in [docs/quirks.md](docs/quirks.md).
 
 ## Build and run
 
@@ -49,6 +50,24 @@ Every setting in a config file is required; there are no hidden defaults. The ex
 explain each one and use documentation addresses (192.0.2.0/24, example.net). IPsec needs root
 or `CAP_NET_ADMIN`.
 
+## VoNR (N5)
+
+With `n5.enabled: true` the P-CSCF tells a PCF about each call of a phone on 5G, so the call gets
+a voice QoS flow (5QI 1), as Rx does with a PCRF for VoLTE. `rx` and `n5` can both be on: a phone
+whose REGISTER carries `P-Access-Network-Info: 3GPP-NR-...` uses N5, every other phone Rx. With
+only one on, every phone uses it.
+
+- `n5.pcf` is the PCF's address (for the VectorCore HSS, its 5GC SBI port, 7777 by default).
+  With `n5.scp` set, requests go through that SCP instead (TS 29.500 §6.10); leave `n5.pcf`
+  empty to let the SCP find a PCF.
+- The PCF reaches the P-CSCF on `n5.listen` (HTTP/2 without TLS) at `n5.notify_uri`, to end a
+  session when the phone's PDU session ends.
+- `n5.registration` also sends each phone's signalling flows (TS 29.514 §4.2.2.16), so the
+  P-CSCF hears when its PDU session ends.
+- The I-CSCF and S-CSCF need nothing for VoNR: Cx to the HSS stays Diameter.
+- Not done yet: TLS on the callback server, OAuth2 tokens, NRF registration, event notifications
+  from the PCF, and P-CSCF restoration over N5. See [docs/quirks.md](docs/quirks.md).
+
 ## Management
 
 Each program serves, on the `api.listen` address:
@@ -65,7 +84,7 @@ Each program serves, on the `api.listen` address:
 
 The Settings page edits the configuration file. Saving checks the whole file, keeps the old one
 as `<file>.bak`, writes only the changed values (comments and layout stay), then re-reads the
-file and puts in use what can be without a restart. Sockets, Diameter, IPsec, the rtpengine
+file and puts in use what can be without a restart. Sockets, Diameter, IPsec, N5, the rtpengine
 connection, names and DNS are put in use only by a restart; the page marks them and says when a
 restart is needed. The `api` section is shown but cannot be changed there. The programs also
 re-read the file on SIGHUP (`systemctl reload`).
@@ -78,7 +97,8 @@ The API has no login, and the Settings page can change everything but `api`. Kee
     cmd/<role>/      main packages: wiring only
     roles/<role>/    the IMS behaviour of each CSCF
     internal/        protocol code with no CSCF logic: SIP, transactions, proxy, Diameter
-                     (Rx, Cx), SDP, IPsec (xfrm), rtpengine, DNS, config
+                     (Rx, Cx), 5G service based interface (sbi) and N5, SDP, IPsec (xfrm),
+                     rtpengine, DNS, config
     api/             REST handlers and metrics
     web/             web UI source (React) and its built files
     config/          example config files
@@ -93,4 +113,4 @@ The API has no login, and the Settings page can change everything but `api`. Kee
 ## Dependencies
 
 huma (REST API), yaml/v3 (config), miekg/dns (DNS), netlink and netns (IPsec), sctp (Diameter
-over SCTP). The web UI uses React, React Router and TanStack Query.
+over SCTP). N5 uses only the standard library (HTTP/2 with and without TLS). The web UI uses React, React Router and TanStack Query.
