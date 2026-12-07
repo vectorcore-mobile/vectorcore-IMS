@@ -47,7 +47,8 @@ type SCSCFStatus struct {
 	ProfileUpdates   uint64 `json:"profile_updates" doc:"User profiles replaced by the HSS (PPR)."`
 	Restorations     uint64 `json:"restorations" doc:"P-CSCF restorations started (TS 23.380)."`
 	Released         uint64 `json:"sessions_released" doc:"Sessions released by the S-CSCF (TS 24.229 5.4.5.1.2)."`
-	Dialogs          int    `json:"dialogs" doc:"INVITE dialogs held."`
+	Dialogs          int    `json:"dialogs" doc:"INVITE dialogs held: one per pass through us, so a call through an application server can count more than once."`
+	Calls            int    `json:"calls" doc:"Answered calls, as GET /calls lists them."`
 	Restoration      string `json:"restoration" doc:"P-CSCF restoration method: none, hss or pcrf."`
 	AdminDeregister  bool   `json:"admin_deregister" doc:"Whether this API may deregister users (registration.admin_deregister)."`
 
@@ -141,7 +142,7 @@ func (p SCSCF) status() SCSCFStatus {
 		s.Deregistered, s.ProfileUpdates = c.Deregistered.Load(), c.ProfileUpdates.Load()
 		s.AdminDeregister = p.Core.Settings().AdminDeregister
 		s.Restorations, s.Restoration = c.Restorations.Load(), p.Core.Settings().Restoration.Method
-		s.Released, s.Dialogs = c.Released.Load(), p.Core.Dialogs()
+		s.Released, s.Dialogs, s.Calls = c.Released.Load(), p.Core.Dialogs(), len(p.Core.Calls())
 	}
 	if p.Cx != nil {
 		s.Cx = SCSCFCx{p.Cx.MARs.Load(), p.Cx.SARs.Load(), p.Cx.NoAnswer.Load(), p.Cx.RTRs.Load(), p.Cx.PPRs.Load()}
@@ -152,6 +153,34 @@ func (p SCSCF) status() SCSCFStatus {
 		}
 	}
 	return s
+}
+
+// SCSCFCall is one answered call of one served user. A call between two of
+// our users is two calls: the caller's and the callee's.
+type SCSCFCall struct {
+	ID        string    `json:"id"`
+	CallIDs   []string  `json:"call_ids" nullable:"false" doc:"SIP Call-IDs, first pass first; more than one when an application server started a new dialog (B2BUA)."`
+	Direction string    `json:"direction" enum:"outgoing,incoming" doc:"Seen from the user: outgoing is an originating session."`
+	User      string    `json:"user" doc:"The served user."`
+	Far       string    `json:"far" doc:"The other side. Empty if withheld or not known."`
+	Withheld  bool      `json:"withheld" doc:"The caller asked for privacy."`
+	Started   time.Time `json:"started" doc:"When the INVITE came."`
+	Answered  time.Time `json:"answered"`
+}
+
+func (p SCSCF) calls() []SCSCFCall {
+	out := []SCSCFCall{}
+	if p.Core == nil {
+		return out
+	}
+	for _, x := range p.Core.Calls() {
+		d := "incoming"
+		if x.Outgoing {
+			d = "outgoing"
+		}
+		out = append(out, SCSCFCall{x.ID, x.CallIDs, d, x.User, x.Far, x.Withheld, x.Started, x.Answered})
+	}
+	return out
 }
 
 // Register adds the routes.
@@ -166,6 +195,11 @@ func (p SCSCF) Register(a huma.API) {
 	huma.Get(a, mgmt.BasePath+"/logs", func(context.Context, *struct{}) (*struct{ Body []LogLine }, error) {
 		return &struct{ Body []LogLine }{logLines(p.Logs)}, nil
 	}, func(o *huma.Operation) { o.Description = "The most recent log records, oldest first." })
+	huma.Get(a, mgmt.BasePath+"/calls", func(context.Context, *struct{}) (*struct{ Body []SCSCFCall }, error) {
+		return &struct{ Body []SCSCFCall }{p.calls()}, nil
+	}, func(o *huma.Operation) {
+		o.Description = "Answered calls, oldest first; calls still being set up are not listed."
+	})
 	huma.Get(a, mgmt.BasePath+"/registrations", func(context.Context, *struct{}) (*struct{ Body []SCSCFUser }, error) {
 		return &struct{ Body []SCSCFUser }{p.users()}, nil
 	}, func(o *huma.Operation) { o.Description = "Registered public user identities." })
@@ -226,6 +260,7 @@ func (p SCSCF) Metrics(w io.Writer) {
 	one("scscf_profile_updates_total", "counter", "User profiles replaced by the HSS (PPR).", "", s.ProfileUpdates)
 	one("scscf_sessions_released_total", "counter", "Sessions released by the S-CSCF.", "", s.Released)
 	one("scscf_dialogs", "gauge", "INVITE dialogs held.", "", uint64(s.Dialogs))
+	one("scscf_calls", "gauge", "Answered calls, as GET /calls lists them.", "", uint64(s.Calls))
 	one("scscf_restorations_total", "counter", "P-CSCF restorations started.", "", s.Restorations)
 	one("scscf_cx_rtr_total", "counter", "Registration-Termination-Requests received.", "", s.Cx.RTRs)
 	one("scscf_cx_ppr_total", "counter", "Push-Profile-Requests received.", "", s.Cx.PPRs)

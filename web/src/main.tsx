@@ -31,6 +31,7 @@ type ICSCFStatus = icscf["schemas"]["ICSCFStatus"];
 // Each program answers /status with its own kind; role tells which.
 type SCSCFStatus = scscf["schemas"]["SCSCFStatus"];
 type SCSCFUser = scscf["schemas"]["SCSCFUser"];
+type SCSCFCall = scscf["schemas"]["SCSCFCall"];
 type ECSCFStatus = ecscf["schemas"]["ECSCFStatus"];
 type ECSCFCall = ecscf["schemas"]["ECSCFCall"];
 type AnyStatus =
@@ -176,7 +177,7 @@ function SCSCFOverview({ s, rates }: { s: SCSCFStatus; rates: number[] }) {
     ["Reg event NOTIFY failed", s.notify_failed],
     ["Deregistered by the network (HSS or here)", s.deregistered],
     ["Profiles updated by the HSS", s.profile_updates],
-    ["Calls held", s.dialogs],
+    ["Calls held", s.calls],
     ["Sessions released", s.sessions_released],
     ["P-CSCF restoration", s.restoration],
     ["P-CSCF restorations started", s.restorations],
@@ -197,7 +198,7 @@ function SCSCFOverview({ s, rates }: { s: SCSCFStatus; rates: number[] }) {
       <PageHead title="S-CSCF overview" sub={`${s.name} · ${s.sip_listen} · up ${since(s.started_at)}`} />
       <div className="tiles">
         <Tile label="Registered identities" value={fmt(s.registered)} note={`${fmt(s.subscribers)} subscribers`} />
-        <Tile label="Calls held" value={fmt(s.dialogs)} note={`${fmt(s.sessions_released)} released by the network`} />
+        <Tile label="Calls held" value={fmt(s.calls)} note={`${fmt(s.sessions_released)} released by the network`} />
         <Tile
           label="Requests to application servers"
           value={fmt(s.as_forwarded)}
@@ -325,6 +326,11 @@ async function releaseCall(id: string): Promise<void> {
 function EmergencyCalls({ allowRelease }: { allowRelease: boolean }) {
   const { data, error, refetch } = useQuery({ queryKey: ["ecalls"], queryFn: getEmergencyCalls, refetchInterval: 2000 });
   const [failed, setFailed] = useState("");
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
   const release = async (c: ECSCFCall) => {
     if (!window.confirm(`End the emergency call from ${c.from}? Both sides get a BYE.`)) return;
     try {
@@ -349,7 +355,9 @@ function EmergencyCalls({ allowRelease }: { allowRelease: boolean }) {
             <th>Service</th>
             <th>Answered by</th>
             <th>Answered</th>
+            <th>Talk time</th>
             <th>State</th>
+            <th>Call-ID</th>
             {allowRelease && <th>Release</th>}
           </tr>
         </thead>
@@ -360,7 +368,11 @@ function EmergencyCalls({ allowRelease }: { allowRelease: boolean }) {
               <td>{c.urn}</td>
               <td>{c.psap || "–"}</td>
               <td>{new Date(c.started).toLocaleTimeString()}</td>
+              <td>{duration(now - Date.parse(c.started))}</td>
               <td>{c.released ? "Being released" : "Up"}</td>
+              <td>
+                <code>{c.call_id}</code>
+              </td>
               {allowRelease && (
                 <td>
                   <button disabled={c.released} onClick={() => release(c)}>
@@ -694,6 +706,66 @@ function Calls() {
   );
 }
 
+async function getSCSCFCalls(): Promise<{ calls: SCSCFCall[]; skew: number }> {
+  const r = await fetch("/api/v1/calls");
+  if (!r.ok) throw new Error(`Server answered ${r.status}`);
+  const server = Date.parse(r.headers.get("Date") ?? "");
+  return { calls: await r.json(), skew: Number.isNaN(server) ? 0 : server - Date.now() };
+}
+
+// A call between two of our users is listed twice: once for the caller
+// (Out) and once for the callee (In), as the S-CSCF serves each of them.
+function SCSCFCalls() {
+  const { data, error } = useQuery({ queryKey: ["scalls"], queryFn: getSCSCFCalls, refetchInterval: 2000 });
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  if (error) return <p role="alert">Cannot read the calls: {error.message}</p>;
+  if (!data) return null;
+  const { calls, skew } = data;
+  if (calls.length === 0) return <p>No active calls.</p>;
+  return (
+    <>
+      <p>
+        {calls.length === 1 ? "1 active call." : `${calls.length} active calls.`} Answered calls only; a call between two of
+        our users shows once for each.
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>User</th>
+            <th>Direction</th>
+            <th>Other side</th>
+            <th>Started</th>
+            <th>Talk time</th>
+            <th>Call-ID</th>
+          </tr>
+        </thead>
+        <tbody>
+          {calls.map((c) => (
+            <tr key={c.id}>
+              <td>{c.user || "–"}</td>
+              <td>{c.direction === "outgoing" ? "Out" : "In"}</td>
+              <td>{c.withheld ? "Withheld" : c.far || "–"}</td>
+              <td>{new Date(c.started).toLocaleTimeString()}</td>
+              <td>{duration(now + skew - Date.parse(c.answered))}</td>
+              <td>
+                {c.call_ids.map((id) => (
+                  <div key={id}>
+                    <code>{id}</code>
+                  </div>
+                ))}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </>
+  );
+}
+
 async function getLogs(): Promise<LogLine[]> {
   const r = await fetch("/api/v1/logs");
   if (!r.ok) throw new Error(`Server answered ${r.status}`);
@@ -763,7 +835,12 @@ function App() {
               { to: "/calls", label: "Calls" },
             ]
           : []),
-        ...(data.role === "scscf" ? [{ to: "/users", label: "Users" }] : []),
+        ...(data.role === "scscf"
+          ? [
+              { to: "/users", label: "Users" },
+              { to: "/calls", label: "Calls" },
+            ]
+          : []),
         ...(data.role === "ecscf" ? [{ to: "/calls", label: "Emergency calls" }] : []),
         { to: "/settings", label: "Settings" },
         { to: "/logs", label: "Logs" },
@@ -801,6 +878,7 @@ function App() {
             }
           />
           {data.role === "scscf" && <Route path="/users" element={page("Users", <Users allowDeregister={data.admin_deregister} />)} />}
+          {data.role === "scscf" && <Route path="/calls" element={page("Calls", <SCSCFCalls />)} />}
           {data.role === "pcscf" && <Route path="/phones" element={page("Phones", <Phones />)} />}
           {data.role === "pcscf" && <Route path="/calls" element={page("Calls", <Calls />)} />}
           {data.role === "ecscf" && (

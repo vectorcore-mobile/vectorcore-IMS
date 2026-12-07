@@ -47,6 +47,11 @@ type dialog struct {
 	callerSeq, calleeSeq uint32
 	released             bool
 	timer                *time.Timer
+	// For the calls list (calls.go).
+	ch                *chain
+	pass              int // which pass of the chain: 1, 2, … (leg "orig", "orig2", …)
+	started, answered time.Time
+	info              callInfo
 }
 
 // Dialogs returns how many INVITE dialogs are held.
@@ -85,16 +90,17 @@ func (s *SCSCF) track(m *sip.Message, ch *chain, rr string) func(*sip.Message, b
 	}
 	req := m.Clone()
 	leg := s.legOf(rr)
+	started := time.Now()
 	return func(r *sip.Message, local bool) {
 		if local || r.StatusCode < 200 || r.StatusCode >= 300 {
 			return
 		}
-		s.dialogUp(req, r, ch, leg)
+		s.dialogUp(req, r, ch, leg, started)
 	}
 }
 
 // dialogUp records a dialog from the initial INVITE and its 2xx.
-func (s *SCSCF) dialogUp(req, r *sip.Message, ch *chain, leg string) {
+func (s *SCSCF) dialogUp(req, r *sip.Message, ch *chain, leg string, started time.Time) {
 	from, err1 := sip.ParseNameAddr(req.Get("From"))
 	to, err2 := sip.ParseNameAddr(r.Get("To"))
 	if err1 != nil || err2 != nil || from.Tag() == "" || to.Tag() == "" {
@@ -106,7 +112,8 @@ func (s *SCSCF) dialogUp(req, r *sip.Message, ch *chain, leg string) {
 	d := s.dialogs[key]
 	if d == nil {
 		d = &dialog{key: key, session: ch.session, private: ch.private, callID: req.Get("Call-ID"),
-			from: req.Get("From"), to: r.Get("To")}
+			from: req.Get("From"), to: r.Get("To"), ch: ch, pass: passOf(leg), started: started, answered: time.Now(),
+			info: farSide(req, ch.session)}
 		seq, _, _ := req.CSeq()
 		d.callerSeq = uint32(seq)
 		if c, err := sip.ParseNameAddr(req.Get("Contact")); err == nil {
@@ -247,17 +254,31 @@ func (s *SCSCF) inDialog(m *sip.Message, legs []string) (reject int, onResponse 
 
 // releaseContacts releases the sessions of a user's contacts (§5.4.5.1.2).
 // It runs without the subscriber locked.
+//
+// One SIP dialog can pass us several times in one chain, when an AS proxies
+// it back (§5.4.3.2 step 13): one entry per pass, same Call-ID and tags. Only
+// the first pass is released: its BYE towards the callee follows the route
+// set through the AS and our later entries (RFC 3261 §16.12), and each later
+// entry is removed when that BYE passes (§5.4.5.2). They are not marked
+// released, or that BYE would get 481 (§5.4.5.1.3).
 func (s *SCSCF) releaseContacts(private string, contacts []string, why string) {
-	var list []*dialog
+	first := map[string]*dialog{}
 	s.dlgMu.Lock()
 	for _, d := range s.dialogs {
 		if d.released || d.private != private {
 			continue
 		}
 		if slices.ContainsFunc(contacts, func(c string) bool { return sip.EqualURIs(c, d.served) || sameEntity(c, d.served) }) {
-			d.released = true
-			list = append(list, d)
+			k := d.callID + "\x00" + d.from + "\x00" + d.to
+			if f := first[k]; f == nil || d.pass < f.pass {
+				first[k] = d
+			}
 		}
+	}
+	list := make([]*dialog, 0, len(first))
+	for _, d := range first {
+		d.released = true
+		list = append(list, d)
 	}
 	s.dlgMu.Unlock()
 	for _, d := range list {

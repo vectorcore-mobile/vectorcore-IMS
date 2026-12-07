@@ -21,7 +21,7 @@ func TestSCSCFRoutes(t *testing.T) {
 		{"/api/v1/registrations", 200, "[]"},
 		{"/api/v1/logs", 200, "[]"},
 		{"/metrics", 200, `scscf_build_info{version="test"} 1`},
-		{"/api/v1/calls", 404, ""},
+		{"/api/v1/calls", 200, "[]"},
 	} {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("GET", c.path, nil))

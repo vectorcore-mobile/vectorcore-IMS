@@ -232,6 +232,61 @@
         ],
         "type": "object"
       },
+      "SCSCFCall": {
+        "additionalProperties": false,
+        "properties": {
+          "answered": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "call_ids": {
+            "description": "SIP Call-IDs, first pass first; more than one when an application server started a new dialog (B2BUA).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "direction": {
+            "description": "Seen from the user: outgoing is an originating session.",
+            "enum": [
+              "outgoing",
+              "incoming"
+            ],
+            "type": "string"
+          },
+          "far": {
+            "description": "The other side. Empty if withheld or not known.",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "started": {
+            "description": "When the INVITE came.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "user": {
+            "description": "The served user.",
+            "type": "string"
+          },
+          "withheld": {
+            "description": "The caller asked for privacy.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "call_ids",
+          "direction",
+          "user",
+          "far",
+          "withheld",
+          "started",
+          "answered"
+        ],
+        "type": "object"
+      },
       "SCSCFContact": {
         "additionalProperties": false,
         "properties": {
@@ -358,6 +413,11 @@
           "build_date": {
             "type": "string"
           },
+          "calls": {
+            "description": "Answered calls, as GET /calls lists them.",
+            "format": "int64",
+            "type": "integer"
+          },
           "challenges": {
             "description": "401 responses sent.",
             "format": "int64",
@@ -374,7 +434,7 @@
             "type": "integer"
           },
           "dialogs": {
-            "description": "INVITE dialogs held.",
+            "description": "INVITE dialogs held: one per pass through us, so a call through an application server can count more than once.",
             "format": "int64",
             "type": "integer"
           },
@@ -514,6 +574,7 @@
           "restorations",
           "sessions_released",
           "dialogs",
+          "calls",
           "restoration",
           "admin_deregister",
           "cx",
@@ -763,6 +824,41 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/calls": {
+      "get": {
+        "description": "Answered calls, oldest first; calls still being set up are not listed.",
+        "operationId": "list-api-v1-calls",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SCSCFCall"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List API v1 calls"
+      }
+    },
     "/api/v1/health": {
       "get": {
         "operationId": "get-api-v1-health",

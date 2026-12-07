@@ -74,7 +74,8 @@ Each program serves, on the `api.listen` address:
 
 - a REST API under `/api/v1`: `/health`, `/status` and `/logs`; for the P-CSCF also
   `/registrations` and `/calls`; for the S-CSCF also `/registrations` (GET lists the users,
-  DELETE deregisters one when `registration.admin_deregister` is on); for the E-CSCF also
+  DELETE deregisters one when `registration.admin_deregister` is on) and `/calls` (answered
+  calls; a call between two of our users is listed for each of them); for the E-CSCF also
   `/calls` (GET lists the emergency calls, DELETE releases one when `calls.admin_release` is on);
   for all, `/settings` (GET reads the configuration file, PUT saves it)
 - Prometheus metrics at `/metrics`

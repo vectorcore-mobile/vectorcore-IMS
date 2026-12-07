@@ -4,6 +4,26 @@
  */
 
 export interface paths {
+    "/api/v1/calls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List API v1 calls
+         * @description Answered calls, oldest first; calls still being set up are not listed.
+         */
+        get: operations["list-api-v1-calls"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/health": {
         parameters: {
             query?: never;
@@ -204,6 +224,29 @@ export interface components {
             pending: string[];
             version: string;
         };
+        SCSCFCall: {
+            /** Format: date-time */
+            answered: string;
+            /** @description SIP Call-IDs, first pass first; more than one when an application server started a new dialog (B2BUA). */
+            call_ids: string[];
+            /**
+             * @description Seen from the user: outgoing is an originating session.
+             * @enum {string}
+             */
+            direction: "outgoing" | "incoming";
+            /** @description The other side. Empty if withheld or not known. */
+            far: string;
+            id: string;
+            /**
+             * Format: date-time
+             * @description When the INVITE came.
+             */
+            started: string;
+            /** @description The served user. */
+            user: string;
+            /** @description The caller asked for privacy. */
+            withheld: boolean;
+        };
         SCSCFContact: {
             /** Format: date-time */
             expires: string;
@@ -265,6 +308,11 @@ export interface components {
             build_date: string;
             /**
              * Format: int64
+             * @description Answered calls, as GET /calls lists them.
+             */
+            calls: number;
+            /**
+             * Format: int64
              * @description 401 responses sent.
              */
             challenges: number;
@@ -276,7 +324,7 @@ export interface components {
             deregistered: number;
             /**
              * Format: int64
-             * @description INVITE dialogs held.
+             * @description INVITE dialogs held: one per pass through us, so a call through an application server can count more than once.
              */
             dialogs: number;
             diameter: components["schemas"]["DiameterPeer"][];
@@ -444,6 +492,35 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    "list-api-v1-calls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SCSCFCall"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "get-api-v1-health": {
         parameters: {
             query?: never;

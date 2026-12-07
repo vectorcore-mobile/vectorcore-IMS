@@ -217,7 +217,10 @@ func (s *SCSCF) toAS(m *sip.Message, ch *chain, as cx.ApplicationServer, rest fu
 			rr = s.leg(ch)
 		}
 	}
-	return proxy.Decision{Hops: hops, RecordRoute: rr, OnDone: func() { s.dropVisit(v) },
+	// The dialog through this pass is kept like any other (dialogs.go): an AS
+	// acting as a B2BUA (§5.7.5) ends the dialog here and starts a new one,
+	// so this pass may be the only one of the user's session.
+	return proxy.Decision{Hops: hops, RecordRoute: rr, OnResponse: s.track(m, ch, rr), OnDone: func() { s.dropVisit(v) },
 		Recover: func(last *sip.Message, heard bool) (*sip.Message, proxy.Decision, bool) {
 			if !s.asFailed(v, last, heard) {
 				return nil, proxy.Decision{}, false // "any final response": forwarded
