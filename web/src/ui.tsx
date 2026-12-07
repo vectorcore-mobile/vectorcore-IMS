@@ -199,7 +199,7 @@ export function Shell({
               {pending === 1 ? "1 setting waits for a restart" : `${pending} settings wait for a restart`}
             </NavLink>
           )}
-          {live !== undefined && <Pill tone={live ? "ok" : "bad"}>{live ? "Live" : "No answer from the server"}</Pill>}
+          {live !== undefined && <Pill tone={live ? "ok" : "bad"}>{live ? "API online" : "API offline"}</Pill>}
         </div>
         {children}
       </div>
