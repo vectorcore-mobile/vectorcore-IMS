@@ -1,12 +1,28 @@
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { StrictMode, useEffect, useState } from "react";
+import { StrictMode, useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter, NavLink, Route, Routes } from "react-router";
+import { BrowserRouter, Route, Routes } from "react-router";
 import type { components } from "./api.gen";
 import type { components as icscf } from "./icscf.gen";
 import type { components as scscf } from "./scscf.gen";
 import type { components as ecscf } from "./ecscf.gen";
 import { Settings } from "./settings";
+import {
+  LiveLog,
+  Neighbours,
+  PageHead,
+  Panel,
+  Pill,
+  RateChart,
+  Shell,
+  Tile,
+  diameterTone,
+  fmt,
+  levelClass,
+  since,
+  useRate,
+  type Neighbour,
+} from "./ui";
 import "./style.css";
 
 type Status = components["schemas"]["Status"];
@@ -42,20 +58,43 @@ async function getStatus(): Promise<AnyStatus> {
 // events to show.
 const useStatus = () => useQuery({ queryKey: ["status"], queryFn: getStatus, refetchInterval: 5000 });
 
+// Every counter the program keeps, folded away under the tiles.
 function Rows({ rows }: { rows: [string, string | number][] }) {
   return (
-    <dl>
+    <details className="panel wide counters">
+      <summary>All counters</summary>
+      <dl>
       {rows.map(([k, v]) => (
         <div key={k}>
           <dt>{k}</dt>
           <dd>{v}</dd>
         </div>
       ))}
-    </dl>
+      </dl>
+    </details>
   );
 }
 
-function ICSCFOverview({ s }: { s: ICSCFStatus }) {
+const sipTotal = (s: { sip: { udp_messages: number; tcp_messages: number } }) => s.sip.udp_messages + s.sip.tcp_messages;
+
+// The chart and neighbour row shared by every overview.
+function Health({ rates, neighbours, empty }: { rates: number[]; neighbours: Neighbour[]; empty: string }) {
+  return (
+    <div className="row2">
+      <Panel title="Traffic" wide>
+        <RateChart rates={rates} label="SIP messages per second (UDP and TCP)" />
+      </Panel>
+      <Panel title="Neighbours">
+        <Neighbours items={neighbours} empty={empty} />
+      </Panel>
+    </div>
+  );
+}
+
+const peers = (d: { name: string; transport: string; state: string }[]): Neighbour[] =>
+  d.map((x) => ({ name: `Diameter ${x.name}`, detail: x.transport, state: x.state, tone: diameterTone(x.state) }));
+
+function ICSCFOverview({ s, rates }: { s: ICSCFStatus; rates: number[] }) {
   const rows: [string, string | number][] = [
     ["Version", s.version],
     ["Started", new Date(s.started_at).toLocaleString()],
@@ -77,8 +116,20 @@ function ICSCFOverview({ s }: { s: ICSCFStatus }) {
   ];
   return (
     <>
-      <Rows rows={rows} />
-      <h2>S-CSCFs, in order of preference</h2>
+      <PageHead title="I-CSCF overview" sub={`${s.sip_listen} · up ${since(s.started_at)}`} />
+      <div className="tiles">
+        <Tile label="Registrations handled" value={fmt(s.registrations)} note={`${fmt(s.cx.uars)} HSS queries (UAR)`} />
+        <Tile label="Requests to a user" value={fmt(s.terminating)} note={`${fmt(s.cx.lirs)} location queries (LIR)`} />
+        <Tile label="Requests passed on" value={fmt(s.passed_on)} note={`${fmt(s.rejected)} refused here`} />
+        <Tile
+          label="HSS did not answer"
+          value={fmt(s.cx.no_answer)}
+          tone={s.cx.no_answer > 0 ? "warn" : undefined}
+          note={`${fmt(s.no_scscf)} with no S-CSCF for the capabilities`}
+        />
+      </div>
+      <Health rates={rates} neighbours={peers(s.diameter)} empty="No Diameter peers." />
+      <Panel title="S-CSCFs, in order of preference" wide>
       <table>
         <thead>
           <tr>
@@ -95,11 +146,14 @@ function ICSCFOverview({ s }: { s: ICSCFStatus }) {
           ))}
         </tbody>
       </table>
+      </Panel>
+      <LiveLog />
+      <Rows rows={rows} />
     </>
   );
 }
 
-function SCSCFOverview({ s }: { s: SCSCFStatus }) {
+function SCSCFOverview({ s, rates }: { s: SCSCFStatus; rates: number[] }) {
   const rows: [string, string | number][] = [
     ["Version", s.version],
     ["Started", new Date(s.started_at).toLocaleString()],
@@ -137,10 +191,33 @@ function SCSCFOverview({ s }: { s: SCSCFStatus }) {
     ["Profile pushes from the HSS (PPR)", s.cx.pprs],
     ...s.diameter.map((d): [string, string] => [`Diameter ${d.name} (${d.transport})`, d.state]),
   ];
-  return <Rows rows={rows} />;
+  return (
+    <>
+      <PageHead title="S-CSCF overview" sub={`${s.name} · ${s.sip_listen} · up ${since(s.started_at)}`} />
+      <div className="tiles">
+        <Tile label="Registered identities" value={fmt(s.registered)} note={`${fmt(s.subscribers)} subscribers`} />
+        <Tile label="Calls held" value={fmt(s.dialogs)} note={`${fmt(s.sessions_released)} released by the network`} />
+        <Tile
+          label="Requests to application servers"
+          value={fmt(s.as_forwarded)}
+          note={`${fmt(s.as_failed)} failed (default handling)`}
+          tone={s.as_failed > 0 ? "warn" : undefined}
+        />
+        <Tile
+          label="Authentication failures"
+          value={fmt(s.auth_failed)}
+          note={`${fmt(s.challenges)} challenges sent`}
+          tone={s.auth_failed > 0 ? "warn" : undefined}
+        />
+      </div>
+      <Health rates={rates} neighbours={peers(s.diameter)} empty="No Diameter peers." />
+      <LiveLog />
+      <Rows rows={rows} />
+    </>
+  );
 }
 
-function ECSCFOverview({ s }: { s: ECSCFStatus }) {
+function ECSCFOverview({ s, rates }: { s: ECSCFStatus; rates: number[] }) {
   const rows: [string, string | number][] = [
     ["Version", s.version],
     ["Started", new Date(s.started_at).toLocaleString()],
@@ -158,10 +235,27 @@ function ECSCFOverview({ s }: { s: ECSCFStatus }) {
     ["TCP connections open", s.sip.tcp_open],
     ["TCP connections refused", s.sip.tcp_refused],
   ];
+  const beats: Neighbour[] = s.heartbeat.map((b) => ({
+    name: b.uri,
+    state: b.last_sent ? (b.up ? "up" : "not answering") : "not sent yet",
+    tone: b.last_sent ? (b.up ? "ok" : "bad") : "idle",
+  }));
   return (
     <>
-      <Rows rows={rows} />
-      <h2>PSAP routes, tried in order</h2>
+      <PageHead title="E-CSCF overview" sub={`${s.sip_listen} · up ${since(s.started_at)}`} />
+      <div className="tiles">
+        <Tile label="Emergency calls up" value={fmt(s.calls)} note={`${fmt(s.released)} released here`} />
+        <Tile label="Emergency requests routed" value={fmt(s.emergency)} note={`${fmt(s.redirects)} redirects followed`} />
+        <Tile label="Answered by a PSAP" value={fmt(s.answered)} />
+        <Tile
+          label="No PSAP accepted"
+          value={fmt(s.failed)}
+          tone={s.failed > 0 ? "bad" : undefined}
+          note={`${fmt(s.rejected)} refused here`}
+        />
+      </div>
+      <Health rates={rates} neighbours={beats} empty="No heartbeat configured (emergency.heartbeat)." />
+      <Panel title="PSAP routes, tried in order" wide>
       <table>
         <thead>
           <tr>
@@ -182,9 +276,9 @@ function ECSCFOverview({ s }: { s: ECSCFStatus }) {
           ))}
         </tbody>
       </table>
+      </Panel>
       {s.heartbeat.length > 0 && (
-        <>
-          <h2>Heartbeat (OPTIONS)</h2>
+        <Panel title="Heartbeat (OPTIONS)" wide>
           <table>
             <thead>
               <tr>
@@ -205,8 +299,10 @@ function ECSCFOverview({ s }: { s: ECSCFStatus }) {
               ))}
             </tbody>
           </table>
-        </>
+        </Panel>
       )}
+      <LiveLog />
+      <Rows rows={rows} />
     </>
   );
 }
@@ -373,7 +469,7 @@ function Users({ allowDeregister }: { allowDeregister: boolean }) {
   );
 }
 
-function Overview({ s }: { s: Status }) {
+function Overview({ s, rates }: { s: Status; rates: number[] }) {
   const rows: [string, string | number][] = [
     ["Version", s.version],
     ["Started", new Date(s.started_at).toLocaleString()],
@@ -411,7 +507,35 @@ function Overview({ s }: { s: Status }) {
     ...s.rtpengine.servers.flatMap((r) => r.codecs.map((c): [string, string] => [`rtpengine ${r.address} ${c.name}`, c.state])),
     ...s.diameter.map((d): [string, string] => [`Diameter ${d.name} (${d.transport})`, d.state]),
   ];
-  return <Rows rows={rows} />;
+  const near: Neighbour[] = [
+    ...s.rtpengine.servers.map(
+      (r): Neighbour => ({ name: "rtpengine", detail: r.address, state: r.state, tone: r.state === "up" ? "ok" : r.state === "down" ? "bad" : "idle" }),
+    ),
+    ...(s.rx.enabled ? peers(s.diameter) : []),
+  ];
+  return (
+    <>
+      <PageHead title="P-CSCF overview" sub={`${s.sip_listen} · up ${since(s.started_at)}`} />
+      <div className="tiles">
+        <Tile label="Registered phones" value={fmt(s.registrations)} note={`${fmt(s.discarded)} requests from unregistered sources`} />
+        <Tile label="Calls and subscriptions" value={fmt(s.dialogs)} note={s.rx.enabled ? `${fmt(s.rx.sessions)} Rx sessions` : "Rx off"} />
+        <Tile
+          label="IPsec sessions"
+          value={s.ipsec_enabled ? fmt(s.ipsec_sets) : "off"}
+          note={s.ipsec_enabled ? `of ${fmt(s.registrations)} phones` : "ipsec.enabled is false"}
+        />
+        <Tile
+          label="Flood bans"
+          value={fmt(s.flood.bans)}
+          tone={s.flood.bans > 0 ? "bad" : undefined}
+          note={`${fmt(s.flood.dropped)} requests dropped`}
+        />
+      </div>
+      <Health rates={rates} neighbours={near} empty="rtpengine and Rx are off." />
+      <LiveLog />
+      <Rows rows={rows} />
+    </>
+  );
 }
 
 async function getPhones(): Promise<Phone[]> {
@@ -452,7 +576,7 @@ function Phones() {
               <td>{p.model || "–"}</td>
               <td>{p.address}</td>
               <td>
-                <span className={p.ipsec ? "on" : "off"}>{p.ipsec ? "Yes" : "No"}</span>
+                <Pill tone={p.ipsec ? "ok" : "idle"}>{p.ipsec ? "Yes" : "No"}</Pill>
               </td>
               <td>{p.ipsec_session?.integrity ?? "–"}</td>
               <td>{p.ipsec_session?.encryption ?? "–"}</td>
@@ -526,10 +650,10 @@ function Calls() {
               <td>{c.answered ? duration(now + skew - Date.parse(c.answered)) : "–"}</td>
               <td>{codec(c)}</td>
               <td>
-                <span className={c.transcoded ? "on" : "off"}>{c.transcoded ? "Yes" : "No"}</span>
+                <Pill tone={c.transcoded ? "warn" : "idle"}>{c.transcoded ? "Yes" : "No"}</Pill>
               </td>
               <td>
-                <span className={c.rtpengine ? "on" : "off"}>{c.rtpengine ? "Yes" : "No"}</span>
+                <Pill tone={c.rtpengine ? "ok" : "idle"}>{c.rtpengine ? "Yes" : "No"}</Pill>
               </td>
             </tr>
           ))}
@@ -574,7 +698,7 @@ function Logs() {
               <tr key={`${l.time}-${data.length - i}`}>
                 <td>{new Date(l.time).toLocaleTimeString()}</td>
                 <td>
-                  <span className={`level ${l.level.toLowerCase().replace(/[^a-z].*/, "")}`}>{l.level}</span>
+                  <span className={`level ${levelClass(l.level)}`}>{l.level}</span>
                 </td>
                 <td>{l.message}</td>
                 <td>
@@ -594,52 +718,69 @@ function Logs() {
 }
 
 function App() {
-  const { data, error } = useStatus();
-  return (
+  const { data, error, dataUpdatedAt } = useStatus();
+  // Kept here, above the pages, so that the traffic history survives moving
+  // between pages (it is still lost on a reload: the server keeps none).
+  const rates = useRate(data ? sipTotal(data) : undefined, dataUpdatedAt);
+  const role = data ? roleNames[data.role] : "IMS";
+  const pages = data
+    ? [
+        { to: "/", label: "Overview" },
+        ...(data.role === "pcscf"
+          ? [
+              { to: "/phones", label: "Phones" },
+              { to: "/calls", label: "Calls" },
+            ]
+          : []),
+        ...(data.role === "scscf" ? [{ to: "/users", label: "Users" }] : []),
+        ...(data.role === "ecscf" ? [{ to: "/calls", label: "Emergency calls" }] : []),
+        { to: "/settings", label: "Settings" },
+        { to: "/logs", label: "Logs" },
+      ]
+    : [];
+  const page = (title: string, el: ReactNode) => (
     <>
-      <header>
-        <strong>VectorCore {data ? roleNames[data.role] : "IMS"}</strong>
-        {data && (
-          <nav>
-            <NavLink to="/">Overview</NavLink>
-            {data.role === "pcscf" && <NavLink to="/phones">Phones</NavLink>}
-            {data.role === "pcscf" && <NavLink to="/calls">Calls</NavLink>}
-            {data.role === "scscf" && <NavLink to="/users">Users</NavLink>}
-            {data.role === "ecscf" && <NavLink to="/calls">Calls</NavLink>}
-            <NavLink to="/settings">Settings</NavLink>
-            <NavLink to="/logs">Logs</NavLink>
-          </nav>
-        )}
-      </header>
-      <main>
-        {error && <p role="alert">Cannot reach the server: {error.message}</p>}
-        {data && (
-          <Routes>
-            <Route
-              path="/"
-              element={
-                data.role === "icscf" ? (
-                  <ICSCFOverview s={data} />
-                ) : data.role === "scscf" ? (
-                  <SCSCFOverview s={data} />
-                ) : data.role === "ecscf" ? (
-                  <ECSCFOverview s={data} />
-                ) : (
-                  <Overview s={data} />
-                )
-              }
-            />
-            {data.role === "scscf" && <Route path="/users" element={<Users allowDeregister={data.admin_deregister} />} />}
-            {data.role === "pcscf" && <Route path="/phones" element={<Phones />} />}
-            {data.role === "pcscf" && <Route path="/calls" element={<Calls />} />}
-            {data.role === "ecscf" && <Route path="/calls" element={<EmergencyCalls allowRelease={data.admin_release} />} />}
-            <Route path="/settings" element={<Settings />} />
-            <Route path="/logs" element={<Logs />} />
-            <Route path="*" element={<p>Page not found.</p>} />
-          </Routes>
-        )}
-      </main>
+      <PageHead title={title} />
+      {el}
     </>
+  );
+  return (
+    <Shell
+      role={role}
+      host={data?.sip_listen}
+      version={data ? `${data.version} · built ${data.build_date}` : undefined}
+      pages={pages}
+      live={error ? false : data ? true : undefined}
+    >
+      {error && <p role="alert">Cannot reach the server: {error.message}</p>}
+      {data && (
+        <Routes>
+          <Route
+            path="/"
+            element={
+              data.role === "icscf" ? (
+                <ICSCFOverview s={data} rates={rates} />
+              ) : data.role === "scscf" ? (
+                <SCSCFOverview s={data} rates={rates} />
+              ) : data.role === "ecscf" ? (
+                <ECSCFOverview s={data} rates={rates} />
+              ) : (
+                <Overview s={data} rates={rates} />
+              )
+            }
+          />
+          {data.role === "scscf" && <Route path="/users" element={page("Users", <Users allowDeregister={data.admin_deregister} />)} />}
+          {data.role === "pcscf" && <Route path="/phones" element={page("Phones", <Phones />)} />}
+          {data.role === "pcscf" && <Route path="/calls" element={page("Calls", <Calls />)} />}
+          {data.role === "ecscf" && (
+            <Route path="/calls" element={page("Emergency calls", <EmergencyCalls allowRelease={data.admin_release} />)} />
+          )}
+          <Route path="/settings" element={page("Settings", <Settings />)} />
+          <Route path="/logs" element={page("Logs", <Logs />)} />
+          <Route path="*" element={<p>Page not found.</p>} />
+        </Routes>
+      )}
+    </Shell>
   );
 }
 
