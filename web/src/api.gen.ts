@@ -75,6 +75,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get API v1 settings
+         * @description The configuration file: every setting, the file's comments, which settings are put in use only by a restart, and which cannot be changed here (api).
+         */
+        get: operations["get-api-v1-settings"];
+        /**
+         * Put API v1 settings
+         * @description Checks and saves the whole configuration file (the old one is kept as <file>.bak), then re-reads it and puts in use what can be without a restart. Settings under api cannot be changed.
+         */
+        put: operations["put-api-v1-settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/status": {
         parameters: {
             query?: never;
@@ -179,6 +203,10 @@ export interface components {
              */
             type: string;
         };
+        Field: {
+            name: string;
+            schema: components["schemas"]["Schema"];
+        };
         FloodStatus: {
             banned: components["schemas"]["BannedSource"][];
             /**
@@ -269,6 +297,21 @@ export interface components {
             failed: number;
             servers: components["schemas"]["RTPEngineServer"][];
         };
+        Result: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/Result.json
+             */
+            readonly $schema?: string;
+            /** @description Why the settings in the file could not be put in use; the old ones still are. */
+            apply_error?: string;
+            /** @description Settings put in use now. */
+            changed: string[];
+            /** @description Settings in the file not in use until a restart. */
+            pending: string[];
+            version: string;
+        };
         RxStatus: {
             /** Format: int64 */
             aborts: number;
@@ -302,6 +345,26 @@ export interface components {
             /** Format: int64 */
             udp_messages: number;
         };
+        Schema: {
+            elem?: components["schemas"]["Schema"];
+            enum?: string[] | null;
+            fields?: components["schemas"]["Field"][] | null;
+            /** @enum {string} */
+            kind: "object" | "map" | "list" | "bool" | "int" | "uint" | "float" | "string" | "duration";
+            optional?: boolean;
+        };
+        SettingsInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/SettingsInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Every setting of the file, as GET /settings gives it. */
+            value: unknown;
+            /** @description The version GET /settings gave: the file must not have changed since. */
+            version: string;
+        };
         Status: {
             /**
              * Format: uri
@@ -329,6 +392,34 @@ export interface components {
             sip_listen: string;
             /** Format: date-time */
             started_at: string;
+            version: string;
+        };
+        View: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/View.json
+             */
+            readonly $schema?: string;
+            /** @description Why the file's settings are not all in use. */
+            apply_error?: string;
+            /** @description The file's comments, by setting path (a.b.0.c); "" is the comment at the top of the file. */
+            comments: {
+                [key: string]: string;
+            };
+            /** @description Paths shown but not changed here. */
+            locked: string[];
+            /** @description The configuration file. */
+            path: string;
+            /** @description Settings in the file not in use until a restart. */
+            pending: string[];
+            /** @description Paths that are put in use only by a restart. */
+            restart: string[];
+            /** @description The settings the file may hold, from the program. */
+            schema: components["schemas"]["Schema"];
+            /** @description The settings in the file. */
+            value: unknown;
+            /** @description Names this content of the file; Save must give it back. */
             version: string;
         };
     };
@@ -443,6 +534,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Phone"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-api-v1-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["View"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "put-api-v1-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingsInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Result"];
                 };
             };
             /** @description Error */

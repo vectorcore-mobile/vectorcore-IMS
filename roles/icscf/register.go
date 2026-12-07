@@ -108,7 +108,7 @@ func (i *ICSCF) register(req *proxy.Request, trusted bool) proxy.Decision {
 		h.RequestURI = ruri.String()
 		// TS 24.229 §5.3.1.3 NOTE 2 — a local timer, shorter than timer F,
 		// may decide that the S-CSCF did not answer.
-		h.Timeout = i.set.RegisterTimeout
+		h.Timeout = i.cfg().RegisterTimeout
 		hops = append(hops, h)
 	}
 	i.log.Info("REGISTER", "public", public, "type", typ, "result", a.Result.String(), "scscf", targets)
@@ -130,13 +130,13 @@ func (i *ICSCF) register(req *proxy.Request, trusted bool) proxy.Decision {
 func (i *ICSCF) mayReselect(m *sip.Message) bool {
 	auth := m.Get("Authorization")
 	if auth == "" {
-		return i.set.Restoration
+		return i.cfg().Restoration
 	}
 	switch ip := sip.DigestGet(auth, "integrity-protected"); {
 	case ip == "", strings.EqualFold(ip, "no"):
 		return true
 	default:
-		return i.set.Restoration
+		return i.cfg().Restoration
 	}
 }
 

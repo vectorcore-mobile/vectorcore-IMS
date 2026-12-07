@@ -56,13 +56,13 @@ func (e *ECSCF) Beats() []Beat {
 // in URN order so the list is stable.
 func (e *ECSCF) beatURIs() []string {
 	var urns []string
-	for u := range e.set.Routes {
+	for u := range e.cfg().Routes {
 		urns = append(urns, u)
 	}
 	slices.Sort(urns)
 	var out []string
 	for _, urn := range urns {
-		for _, t := range e.set.Routes[urn] {
+		for _, t := range e.cfg().Routes[urn] {
 			first := t.PSAP
 			switch {
 			case t.BGCF != "":
@@ -81,7 +81,7 @@ func (e *ECSCF) beatURIs() []string {
 // Start sends the heartbeat until ctx ends. It does nothing with
 // emergency.heartbeat 0s or before Attach.
 func (e *ECSCF) Start(ctx context.Context) {
-	if e.set.Heartbeat <= 0 || e.layer == nil {
+	if e.cfg().Heartbeat <= 0 || e.layer == nil {
 		return
 	}
 	e.mu.Lock()
@@ -90,7 +90,7 @@ func (e *ECSCF) Start(ctx context.Context) {
 	}
 	e.mu.Unlock()
 	go func() {
-		t := time.NewTicker(e.set.Heartbeat)
+		t := time.NewTicker(e.cfg().Heartbeat)
 		defer t.Stop()
 		for {
 			for _, u := range e.beatURIs() {
@@ -117,9 +117,9 @@ func (e *ECSCF) optionsTo(hop string) *sip.Message {
 	u.Params.Del("lr")
 	m := &sip.Message{Method: "OPTIONS", RequestURI: u.String()}
 	m.Add("Max-Forwards", "70")
-	m.Add("From", "<sip:"+e.set.Host+">;tag="+sip.NewTag())
+	m.Add("From", "<sip:"+e.cfg().Host+">;tag="+sip.NewTag())
 	m.Add("To", "<"+u.String()+">")
-	m.Add("Call-ID", newICID()+"@"+e.set.Host)
+	m.Add("Call-ID", newICID()+"@"+e.cfg().Host)
 	m.Add("CSeq", strconv.FormatUint(uint64(beatSeq.Add(1)), 10)+" OPTIONS")
 	// §11.1 — Accept is included so the answer is about what we can take.
 	m.Add("Accept", "application/sdp")
@@ -136,9 +136,12 @@ func (e *ECSCF) beat(hop string) {
 	}
 	dests := e.dests(m)
 	e.mu.Lock()
-	if b := e.beats[hop]; b != nil {
-		b.LastSent = time.Now()
+	b := e.beats[hop]
+	if b == nil { // a route added since start
+		b = &Beat{URI: hop}
+		e.beats[hop] = b
 	}
+	b.LastSent = time.Now()
 	e.mu.Unlock()
 	var send func(rest []transport.Dest)
 	send = func(rest []transport.Dest) {
@@ -148,7 +151,7 @@ func (e *ECSCF) beat(hop string) {
 		}
 		out := m.Clone()
 		out.Prepend("Via", e.layer.Via(rest[0], sip.NewBranch()).String())
-		_, err := e.layer.Send(out, rest[0], e.set.Timers, txn.Callbacks{
+		_, err := e.layer.Send(out, rest[0], e.cfg().Timers, txn.Callbacks{
 			Response: func(r *sip.Message) {
 				switch {
 				case r.StatusCode == 503 && len(rest) > 1:

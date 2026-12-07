@@ -109,9 +109,9 @@ func (p *PCSCF) keepAlive(r *sip.Message, w place, network string) {
 	if val, ok := v.Params.Get("keep"); !ok || val != "" {
 		return // not asked for, or already answered
 	}
-	every := p.set.KeepUDP
+	every := p.cfg().KeepUDP
 	if network != "udp" {
-		every = p.set.KeepTCP
+		every = p.cfg().KeepTCP
 	}
 	v.Params.Set("keep", strconv.Itoa(int(every/time.Second)))
 	r.SetTopVia(&v)

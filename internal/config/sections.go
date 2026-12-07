@@ -23,7 +23,7 @@ const MaxRecent = 1000
 
 // Log is the "log" section.
 type Log struct {
-	Level  string  `yaml:"level"`
+	Level  string  `yaml:"level" enum:"debug,info,warn,error"`
 	File   *string `yaml:"file"`   // "" for none
 	Recent int     `yaml:"recent"` // records kept for the web UI
 }
@@ -119,7 +119,7 @@ type DiameterPeer struct {
 	Name      string `yaml:"name"`
 	FQDN      string `yaml:"fqdn"`
 	Address   string `yaml:"address"`
-	Transport string `yaml:"transport"`
+	Transport string `yaml:"transport" enum:"tcp,sctp"`
 }
 
 // Diameter is the "diameter" section.
@@ -127,7 +127,7 @@ type Diameter struct {
 	LocalFQDN         string         `yaml:"local_fqdn"`
 	LocalRealm        string         `yaml:"local_realm"`
 	DestinationRealm  string         `yaml:"destination_realm"`
-	Policy            string         `yaml:"policy"`
+	Policy            string         `yaml:"policy" enum:"backup,round_robin"`
 	Peers             []DiameterPeer `yaml:"peers"`
 	DialTimeout       Duration       `yaml:"dial_timeout"`
 	CapabilityTimeout Duration       `yaml:"capability_timeout"`
@@ -190,3 +190,10 @@ func (a API) Validate() error {
 	}
 	return errors.Join(errs...)
 }
+
+// CommonRestart lists the settings of the common sections that are put in
+// use only at start: sockets, transaction limits, log file, Diameter peers.
+// sip.trace and log.level are not among them.
+var CommonRestart = []string{"log.file", "log.recent", "shutdown_timeout", "sip.listen", "sip.max_message_bytes",
+	"sip.max_tcp_connections", "sip.tcp_idle_timeout", "sip.tcp_connect_timeout", "sip.tcp_write_timeout",
+	"sip.tcp_queue", "transactions", "diameter", "api"}

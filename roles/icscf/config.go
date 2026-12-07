@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"time"
 
 	"vectorcore-ims/internal/config"
@@ -15,6 +16,10 @@ import (
 	"vectorcore-ims/internal/sip"
 	"vectorcore-ims/internal/txn"
 )
+
+// RestartPaths are the settings put in use only at start (the rest apply when
+// the file is saved or re-read).
+var RestartPaths = append(slices.Clone(config.CommonRestart), "ims.host", "ims.dns_server", "ims.dns_timeout", "cx")
 
 // productName is the Diameter Product-Name.
 const productName = "VectorCore I-CSCF"
@@ -74,6 +79,15 @@ func (c *Config) Settings() (Settings, error) {
 		s.SCSCF = append(s.SCSCF, SCSCF{URI: x.URI, Capabilities: x.Capabilities})
 	}
 	return s, s.Validate()
+}
+
+// ApplyConfig puts the settings of a re-read file in use.
+func (i *ICSCF) ApplyConfig(c *Config) error {
+	set, err := c.Settings()
+	if err != nil {
+		return err
+	}
+	return i.Apply(set)
 }
 
 // CxConfig returns the Cx client settings.

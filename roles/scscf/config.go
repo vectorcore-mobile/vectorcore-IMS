@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"time"
 
 	"vectorcore-ims/internal/config"
@@ -50,12 +51,27 @@ type Config struct {
 		AnswerTimeout config.Duration `yaml:"answer_timeout"`
 	} `yaml:"cx"`
 	Restoration struct {
-		Method      string          `yaml:"method"`
+		Method      string          `yaml:"method" enum:"none,hss,pcrf"`
 		Timeout     config.Duration `yaml:"pcscf_timeout"`
 		Alternative string          `yaml:"alternative_pcscf"`
 	} `yaml:"restoration"`
 	Diameter config.Diameter `yaml:"diameter"`
 	API      config.API      `yaml:"api"`
+}
+
+// RestartPaths are the settings put in use only at start (the rest apply when
+// the file is saved or re-read): our name and realm, DNS, Cx and P-CSCF
+// restoration.
+var RestartPaths = append(slices.Clone(config.CommonRestart), "ims.name", "ims.realm", "ims.dns_server",
+	"ims.dns_timeout", "cx", "restoration")
+
+// ApplyConfig puts the settings of a re-read file in use.
+func (s *SCSCF) ApplyConfig(c *Config) error {
+	set, err := c.Settings()
+	if err != nil {
+		return err
+	}
+	return s.Apply(set)
 }
 
 // Settings returns the S-CSCF settings, or an error for a bad value.

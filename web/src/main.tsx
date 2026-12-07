@@ -6,6 +6,7 @@ import type { components } from "./api.gen";
 import type { components as icscf } from "./icscf.gen";
 import type { components as scscf } from "./scscf.gen";
 import type { components as ecscf } from "./ecscf.gen";
+import { Settings } from "./settings";
 import "./style.css";
 
 type Status = components["schemas"]["Status"];
@@ -605,6 +606,7 @@ function App() {
             {data.role === "pcscf" && <NavLink to="/calls">Calls</NavLink>}
             {data.role === "scscf" && <NavLink to="/users">Users</NavLink>}
             {data.role === "ecscf" && <NavLink to="/calls">Calls</NavLink>}
+            <NavLink to="/settings">Settings</NavLink>
             <NavLink to="/logs">Logs</NavLink>
           </nav>
         )}
@@ -631,6 +633,7 @@ function App() {
             {data.role === "pcscf" && <Route path="/phones" element={<Phones />} />}
             {data.role === "pcscf" && <Route path="/calls" element={<Calls />} />}
             {data.role === "ecscf" && <Route path="/calls" element={<EmergencyCalls allowRelease={data.admin_release} />} />}
+            <Route path="/settings" element={<Settings />} />
             <Route path="/logs" element={<Logs />} />
             <Route path="*" element={<p>Page not found.</p>} />
           </Routes>

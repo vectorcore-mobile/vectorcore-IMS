@@ -12,7 +12,7 @@ import "vectorcore-ims/internal/rx"
 // OPEN: TS 29.214 A.4 speaks of the initial REGISTER. After a failed request or
 // a lost bearer we ask again at the next REGISTER; is that intended?
 func (p *PCSCF) watchSignalling(reg *registration) {
-	if p.rx == nil || !p.set.RxRegistration {
+	if p.rx == nil || !p.cfg().RxRegistration {
 		return
 	}
 	p.store.mu.Lock()

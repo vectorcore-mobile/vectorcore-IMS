@@ -75,11 +75,15 @@ func run(path string, debug bool) error {
 	if !debug {
 		fmt.Println("Starting VectorCore E-CSCF")
 	}
-	var cfg ecscf.Config
-	if err := config.Load(path, &cfg); err != nil {
+	settings := config.NewManager(config.ManagerOptions{Path: path, New: func() config.File { return &ecscf.Config{} },
+		Locked: []string{"api"}, Restart: ecscf.RestartPaths})
+	file, err := settings.Load()
+	if err != nil {
 		return err
 	}
-	level := cfg.Log.LevelValue()
+	cfg := *file.(*ecscf.Config)
+	level := new(slog.LevelVar)
+	level.Set(cfg.Log.LevelValue())
 	recent := logs.NewRing(cfg.Log.Recent)
 	handlers := []slog.Handler{recent.Handler(level)}
 	if debug {
@@ -94,6 +98,7 @@ func run(path string, debug bool) error {
 		handlers = append(handlers, slog.NewJSONHandler(f, &slog.HandlerOptions{Level: level}))
 	}
 	log := slog.New(slog.NewMultiHandler(handlers...))
+	settings.SetLog(log)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -113,7 +118,8 @@ func run(path string, debug bool) error {
 	if err != nil {
 		return err
 	}
-	wire := &siplog.SIPLog{Log: log, Trace: *cfg.SIP.Trace, Out: sipServer}
+	wire := &siplog.SIPLog{Log: log, Out: sipServer}
+	wire.Trace.Store(*cfg.SIP.Trace)
 	timers := cfg.Transactions.Timers()
 	layer, err := txn.New(txn.Config{SentBy: sipServer.Addr(), MaxTransactions: cfg.Transactions.Max,
 		ServerTimers: func(transport.Source) txn.Timers { return timers }}, wire, px, log)
@@ -128,6 +134,16 @@ func run(path string, debug bool) error {
 	wire.Next = layer
 	sipServer.Start(wire)
 	core.Start(ctx)
+	settings.OnApply(func(f config.File) error {
+		c := f.(*ecscf.Config)
+		if err := core.ApplyConfig(c); err != nil {
+			return err
+		}
+		level.Set(c.Log.LevelValue())
+		wire.Trace.Store(*c.SIP.Trace)
+		return nil
+	})
+	settings.ReloadOnHUP(ctx)
 
 	data, err := core.ServeData(cfg.API.Limits())
 	stopAll := func(s *mgmt.Server) {
@@ -145,7 +161,7 @@ func run(path string, debug bool) error {
 		stopAll(nil)
 		return err
 	}
-	role := api.ECSCF{Version: version, BuildDate: buildDate, StartedAt: time.Now(), SIP: sipServer, Core: core, Logs: recent}
+	role := api.ECSCF{Version: version, BuildDate: buildDate, StartedAt: time.Now(), SIP: sipServer, Core: core, Logs: recent, Settings: settings}
 	h, _ := mgmt.New(mgmt.Options{Title: "VectorCore E-CSCF", Version: version, UI: web.Files(), Metrics: role.Metrics, Register: role.Register})
 	srv, err := mgmt.Start(cfg.API.Listen, h, cfg.API.Limits(), log)
 	if err != nil {

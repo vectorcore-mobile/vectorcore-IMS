@@ -166,7 +166,7 @@ func (p *PCSCF) emergencyRoute(m *sip.Message, dec proxy.Decision, keep bool) pr
 		rest, _ = m.List("Route")
 	}
 	m.Del("Route")
-	for _, v := range p.set.Emergency.ECSCF {
+	for _, v := range p.cfg().Emergency.ECSCF {
 		u, _ := sip.ParseURI(v) // checked by Validate
 		for _, h := range p.resolve(u) {
 			h.Route = append([]string{"<" + v + ">"}, rest...)
@@ -200,7 +200,7 @@ func (p *PCSCF) emergencyAnswers(reg *registration, urn string, phoneSentURN boo
 
 // alternative makes r the 380 (Alternative Service) of §5.2.10.5.
 func (p *PCSCF) alternative(r *sip.Message, reg *registration, urn string) {
-	e := p.set.Emergency
+	e := p.cfg().Emergency
 	r.StatusCode, r.Reason = 380, reasonAlternativ
 	var keep []sip.Header
 	for _, h := range r.Headers {
@@ -252,7 +252,7 @@ func secondIdentity(m *sip.Message, ids []sip.NameAddr) {
 // priority adds our Resource-Priority value (§5.2.10.4 3)). Values in the esnet
 // namespace from the phone are removed: the phone is not trusted to set them.
 func (p *PCSCF) priority(m *sip.Message) {
-	v := p.set.Emergency.ResourcePriority
+	v := p.cfg().Emergency.ResourcePriority
 	if v == "" {
 		return
 	}
@@ -268,7 +268,7 @@ func (p *PCSCF) priority(m *sip.Message) {
 
 // pathURI is our URI in the Path of a registration (§5.2.2.1 1)).
 func (p *PCSCF) pathURI(token string) string {
-	return fmt.Sprintf("sip:%s@%s:%d;lr;ob", token, p.set.Host, p.set.Addr.Port())
+	return fmt.Sprintf("sip:%s@%s:%d;lr;ob", token, p.cfg().Host, p.cfg().Addr.Port())
 }
 
 // limitGuest ends a guest's call after Emergency.GuestLimit, with the release
@@ -278,14 +278,14 @@ func (p *PCSCF) pathURI(token string) string {
 // OPEN: §5.2.8.1.2 gives Reason values only for its own triggers; release uses
 // "SIP;cause=503" here too.
 func (p *PCSCF) limitGuest(d *dialog) {
-	d.limit = time.AfterFunc(p.set.Emergency.GuestLimit, func() {
+	d.limit = time.AfterFunc(p.cfg().Emergency.GuestLimit, func() {
 		p.store.mu.Lock()
 		gone := d.removed
 		p.store.mu.Unlock()
 		if gone {
 			return
 		}
-		p.log.Warn("emergency call from an unregistered phone reached its time limit", "call_id", d.callID, "limit", p.set.Emergency.GuestLimit)
+		p.log.Warn("emergency call from an unregistered phone reached its time limit", "call_id", d.callID, "limit", p.cfg().Emergency.GuestLimit)
 		p.release(d)
 	})
 }

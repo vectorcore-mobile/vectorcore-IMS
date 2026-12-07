@@ -221,9 +221,9 @@ func (p *PCSCF) refused(d *dialog, err error) bool {
 		// with it?
 		return true
 	case errors.Is(err, rx.ErrNoAnswer) && d.emergency != "":
-		return p.set.Emergency.RxNoAnswer == rxReject
+		return p.cfg().Emergency.RxNoAnswer == rxReject
 	case errors.Is(err, rx.ErrNoAnswer):
-		return p.set.RxNoAnswer == rxReject
+		return p.cfg().RxNoAnswer == rxReject
 	}
 	return false
 }
@@ -361,7 +361,7 @@ func (p *PCSCF) mediaLost(d *dialog, cause uint32) {
 	}
 	p.log.Warn("media resources lost", "call_id", d.callID, "cause", cause)
 	// TS 24.229 §5.2.8.1.1, §5.2.8.1.2 — an operator defined time.
-	d.lost = time.AfterFunc(p.set.RxReleaseWait, func() { p.release(d) })
+	d.lost = time.AfterFunc(p.cfg().RxReleaseWait, func() { p.release(d) })
 }
 
 // release ends a call from here (TS 24.229 §5.2.8.1).

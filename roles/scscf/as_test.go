@@ -266,7 +266,7 @@ func must(v []string, _ error) []string { return v }
 func TestASPolicyOff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
-		r.s.set.RecordRouteAS, r.s.set.ServedUserParams = false, false
+		r.s.cfg().RecordRouteAS, r.s.cfg().ServedUserParams = false, false
 		r.h.data = asProfile("0")
 		sr := r.registered("c1", ue).Get("Service-Route")
 		r.requests()

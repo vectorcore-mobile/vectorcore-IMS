@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,7 +38,7 @@ type Config struct {
 		ICSCFURI       string          `yaml:"icscf_uri"`
 		ICSCF          []string        `yaml:"icscf"`
 		Core           []string        `yaml:"core"`
-		RouteMismatch  string          `yaml:"route_mismatch"`
+		RouteMismatch  string          `yaml:"route_mismatch" enum:"reject,replace"`
 		DNSServer      string          `yaml:"dns_server"`
 		DNSTimeout     config.Duration `yaml:"dns_timeout"`
 	} `yaml:"ims"`
@@ -47,7 +48,7 @@ type Config struct {
 		Enabled      *bool           `yaml:"enabled"`
 		ServerPort   uint16          `yaml:"server_port"`
 		ClientPorts  []uint16        `yaml:"client_ports"`
-		Suites       []string        `yaml:"suites"`
+		Suites       []string        `yaml:"suites" enum:"null/aes-gcm,hmac-sha-1-96/aes-cbc,aes-gmac/null,hmac-sha-1-96/null"`
 		SPIMin       uint32          `yaml:"spi_min"`
 		SPIMax       uint32          `yaml:"spi_max"`
 		RegAwaitAuth config.Duration `yaml:"reg_await_auth"`
@@ -59,7 +60,7 @@ type Config struct {
 	Rx struct {
 		Enabled       *bool            `yaml:"enabled"`
 		AnswerTimeout config.Duration  `yaml:"answer_timeout"`
-		NoAnswer      string           `yaml:"no_answer"`
+		NoAnswer      string           `yaml:"no_answer" enum:"continue,reject"`
 		ReleaseWait   *config.Duration `yaml:"release_wait"`
 		Registration  *bool            `yaml:"registration"`
 		RetryInterval config.Duration  `yaml:"retry_interval"`
@@ -73,7 +74,7 @@ type Config struct {
 		Timeout      config.Duration `yaml:"timeout"`
 		Retransmit   config.Duration `yaml:"retransmit"`
 		PingInterval config.Duration `yaml:"ping_interval"`
-		NoAnswer     string          `yaml:"no_answer"`
+		NoAnswer     string          `yaml:"no_answer" enum:"continue,reject"`
 		Transcoding  *bool           `yaml:"transcoding"`
 		Codecs       []string        `yaml:"codecs"`
 	} `yaml:"rtpengine"`
@@ -100,16 +101,33 @@ type Config struct {
 		Numbers          map[string]string `yaml:"numbers"`
 		URNs             []string          `yaml:"urns"`
 		ECSCF            []string          `yaml:"ecscf"`
-		ResourcePriority *string           `yaml:"resource_priority"`
-		RxNoAnswer       string            `yaml:"rx_no_answer"`
+		ResourcePriority *string           `yaml:"resource_priority" enum:",esnet.0,esnet.1,esnet.2,esnet.3,esnet.4"`
+		RxNoAnswer       string            `yaml:"rx_no_answer" enum:"reject,continue"`
 		Reject           struct {
 			Reason  string  `yaml:"reason"`
-			Action  *string `yaml:"action"`
+			Action  *string `yaml:"action" enum:",emergency-registration"`
 			Contact *bool   `yaml:"contact"`
 		} `yaml:"reject"`
 	} `yaml:"emergency"`
 	Diameter config.Diameter `yaml:"diameter"`
 	API      config.API      `yaml:"api"`
+}
+
+// RestartPaths are the settings put in use only at start (the rest apply when
+// the file is saved or re-read): our name, DNS, IPsec, the Rx client and
+// registration watching, and the rtpengine connection and codecs.
+var RestartPaths = append(slices.Clone(config.CommonRestart), "ims.host", "ims.dns_server", "ims.dns_timeout", "ipsec",
+	"rx.enabled", "rx.answer_timeout", "rx.registration", "rx.retry_interval", "rx.retry_for", "rx.restoration", "rx.apn",
+	"rtpengine.enabled", "rtpengine.servers", "rtpengine.timeout", "rtpengine.retransmit", "rtpengine.ping_interval",
+	"rtpengine.transcoding", "rtpengine.codecs")
+
+// ApplyConfig puts the settings of a re-read file in use.
+func (p *PCSCF) ApplyConfig(c *Config) error {
+	set, err := c.Settings()
+	if err != nil {
+		return err
+	}
+	return p.Apply(set)
 }
 
 // DiameterPeer is one DRA or PCRF to connect to.

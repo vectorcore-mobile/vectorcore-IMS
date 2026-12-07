@@ -174,7 +174,7 @@ type Counters struct {
 // SCSCF is the S-CSCF.
 type SCSCF struct {
 	Counters
-	set   Settings
+	cur   atomic.Pointer[Settings] // replaced whole by Apply
 	hss   HSS
 	dns   resolve.DNS
 	layer *txn.Layer
@@ -206,7 +206,7 @@ func New(set Settings, hss HSS, dns resolve.DNS, log *slog.Logger) (*SCSCF, erro
 		return nil, errors.New("scscf: an HSS client and a DNS client are required")
 	}
 	u, _ := sip.ParseURI(set.Name)
-	s := &SCSCF{set: set, hss: hss, dns: dns, log: log, host: u.Host, subs: map[string]*subscriber{},
+	s := &SCSCF{hss: hss, dns: dns, log: log, host: u.Host, subs: map[string]*subscriber{},
 		public: map[string]string{}, watches: map[string]*watch{}, visits: map[string]*visit{}, down: map[string][]netip.Addr{}, dialogs: map[string]*dialog{}}
 	// OPEN: §5.4.3.2 step 10 — pres:, im: and service URNs are not routed.
 	px, err := proxy.New(proxy.Config{TimerC: set.TimerC, Schemes: []string{"sip", "tel"}}, s, log)
@@ -214,7 +214,19 @@ func New(set Settings, hss HSS, dns resolve.DNS, log *slog.Logger) (*SCSCF, erro
 		return nil, err
 	}
 	s.proxy = px
-	return s, nil
+	return s, s.Apply(set)
+}
+
+func (s *SCSCF) cfg() *Settings { return s.cur.Load() }
+
+// Apply puts new settings in use, for requests that arrive from now on;
+// registrations and dialogs keep what they were set up with.
+func (s *SCSCF) Apply(set Settings) error {
+	if err := set.Validate(); err != nil {
+		return err
+	}
+	s.cur.Store(&set)
+	return nil
 }
 
 // Attach gives the S-CSCF the transaction layer it sends its own requests
@@ -227,7 +239,7 @@ func (s *SCSCF) Attach(l *txn.Layer, w txn.Sender) {
 // Request implements txn.Core. A REGISTER is answered here; the Cx queries
 // run outside the transport's goroutine.
 func (s *SCSCF) Request(tx *txn.Server) {
-	if s.set.Restoration.Method != RestoreNone {
+	if s.cfg().Restoration.Method != RestoreNone {
 		s.heardFrom(tx.Src.Remote.Addr())
 	}
 	switch {

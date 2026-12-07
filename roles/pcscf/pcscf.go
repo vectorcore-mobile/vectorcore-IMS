@@ -116,14 +116,12 @@ type PCSCF struct {
 	Discarded atomic.Uint64
 	// Flooded counts new requests dropped from banned sources; FloodBans the bans.
 	Flooded, FloodBans atomic.Uint64
-	flood              *flood.Limiter // nil when off
 
-	set   Settings
+	cur   atomic.Pointer[live] // replaced whole by Apply
 	dns   resolve.DNS
 	log   *slog.Logger
 	store *store
 	key   []byte // for Path tokens
-	core  map[netip.Addr]bool
 	layer *txn.Layer
 	proxy txn.Core
 	wire  txn.Sender
@@ -137,22 +135,48 @@ func New(set Settings, dns resolve.DNS, log *slog.Logger) (*PCSCF, error) {
 	if err := set.Validate(); err != nil {
 		return nil, err
 	}
-	p := &PCSCF{set: set, dns: dns, log: log, store: newStore(log), key: make([]byte, 32), core: map[netip.Addr]bool{}}
+	p := &PCSCF{dns: dns, log: log, store: newStore(log), key: make([]byte, 32)}
 	_, _ = rand.Read(p.key)
-	if set.Flood != nil {
-		l, err := flood.New(*set.Flood)
+	return p, p.Apply(set)
+}
+
+// live is the settings in use and what is made from them.
+type live struct {
+	set   Settings
+	core  map[netip.Addr]bool
+	flood *flood.Limiter // nil when off
+}
+
+func (p *PCSCF) cfg() *Settings { return &p.cur.Load().set }
+
+// Apply puts new settings in use, for messages that arrive from now on;
+// registrations and calls keep what they were set up with. The flood bans
+// stay while the flood limits do not change; new limits start with none.
+func (p *PCSCF) Apply(set Settings) error {
+	if err := set.Validate(); err != nil {
+		return err
+	}
+	l := &live{set: set, core: map[netip.Addr]bool{}}
+	old := p.cur.Load()
+	switch {
+	case set.Flood == nil:
+	case old != nil && old.flood != nil && old.set.Flood != nil && *old.set.Flood == *set.Flood:
+		l.flood = old.flood
+	default:
+		f, err := flood.New(*set.Flood)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		p.flood = l
+		l.flood = f
 	}
 	for _, a := range set.Core {
-		p.core[a.Unmap()] = true
+		l.core[a.Unmap()] = true
 	}
 	for _, a := range set.ICSCF {
-		p.core[a.Addr().Unmap()] = true
+		l.core[a.Addr().Unmap()] = true
 	}
-	return p, nil
+	p.cur.Store(l)
+	return nil
 }
 
 // Counts returns how many registrations and dialogs exist.
@@ -164,14 +188,16 @@ func (p *PCSCF) Attach(l *txn.Layer, px txn.Core, w txn.Sender) { p.layer, p.pro
 
 // UseRx turns Rx on. It must be called before the first message.
 func (p *PCSCF) UseRx(c *rx.Client) error {
-	if p.set.RxNoAnswer != rxContinue && p.set.RxNoAnswer != rxReject || p.set.RxReleaseWait < 0 {
+	if p.cfg().RxNoAnswer != rxContinue && p.cfg().RxNoAnswer != rxReject || p.cfg().RxReleaseWait < 0 {
 		return errors.New("rx.no_answer must be continue or reject, rx.release_wait must not be negative")
 	}
 	p.rx = c
 	return nil
 }
 
-func (p *PCSCF) fromCore(src transport.Source) bool { return p.core[src.Remote.Addr().Unmap()] }
+func (p *PCSCF) fromCore(src transport.Source) bool {
+	return p.cur.Load().core[src.Remote.Addr().Unmap()]
+}
 
 // flooded counts a new request (no To tag) from a source outside the core and
 // reports whether it must be dropped. No spec sets flood limits: local policy,
@@ -179,15 +205,16 @@ func (p *PCSCF) fromCore(src transport.Source) bool { return p.core[src.Remote.A
 // drop without an answer, and emergency requests are treated like any other.
 // ref: lab Kamailio pcscf.cfg WITH_ANTIFLOOD (pike, ipban htable; informational)
 func (p *PCSCF) flooded(src transport.Source, m *sip.Message) bool {
-	if p.flood == nil || !m.IsRequest() || tagOf(m, "To") != "" || p.fromCore(src) {
+	l := p.cur.Load()
+	if l.flood == nil || !m.IsRequest() || tagOf(m, "To") != "" || p.fromCore(src) {
 		return false
 	}
-	switch p.flood.Count(src.Remote.Addr()) {
+	switch l.flood.Count(src.Remote.Addr()) {
 	case flood.NewBan:
 		p.FloodBans.Add(1)
 		p.Flooded.Add(1)
 		p.log.Warn("too many requests: source banned; its new requests, emergency included, are dropped",
-			"remote", src.Remote.Addr(), "for", p.set.Flood.Ban.String(), "method", m.Method)
+			"remote", src.Remote.Addr(), "for", l.set.Flood.Ban.String(), "method", m.Method)
 		return true
 	case flood.StillBanned:
 		p.Flooded.Add(1)
@@ -198,10 +225,11 @@ func (p *PCSCF) flooded(src transport.Source, m *sip.Message) bool {
 
 // Banned lists the sources banned for flooding, with the end of each ban.
 func (p *PCSCF) Banned() map[netip.Addr]time.Time {
-	if p.flood == nil {
+	l := p.cur.Load()
+	if l.flood == nil {
 		return nil
 	}
-	return p.flood.Banned()
+	return l.flood.Banned()
 }
 
 // HandleSIP implements transport.Handler.
@@ -254,13 +282,13 @@ func (p *PCSCF) HandleTruncated(src transport.Source, m *sip.Message) {
 
 // Local implements proxy.Router.
 func (p *PCSCF) Local(u sip.URI) bool {
-	if u.Port != 0 && u.Port != int(p.set.Addr.Port()) && (p.sec == nil || u.Port != int(p.sec.set.ServerPort)) {
+	if u.Port != 0 && u.Port != int(p.cfg().Addr.Port()) && (p.sec == nil || u.Port != int(p.sec.set.ServerPort)) {
 		return false
 	}
 	if a, err := netip.ParseAddr(u.Host); err == nil {
-		return a == p.set.Addr.Addr()
+		return a == p.cfg().Addr.Addr()
 	}
-	return strings.EqualFold(u.Host, p.set.Host)
+	return strings.EqualFold(u.Host, p.cfg().Host)
 }
 
 // Route implements proxy.Router.
@@ -334,7 +362,7 @@ func newICID() string {
 
 // charge adds P-Charging-Vector to a request (TS 24.229 §5.2.6.3).
 func (p *PCSCF) charge(m *sip.Message, icid string) {
-	m.Set("P-Charging-Vector", "icid-value="+icid+";orig-ioi="+p.set.IOI)
+	m.Set("P-Charging-Vector", "icid-value="+icid+";orig-ioi="+p.cfg().IOI)
 }
 
 // chargeResponse adds P-Charging-Vector to a phone's response
@@ -350,7 +378,7 @@ func (p *PCSCF) chargeResponse(m *sip.Message, icid, origIOI string) {
 	if icid == "" {
 		return // RFC 7315 §5.6: icid-value is mandatory, and we were given none
 	}
-	m.Set("P-Charging-Vector", v+"term-ioi="+p.set.IOI)
+	m.Set("P-Charging-Vector", v+"term-ioi="+p.cfg().IOI)
 }
 
 // pathToken names one registration in our Path URI.
@@ -426,10 +454,10 @@ func (p *PCSCF) register(req *proxy.Request) proxy.Decision {
 		m.Set("Authorization", v)
 	}
 	token := p.pathToken(privateID, req.Src.Remote)
-	m.Prepend("Path", "<"+p.pathURI(token)+">")         // 1)
-	m.Add("Require", "path")                            // 2)
-	p.charge(m, newICID())                              // 3)
-	m.Set("P-Visited-Network-ID", p.set.VisitedNetwork) // 4)
+	m.Prepend("Path", "<"+p.pathURI(token)+">")           // 1)
+	m.Add("Require", "path")                              // 2)
+	p.charge(m, newICID())                                // 3)
+	m.Set("P-Visited-Network-ID", p.cfg().VisitedNetwork) // 4)
 	if _, sos := contact.Params.Get("sos"); sos {
 		p.priority(m) // §5.2.10.1 — an emergency registration
 	}
@@ -500,7 +528,7 @@ func (p *PCSCF) registered(reg *registration, r *sip.Message, all bool, sr *secR
 	}
 	if err != nil || !found || life == 0 {
 		if cur := p.store.source(reg.place); cur != nil && cur.token == reg.token {
-			wait := 64 * p.set.Timers.T1 // timer J, RFC 3261 §17.2.2
+			wait := 64 * p.cfg().Timers.T1 // timer J, RFC 3261 §17.2.2
 			if sr != nil && sr.set != nil && sr.set.radio {
 				wait = 64 * p.sec.set.Timers.T1
 			}
@@ -549,14 +577,14 @@ func (p *PCSCF) initialFromUE(m *sip.Message, reg *registration) proxy.Decision 
 	// TS 24.229 §5.2.10.2, §5.2.10.3, §5.2.10.4 — the Request-URI is looked at
 	// first, whatever the Route list says.
 	_, sosReg := reg.contact.Params.Get("sos")
-	urn, sos := p.set.Emergency.match(m.RequestURI, sosReg || reg.guest)
+	urn, sos := p.cfg().Emergency.match(m.RequestURI, sosReg || reg.guest)
 	phoneSentURN := strings.HasPrefix(strings.ToLower(m.RequestURI), "urn:")
 	switch {
 	case !sos && reg.guest:
 		return proxy.Decision{Reject: 403, Why: "not registered"} // HandleSIP lets only emergency requests through
 	case !sos && sosReg:
 		return proxy.Decision{Reject: 403, Why: "only emergency requests on an emergency registration"} // §5.2.10.3
-	case sos && !p.set.Emergency.Enabled:
+	case sos && !p.cfg().Emergency.Enabled:
 		// §5.2.10.5 — this network does not handle emergency requests.
 		return proxy.Decision{Reject: 380, Why: "emergency requests are not handled here",
 			OnResponse: func(r *sip.Message, _ bool) { p.alternative(r, reg, urn) }}
@@ -584,7 +612,7 @@ func (p *PCSCF) initialFromUE(m *sip.Message, reg *registration) proxy.Decision 
 		}
 		p.priority(m)
 	}
-	m.Set("P-Visited-Network-ID", p.set.VisitedNetwork) // §5.2.1 6)
+	m.Set("P-Visited-Network-ID", p.cfg().VisitedNetwork) // §5.2.1 6)
 	if p.noPCRF(m, sos) {
 		return proxy.Decision{Reject: 500, Why: "no PCRF connected"}
 	}
@@ -678,7 +706,7 @@ func (p *PCSCF) checkRoute(m *sip.Message, want []string) bool {
 	if err == nil && sameURIs(got, want) {
 		return true
 	}
-	if p.set.RouteMismatch == routeReject {
+	if p.cfg().RouteMismatch == routeReject {
 		return false
 	}
 	m.SetList("Route", bracket(want))
@@ -741,7 +769,7 @@ func (p *PCSCF) subscribed(d *dialog, r *sip.Message) {
 		return
 	}
 	if secs, err := strconv.ParseUint(r.Get("Expires"), 10, 32); err == nil {
-		p.store.expireDialog(d, time.Duration(secs)*time.Second+64*p.set.Timers.T1)
+		p.store.expireDialog(d, time.Duration(secs)*time.Second+64*p.cfg().Timers.T1)
 	}
 }
 
@@ -1006,7 +1034,7 @@ func (p *PCSCF) subsequentToUE(m *sip.Message, token string) proxy.Decision {
 }
 
 func (p *PCSCF) hop(network string, a netip.AddrPort, c *transport.Conn) proxy.Hop {
-	return proxy.Hop{Dest: transport.Dest{Network: network, Addr: a, Conn: c}, Timers: p.set.Timers}
+	return proxy.Hop{Dest: transport.Dest{Network: network, Addr: a, Conn: c}, Timers: p.cfg().Timers}
 }
 
 // ueHop sends to the phone (RFC 3261 §16.6 item 7). A contact that is not the
@@ -1018,7 +1046,7 @@ func (p *PCSCF) ueHop(reg *registration) proxy.Hop {
 	p.store.mu.Lock()
 	defer p.store.mu.Unlock()
 	if s := reg.cur; s != nil {
-		h := proxy.Hop{Dest: transport.Dest{Network: reg.network, Addr: netip.AddrPortFrom(s.ue, s.phone.PortS), From: s.ours.PortC}, Timers: p.set.Timers}
+		h := proxy.Hop{Dest: transport.Dest{Network: reg.network, Addr: netip.AddrPortFrom(s.ue, s.phone.PortS), From: s.ours.PortC}, Timers: p.cfg().Timers}
 		if s.radio {
 			h.Timers = p.sec.set.Timers
 		}
@@ -1064,11 +1092,11 @@ func (p *PCSCF) toCore(m *sip.Message, dec proxy.Decision) proxy.Decision {
 
 // icscfHops returns the I-CSCFs to try (TS 24.229 §5.2.2.1 7) NOTE 15).
 func (p *PCSCF) icscfHops() (hops []proxy.Hop) {
-	if p.set.ICSCFURI != "" {
-		u, _ := sip.ParseURI(p.set.ICSCFURI) // checked by Validate
+	if p.cfg().ICSCFURI != "" {
+		u, _ := sip.ParseURI(p.cfg().ICSCFURI) // checked by Validate
 		return p.resolve(u)
 	}
-	for _, a := range p.set.ICSCF {
+	for _, a := range p.cfg().ICSCF {
 		hops = append(hops, p.hop("udp", a, nil))
 	}
 	return hops
@@ -1076,7 +1104,7 @@ func (p *PCSCF) icscfHops() (hops []proxy.Hop) {
 
 // resolve returns the trusted addresses for a URI.
 func (p *PCSCF) resolve(u sip.URI) (hops []proxy.Hop) {
-	ctx, cancel := context.WithTimeout(context.Background(), p.set.DNSTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), p.cfg().DNSTimeout)
 	defer cancel()
 	list, err := resolve.URI(ctx, p.dns, u)
 	if err != nil {
@@ -1084,7 +1112,7 @@ func (p *PCSCF) resolve(u sip.URI) (hops []proxy.Hop) {
 	}
 	for _, a := range list {
 		// A phone must not reach other phones or itself around the S-CSCF.
-		if !p.core[a.Addr.Addr().Unmap()] {
+		if !p.cur.Load().core[a.Addr.Addr().Unmap()] {
 			p.log.Warn("next hop is not a listed core server", "addr", a.Addr)
 			continue
 		}
@@ -1109,7 +1137,7 @@ func endReason(code int) string {
 // then dropped; the 500 is the one of TS 24.229 §5.2.7.2 for a refusal.
 // Emergency calls go on (emergency.rx_no_answer).
 func (p *PCSCF) noPCRF(m *sip.Message, emergency bool) bool {
-	return m.Method == "INVITE" && p.rx != nil && !emergency && p.set.RxNoAnswer == rxReject && !p.rx.Reachable()
+	return m.Method == "INVITE" && p.rx != nil && !emergency && p.cfg().RxNoAnswer == rxReject && !p.rx.Reachable()
 }
 
 // mayBeGuest reports whether a request from a place with no registration may
@@ -1122,10 +1150,10 @@ func (p *PCSCF) mayBeGuest(w place, m *sip.Message) bool {
 // starts an emergency request (TS 24.229 §5.2.10.2): an initial request, not
 // REGISTER, ACK or CANCEL, whose Request-URI is an emergency identifier.
 func (p *PCSCF) newGuest(m *sip.Message) bool {
-	if !p.set.Emergency.Unregistered || m.Method == "REGISTER" || m.Method == "ACK" || m.Method == "CANCEL" || tagOf(m, "To") != "" {
+	if !p.cfg().Emergency.Unregistered || m.Method == "REGISTER" || m.Method == "ACK" || m.Method == "CANCEL" || tagOf(m, "To") != "" {
 		return false
 	}
-	_, ok := p.set.Emergency.match(m.RequestURI, true)
+	_, ok := p.cfg().Emergency.match(m.RequestURI, true)
 	return ok
 }
 

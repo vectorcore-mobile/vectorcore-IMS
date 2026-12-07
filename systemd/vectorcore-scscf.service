@@ -1,6 +1,7 @@
 # Example unit for the S-CSCF. Install the binary as /opt/vectorcore/bin/scscf and the
-# config as /opt/vectorcore/etc/scscf.yaml, readable by all (it holds no secrets): the
-# service runs as a user that systemd makes up at start (DynamicUser).
+# config as /opt/vectorcore/etc/scscf.yaml. The service runs as root, so that the web UI's
+# Settings page can save the file and its backup (scscf.yaml.bak) there.
+# `systemctl reload vectorcore-scscf` re-reads the file.
 [Unit]
 Description=VectorCore S-CSCF
 Documentation=https://github.com/vectorcore-mobile/vectorcore-IMS
@@ -10,12 +11,13 @@ After=network-online.target
 
 [Service]
 ExecStart=/opt/vectorcore/bin/scscf -c /opt/vectorcore/etc/scscf.yaml
-DynamicUser=yes
+ExecReload=/bin/kill -HUP $MAINPID
+User=root
 # The S-CSCF needs no privilege (its ports are above 1024).
 AmbientCapabilities=
 CapabilityBoundingSet=
 NoNewPrivileges=yes
-# For log.file: /var/log/vectorcore/scscf.log is writable; other paths are not.
+# For log.file: systemd makes /var/log/vectorcore (/var/log/vectorcore/scscf.log).
 LogsDirectory=vectorcore
 Restart=always
 RestartSec=5

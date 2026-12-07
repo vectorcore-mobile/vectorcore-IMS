@@ -193,6 +193,22 @@
         },
         "type": "object"
       },
+      "Field": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "schema": {
+            "$ref": "#/components/schemas/Schema"
+          }
+        },
+        "required": [
+          "name",
+          "schema"
+        ],
+        "type": "object"
+      },
       "FloodStatus": {
         "additionalProperties": false,
         "properties": {
@@ -487,6 +503,47 @@
         ],
         "type": "object"
       },
+      "Result": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/api/v1/schemas/Result.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "apply_error": {
+            "description": "Why the settings in the file could not be put in use; the old ones still are.",
+            "type": "string"
+          },
+          "changed": {
+            "description": "Settings put in use now.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pending": {
+            "description": "Settings in the file not in use until a restart.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "changed",
+          "pending"
+        ],
+        "type": "object"
+      },
       "RxStatus": {
         "additionalProperties": false,
         "properties": {
@@ -589,6 +646,79 @@
         ],
         "type": "object"
       },
+      "Schema": {
+        "additionalProperties": false,
+        "properties": {
+          "elem": {
+            "$ref": "#/components/schemas/Schema"
+          },
+          "enum": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/Field"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "kind": {
+            "enum": [
+              "object",
+              "map",
+              "list",
+              "bool",
+              "int",
+              "uint",
+              "float",
+              "string",
+              "duration"
+            ],
+            "type": "string"
+          },
+          "optional": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "SettingsInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/api/v1/schemas/SettingsInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "value": {
+            "description": "Every setting of the file, as GET /settings gives it."
+          },
+          "version": {
+            "description": "The version GET /settings gave: the file must not have changed since.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "value"
+        ],
+        "type": "object"
+      },
       "Status": {
         "additionalProperties": false,
         "properties": {
@@ -678,6 +808,78 @@
           "rx",
           "diameter",
           "rtpengine"
+        ],
+        "type": "object"
+      },
+      "View": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/api/v1/schemas/View.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "apply_error": {
+            "description": "Why the file's settings are not all in use.",
+            "type": "string"
+          },
+          "comments": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The file's comments, by setting path (a.b.0.c); \"\" is the comment at the top of the file.",
+            "type": "object"
+          },
+          "locked": {
+            "description": "Paths shown but not changed here.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "path": {
+            "description": "The configuration file.",
+            "type": "string"
+          },
+          "pending": {
+            "description": "Settings in the file not in use until a restart.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "restart": {
+            "description": "Paths that are put in use only by a restart.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "schema": {
+            "$ref": "#/components/schemas/Schema",
+            "description": "The settings the file may hold, from the program."
+          },
+          "value": {
+            "description": "The settings in the file."
+          },
+          "version": {
+            "description": "Names this content of the file; Save must give it back.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "version",
+          "schema",
+          "value",
+          "comments",
+          "locked",
+          "restart",
+          "pending"
         ],
         "type": "object"
       }
@@ -818,6 +1020,72 @@
           }
         },
         "summary": "List API v1 registrations"
+      }
+    },
+    "/api/v1/settings": {
+      "get": {
+        "description": "The configuration file: every setting, the file's comments, which settings are put in use only by a restart, and which cannot be changed here (api).",
+        "operationId": "get-api-v1-settings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/View"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get API v1 settings"
+      },
+      "put": {
+        "description": "Checks and saves the whole configuration file (the old one is kept as \u003cfile\u003e.bak), then re-reads it and puts in use what can be without a restart. Settings under api cannot be changed.",
+        "operationId": "put-api-v1-settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Put API v1 settings"
       }
     },
     "/api/v1/status": {

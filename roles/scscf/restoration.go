@@ -166,8 +166,8 @@ func (s *SCSCF) restore(private, public, key string) {
 			continue
 		}
 		delete(sub.regs, reg.public)
-		q := cx.AssignRequest{Public: []string{reg.public}, Private: sub.private, ServerName: s.set.Name, HaveData: true, HSS: sub.hss}
-		if s.set.Restoration.Method == RestoreHSS {
+		q := cx.AssignRequest{Public: []string{reg.public}, Private: sub.private, ServerName: s.cfg().Name, HaveData: true, HSS: sub.hss}
+		if s.cfg().Restoration.Method == RestoreHSS {
 			q.Type, q.Restoration = cx.UnregisteredUser, true
 		} else {
 			q.Type = cx.TimeoutDeregistrationStore
@@ -187,7 +187,7 @@ func (s *SCSCF) restore(private, public, key string) {
 		return
 	}
 	s.Counters.Restorations.Add(1)
-	s.log.Info("P-CSCF restoration started", "method", s.set.Restoration.Method, "public", public, "pcscf", key, "contacts", n)
+	s.log.Info("P-CSCF restoration started", "method", s.cfg().Restoration.Method, "public", public, "pcscf", key, "contacts", n)
 	s.reindex(sub)
 }
 
@@ -199,7 +199,7 @@ func (s *SCSCF) restoration(m *sip.Message, ch *chain, public, key string, ics, 
 	viaAlt := false
 	var rec func(*sip.Message, bool) (*sip.Message, proxy.Decision, bool)
 	rec = func(last *sip.Message, _ bool) (*sip.Message, proxy.Decision, bool) {
-		if s.set.Restoration.Method == RestoreHSS {
+		if s.cfg().Restoration.Method == RestoreHSS {
 			start, down := restoreFailed(last, ics)
 			if !start {
 				return nil, proxy.Decision{}, false
@@ -228,7 +228,7 @@ func (s *SCSCF) restoration(m *sip.Message, ch *chain, public, key string, ics, 
 			s.pcscfDown(key, hops)
 			var alt []proxy.Hop
 			for _, c := range contacts {
-				alt = append(alt, s.contactHops(c, []string{"<" + s.set.Restoration.Alternative + ">"})...)
+				alt = append(alt, s.contactHops(c, []string{"<" + s.cfg().Restoration.Alternative + ">"})...)
 			}
 			if len(alt) == 0 {
 				return nil, proxy.Decision{}, false

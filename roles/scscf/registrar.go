@@ -117,7 +117,7 @@ func (s *SCSCF) parseRegister(m *sip.Message) (regRequest, error) {
 	}
 	// RFC 3261 §10.2.2 — Expires applies to contacts without "expires";
 	// §10.3 step 8 — with neither, the registrar's default.
-	def := s.set.DefaultExpires
+	def := s.cfg().DefaultExpires
 	if m.Count("Expires") > 0 {
 		n, err := strconv.ParseUint(strings.TrimSpace(m.Get("Expires")), 10, 32)
 		if err != nil || m.Count("Expires") > 1 {
@@ -278,7 +278,7 @@ func (s *SCSCF) challenge(tx *txn.Server, sub *subscriber, public, auth string, 
 		s.reject(tx, 403, "algorithm "+alg+" is not supported")
 		return
 	}
-	a, err := s.hss.MultimediaAuth(cx.AuthRequest{Public: public, Private: sub.private, ServerName: s.set.Name,
+	a, err := s.hss.MultimediaAuth(cx.AuthRequest{Public: public, Private: sub.private, ServerName: s.cfg().Name,
 		Items: vectorsPerRequest, Scheme: cx.AKAScheme, Resync: resync, HSS: sub.hss})
 	// OPEN: TS 24.229 §5.4.1.2 gives no response for an MAR that fails or is
 	// not answered. 480 when unanswered (as the I-CSCF, §5.3.1.3) and 403 when
@@ -308,7 +308,7 @@ func (s *SCSCF) challenge(tx *txn.Server, sub *subscriber, public, auth string, 
 	// RFC 3310 §3.2 — nonce: base64 of RAND and AUTN.
 	c := &challenge{public: public, callID: tx.Req.Get("Call-ID"), vec: *vec,
 		nonce: base64.StdEncoding.EncodeToString(vec.RANDAUTN)}
-	c.timer = time.AfterFunc(s.set.AuthWait, func() { s.authTimeout(sub, c) })
+	c.timer = time.AfterFunc(s.cfg().AuthWait, func() { s.authTimeout(sub, c) })
 	sub.auth = c
 	s.Challenges.Add(1)
 	r := s.response(tx, 401)
@@ -316,7 +316,7 @@ func (s *SCSCF) challenge(tx *txn.Server, sub *subscriber, public, auth string, 
 	// RFC 2617 §3.2.1 — qop "auth".
 	// pcap: testdata/pcaps/volte-iphone-mo-remote-bye.pcap frame 5 (same parameters)
 	r.Set("WWW-Authenticate", fmt.Sprintf(`Digest realm="%s", nonce="%s", algorithm=%s, ck="%x", ik="%x", qop="auth"`,
-		s.set.Realm, c.nonce, akaAlgorithm, vec.CK, vec.IK))
+		s.cfg().Realm, c.nonce, akaAlgorithm, vec.CK, vec.IK))
 	tx.Respond(r)
 }
 
@@ -345,7 +345,7 @@ func (s *SCSCF) authTimeout(sub *subscriber, c *challenge) {
 
 // assign sends an SAR that answers no SIP request; failures are logged.
 func (s *SCSCF) assign(sub *subscriber, public []string, typ cx.AssignmentType) {
-	a, err := s.hss.ServerAssignment(cx.AssignRequest{Public: public, Private: sub.private, ServerName: s.set.Name,
+	a, err := s.hss.ServerAssignment(cx.AssignRequest{Public: public, Private: sub.private, ServerName: s.cfg().Name,
 		Type: typ, HaveData: true, HSS: sub.hss})
 	if err != nil || !a.Result.Success() {
 		s.log.Warn("SAR failed", "type", typ, "public", public, "result", a.Result.String(), "error", err)
@@ -435,7 +435,7 @@ func (s *SCSCF) verify(m *sip.Message, auth string, c *challenge, private string
 		return "no challenge response"
 	case get("nonce") != c.nonce:
 		return "nonce is not the challenge's"
-	case get("realm") != s.set.Realm:
+	case get("realm") != s.cfg().Realm:
 		return "realm is not the challenge's"
 	case get("qop") != "auth":
 		// RFC 2617 §3.2.2 — with qop in the challenge the client "MUST" use
@@ -461,8 +461,8 @@ func (s *SCSCF) bind(tx *txn.Server, sub *subscriber, public string, req regRequ
 	// §5.4.1.2.3 — an expiration too short: 423 with Min-Expires.
 	// RFC 3261 §10.3 step 7 — a zero expiration is not too short.
 	for _, c := range req.contacts {
-		if c.expires != 0 && c.expires < s.set.MinExpires {
-			s.reject(tx, 423, "expiration too short", "Min-Expires", secs(s.set.MinExpires))
+		if c.expires != 0 && c.expires < s.cfg().MinExpires {
+			s.reject(tx, 423, "expiration too short", "Min-Expires", secs(s.cfg().MinExpires))
 			return
 		}
 	}
@@ -472,7 +472,7 @@ func (s *SCSCF) bind(tx *txn.Server, sub *subscriber, public string, req regRequ
 	var changes []change // for the reg event NOTIFY
 	if assign {
 		a, err := s.hss.ServerAssignment(cx.AssignRequest{Public: []string{public}, Private: sub.private,
-			ServerName: s.set.Name, Type: cx.AssignRegistration, HSS: sub.hss})
+			ServerName: s.cfg().Name, Type: cx.AssignRegistration, HSS: sub.hss})
 		// OPEN: TS 24.229 §5.4.1.2.2 gives no response for an SAR that fails or
 		// is not answered. 480 and 403 as for the MAR, for now.
 		if err != nil {
@@ -558,7 +558,7 @@ func (s *SCSCF) bind(tx *txn.Server, sub *subscriber, public string, req regRequ
 		} else {
 			b.event = "refreshed"
 		}
-		life := min(c.expires, s.set.MaxExpires) // step 8 — "may reduce"
+		life := min(c.expires, s.cfg().MaxExpires) // step 8 — "may reduce"
 		granted = max(granted, life)
 		b.contact, b.path, b.callID, b.cseq, b.q, b.expires = c.addr, req.path, req.callID, req.cseq, c.q, now.Add(life)
 		if b.timer != nil {
@@ -757,7 +757,7 @@ func (r *registration) contacts(now time.Time, gone []*binding) []string {
 // TS 24.229 §5.4.1.2.2F c) A) — it marks requests as originating, and is
 // different for each registration (NOTE 2: e.g. a URI parameter).
 func (s *SCSCF) serviceRoute() string {
-	u, _ := sip.ParseURI(s.set.Name)
+	u, _ := sip.ParseURI(s.cfg().Name)
 	u.Params = append(u.Params, sip.Param{Name: "lr"}, sip.Param{Name: "orig", Value: sip.NewTag(), HasValue: true})
 	return u.String()
 }

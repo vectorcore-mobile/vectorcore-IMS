@@ -259,3 +259,30 @@ func TestHeartbeat(t *testing.T) {
 		t.Errorf("%+v", beats)
 	}
 }
+
+// Settings applied while running: a new route is used by the next request,
+// and its first hop gets a heartbeat.
+func TestApplyRoutes(t *testing.T) {
+	e := newECSCF(t, func(s *Settings) { s.Heartbeat = time.Hour })
+	f := &fakeLayer{}
+	e.layer = f
+	set := e.Settings()
+	set.Routes = map[string][]Target{"urn:service:sos": {{PSAP: "sip:198.51.100.88:5060;lr"}}}
+	if err := e.Apply(set); err != nil {
+		t.Fatal(err)
+	}
+	d := e.Route(req(t, pcscf, invite))
+	if len(d.Hops) != 1 || d.Hops[0].Dest.Addr.String() != "198.51.100.88:5060" {
+		t.Errorf("%+v", d.Hops)
+	}
+	for _, u := range e.beatURIs() {
+		e.beat(u)
+	}
+	if b := e.Beats(); len(b) != 1 || b[0].URI != "sip:198.51.100.88:5060;lr" || b[0].LastSent.IsZero() {
+		t.Errorf("%+v", b)
+	}
+	set.Routes = nil
+	if e.Apply(set) == nil {
+		t.Error("settings without urn:service:sos applied")
+	}
+}

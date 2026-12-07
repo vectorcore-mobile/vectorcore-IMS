@@ -131,7 +131,7 @@ func (e *ECSCF) dialogUp(c *callStart, r *sip.Message) {
 			d.toUE = append([]string(nil), rr[i+1:]...)
 			break
 		}
-		d.limit = time.AfterFunc(e.set.ForgetAfter, func() { e.dialogGone(d, "calls.forget_after") })
+		d.limit = time.AfterFunc(e.cfg().ForgetAfter, func() { e.dialogGone(d, "calls.forget_after") })
 		e.dialogs[key] = d
 		e.log.Info("emergency call answered", "call", d.id, "urn", d.urn, "call_id", d.callID)
 	}
@@ -249,7 +249,7 @@ func (e *ECSCF) subsequent(m *sip.Message) proxy.Decision {
 // (§5.11.2 step 10; as the S-CSCF does in §5.4.5.1.2). The call is
 // forgotten when both BYEs have a final response or have failed.
 func (e *ECSCF) Release(id string) error {
-	if !e.set.AdminRelease {
+	if !e.cfg().AdminRelease {
 		return ErrNotAllowed
 	}
 	e.mu.Lock()
@@ -336,7 +336,7 @@ func (e *ECSCF) try(m *sip.Message, dests []transport.Dest, done func()) {
 	next := func() { e.try(m, dests[1:], done) }
 	out := m.Clone()
 	out.Prepend("Via", e.layer.Via(dests[0], sip.NewBranch()).String())
-	_, err := e.layer.Send(out, dests[0], e.set.Timers, txn.Callbacks{
+	_, err := e.layer.Send(out, dests[0], e.cfg().Timers, txn.Callbacks{
 		Response: func(r *sip.Message) {
 			switch {
 			case r.StatusCode == 503:

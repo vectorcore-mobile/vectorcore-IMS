@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"vectorcore-ims/internal/config"
 	"vectorcore-ims/internal/diameter"
 	"vectorcore-ims/internal/logs"
 	"vectorcore-ims/internal/mgmt"
@@ -221,6 +222,7 @@ type PCSCF struct {
 	Diameter           *diameter.Pool
 	Relay              *rtpengine.Client // nil when rtpengine is off
 	Logs               *logs.Ring        // nil: no records shown
+	Settings           *config.Manager   // nil: GET and PUT /settings answer 503
 }
 
 func (p PCSCF) status() Status {
@@ -284,6 +286,7 @@ type BannedSource struct {
 
 // Register adds the routes.
 func (p PCSCF) Register(a huma.API) {
+	registerSettings(a, p.Settings)
 	huma.Get(a, mgmt.BasePath+"/health", func(context.Context, *struct{}) (*struct{ Body Health }, error) {
 		return &struct{ Body Health }{Health{"ok"}}, nil
 	})

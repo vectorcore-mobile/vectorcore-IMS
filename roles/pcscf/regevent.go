@@ -69,7 +69,7 @@ func (p *PCSCF) subscribe(reg *registration) {
 		p.store.mu.Unlock()
 		return
 	}
-	s := &subscription{token: "s" + sip.NewTag(), callID: sip.NewTag() + "@" + p.set.Host, localTag: sip.NewTag(),
+	s := &subscription{token: "s" + sip.NewTag(), callID: sip.NewTag() + "@" + p.cfg().Host, localTag: sip.NewTag(),
 		icid: newICID(), reg: reg}
 	// 1) a) — the default identity as a SIP URI.
 	for _, id := range reg.identities {
@@ -101,7 +101,7 @@ func (p *PCSCF) sendSubscribe(s *subscription) {
 	if s.remoteTag != "" {
 		to += ";tag=" + s.remoteTag
 	}
-	self := "sip:" + p.set.Host + ":" + strconv.Itoa(int(p.set.Addr.Port()))
+	self := "sip:" + p.cfg().Host + ":" + strconv.Itoa(int(p.cfg().Addr.Port()))
 	// 1) e) — longer than the registration.
 	life := time.Until(s.reg.until)
 	if life < 0 {
@@ -114,11 +114,11 @@ func (p *PCSCF) sendSubscribe(s *subscription) {
 		{"To", to},
 		{"Call-ID", s.callID},
 		{"CSeq", strconv.FormatUint(uint64(s.cseq), 10) + " SUBSCRIBE"},
-		{"Contact", "<sip:" + s.token + "@" + p.set.Addr.String() + ">"},
+		{"Contact", "<sip:" + s.token + "@" + p.cfg().Addr.String() + ">"},
 		{"Event", "reg"},
 		{"Accept", "application/reginfo+xml"},
 		{"Expires", strconv.Itoa(int((life + refreshBefore).Seconds()))},
-		{"P-Asserted-Identity", "<sip:" + s.reg.token + "@" + p.set.Host + ":" + strconv.Itoa(int(p.set.Addr.Port())) + ">"},
+		{"P-Asserted-Identity", "<sip:" + s.reg.token + "@" + p.cfg().Host + ":" + strconv.Itoa(int(p.cfg().Addr.Port())) + ">"},
 		{"Content-Length", "0"},
 	} {
 		m.Add(h[0], h[1])
@@ -132,7 +132,7 @@ func (p *PCSCF) sendSubscribe(s *subscription) {
 		next = s.routes[0]
 	}
 	// RFC 6665 §4.1.2.4 — timer N: a NOTIFY must follow.
-	p.arm(s, 64*p.set.Timers.T1, func() { p.endSub(s) })
+	p.arm(s, 64*p.cfg().Timers.T1, func() { p.endSub(s) })
 	p.store.mu.Unlock()
 	p.charge(m, s.icid)
 
@@ -404,7 +404,7 @@ func (p *PCSCF) apply(s *subscription, d *reginfo) (refresh bool) {
 		// §5.2.5.2 NOTE 2 — kept just long enough for the phone's own NOTIFY.
 		reg.signedOff = true
 		p.log.Info("S-CSCF reports the registration over", "reg", short(reg.token), "remote", reg.source)
-		p.store.expire(reg, 64*p.set.Timers.T1)
+		p.store.expire(reg, 64*p.cfg().Timers.T1)
 	}
 	return refresh
 }

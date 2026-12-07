@@ -114,7 +114,7 @@ type ipsec struct {
 
 // UseIPsec turns IPsec on. It must be called before the first message.
 func (p *PCSCF) UseIPsec(s IPsecSettings, k Kernel) error {
-	if err := s.Validate(p.set.Addr.Port()); err != nil {
+	if err := s.Validate(p.cfg().Addr.Port()); err != nil {
 		return err
 	}
 	p.sec = &ipsec{set: s, kernel: k, table: map[saKey]*saSet{}, pending: map[netip.Addr]*saSet{}, spis: map[uint32]bool{}}
@@ -220,7 +220,7 @@ func (p *PCSCF) secured(r *registration) bool {
 // recordRoute is our Record-Route value. With an association, the one the phone
 // sees has the protected server port (TS 24.229 §5.2.6.3.4 4), §5.2.6.4.3 4)).
 func (p *PCSCF) recordRoute(d *dialog, phone bool) string {
-	a := p.set.Addr
+	a := p.cfg().Addr
 	if phone && p.secured(d.reg) {
 		a = netip.AddrPortFrom(a.Addr(), p.sec.set.ServerPort)
 	}
@@ -249,7 +249,7 @@ func (p *PCSCF) ServerTimers(src transport.Source) txn.Timers {
 	if s := p.setFor(src); s != nil && s.radio {
 		return p.sec.set.Timers
 	}
-	return p.set.Timers
+	return p.cfg().Timers
 }
 
 // ResponseDest sends answers to protected requests under protection.
@@ -497,7 +497,7 @@ func (p *PCSCF) challenged(sr *secReg, addr netip.Addr, privateID, ckHex, ikHex 
 		delete(p.sec.spis, s.ours.SPIC)
 		return err
 	}
-	s.build(p.set.Addr.Addr(), integ, enc)
+	s.build(p.cfg().Addr.Addr(), integ, enc)
 	if err := p.sec.kernel.Add(s.sas); err != nil {
 		delete(p.sec.spis, s.ours.SPIC)
 		delete(p.sec.spis, s.ours.SPIS)

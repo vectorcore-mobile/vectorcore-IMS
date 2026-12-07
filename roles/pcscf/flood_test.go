@@ -68,3 +68,39 @@ func TestFloodOff(t *testing.T) {
 		}
 	})
 }
+
+// Settings applied while running: bans stay while the flood limits are the
+// same; new limits start with none; off drops them; other settings apply.
+func TestApplyKeepsBans(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, floodOn)
+		for i := 0; i < 4; i++ {
+			r.in(phone, "udp", request("REGISTER", phone.String()))
+		}
+		if len(r.p.Banned()) != 1 {
+			t.Fatalf("banned %v", r.p.Banned())
+		}
+		set := *r.p.cfg()
+		set.RouteMismatch = routeReplace
+		if err := r.p.Apply(set); err != nil {
+			t.Fatal(err)
+		}
+		if len(r.p.Banned()) != 1 || r.p.cfg().RouteMismatch != routeReplace {
+			t.Error("same limits: ban lost or setting not applied")
+		}
+		set.Flood = &flood.Config{Window: 2 * time.Second, Limit: 5, Ban: time.Minute}
+		_ = r.p.Apply(set)
+		if len(r.p.Banned()) != 0 {
+			t.Error("new limits kept the old bans")
+		}
+		set.Flood = nil
+		_ = r.p.Apply(set)
+		if r.p.Banned() != nil {
+			t.Error("flood off still bans")
+		}
+		set.Host = ""
+		if r.p.Apply(set) == nil || r.p.cfg().Host == "" {
+			t.Error("bad settings applied")
+		}
+	})
+}

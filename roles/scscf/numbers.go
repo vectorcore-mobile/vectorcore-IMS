@@ -174,7 +174,7 @@ var errNoRoute = errors.New("no route for the number")
 
 // translate is TS 24.229 §5.4.3.2 step 10 (and the choice of hop of step 11).
 func (s *SCSCF) translate(ctx context.Context, ruri string) (destination, error) {
-	r := s.set.Routing
+	r := s.cfg().Routing
 	u, err := sip.ParseURI(ruri)
 	if err != nil {
 		return destination{}, err
@@ -223,7 +223,7 @@ func (s *SCSCF) translate(ctx context.Context, ruri string) (destination, error)
 		return s.domain(nu.String(), nu, how+", static"), nil
 	}
 	if r.ENUMSuffix != "" {
-		lctx, cancel := context.WithTimeout(ctx, s.set.DNSTimeout)
+		lctx, cancel := context.WithTimeout(ctx, s.cfg().DNSTimeout)
 		defer cancel()
 		found, err := resolve.ENUM(lctx, s.dns, number, r.ENUMSuffix)
 		if err != nil {
@@ -241,18 +241,18 @@ func (s *SCSCF) translate(ctx context.Context, ruri string) (destination, error)
 // domain routes a SIP URI: our domain via the I-CSCF, any other by DNS
 // (step 11; RFC 3263).
 func (s *SCSCF) domain(ruri string, u sip.URI, how string) destination {
-	if s.set.Routing.home(u.Host) {
-		return destination{uri: ruri, next: s.set.Routing.ICSCF, how: how + ", home"}
+	if s.cfg().Routing.home(u.Host) {
+		return destination{uri: ruri, next: s.cfg().Routing.ICSCF, how: how + ", home"}
 	}
 	return destination{uri: ruri, how: how + ", other domain"}
 }
 
 // fallback is the default route of step 10, or errNoRoute.
 func (s *SCSCF) fallback(ruri, how string) (destination, error) {
-	if s.set.Routing.DefaultRoute == "" {
+	if s.cfg().Routing.DefaultRoute == "" {
 		return destination{how: how}, errNoRoute
 	}
-	return destination{uri: ruri, next: s.set.Routing.DefaultRoute, how: how + ", default route"}, nil
+	return destination{uri: ruri, next: s.cfg().Routing.DefaultRoute, how: how + ", default route"}, nil
 }
 
 // dialled is the number of a tel URI or user=phone user part: before any

@@ -544,7 +544,7 @@ func TestOneWayToFindICSCF(t *testing.T) {
 		"neither": func(s *Settings) { s.ICSCF = nil },
 		"not sip": func(s *Settings) { s.ICSCF, s.ICSCFURI = nil, "tel:+1" },
 	} {
-		s := newRig(t, nil).p.set
+		s := *newRig(t, nil).p.cfg()
 		change(&s)
 		if s.Validate() == nil {
 			t.Errorf("%s: accepted", name)

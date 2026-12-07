@@ -25,11 +25,11 @@ import (
 
 // Local implements proxy.Router.
 func (s *SCSCF) Local(u sip.URI) bool {
-	if !u.IsSIP() || (u.Port != 0 && u.Port != int(s.set.Addr.Port())) {
+	if !u.IsSIP() || (u.Port != 0 && u.Port != int(s.cfg().Addr.Port())) {
 		return false
 	}
 	if a, err := netip.ParseAddr(u.Host); err == nil {
-		return a.Unmap() == s.set.Addr.Addr().Unmap()
+		return a.Unmap() == s.cfg().Addr.Addr().Unmap()
 	}
 	return strings.EqualFold(u.Host, s.host)
 }
@@ -76,7 +76,7 @@ func (s *SCSCF) route(req *proxy.Request) proxy.Decision {
 // trusted reports an address inside our trust domain.
 func (s *SCSCF) trusted(a netip.Addr) bool {
 	a = a.Unmap()
-	for _, p := range s.set.Trusted {
+	for _, p := range s.cfg().Trusted {
 		if p.Contains(a) {
 			return true
 		}
@@ -92,7 +92,7 @@ func (s *SCSCF) trusted(a netip.Addr) bool {
 // temp/scscf-testing/pcscf.log, call 3071028111: 400 "Route does not match
 // the dialog"). Different entries leave nothing to merge.
 func (s *SCSCF) recordRoute(leg string) string {
-	u, _ := sip.ParseURI(s.set.Name)
+	u, _ := sip.ParseURI(s.cfg().Name)
 	u.Params = append(u.Params, sip.Param{Name: "lr"}, sip.Param{Name: "leg", Value: leg, HasValue: true})
 	return "<" + u.String() + ">"
 }
@@ -166,7 +166,7 @@ func (s *SCSCF) out(m *sip.Message, ch *chain) proxy.Decision {
 	}
 	m.RequestURI = dest.uri
 	nu, _ := sip.ParseURI(dest.uri)
-	if !s.set.Routing.home(nu.Host) || dest.next != s.set.Routing.ICSCF {
+	if !s.cfg().Routing.home(nu.Host) || dest.next != s.cfg().Routing.ICSCF {
 		// Steps 10 and 14 — leaving our network: no access network details.
 		m.Del("P-Access-Network-Info")
 		m.Set("P-Charging-Vector", withoutParams(m.Get("P-Charging-Vector"), "access-network-charging-info"))
@@ -174,7 +174,7 @@ func (s *SCSCF) out(m *sip.Message, ch *chain) proxy.Decision {
 			m.Del("P-Charging-Vector")
 		}
 	}
-	if dest.next != s.set.Routing.DefaultRoute || dest.next == "" {
+	if dest.next != s.cfg().Routing.DefaultRoute || dest.next == "" {
 		// Step 14A — not to an AS, nor to the default route ("a BGCF or any
 		// other appropriate entity").
 		m.Del("P-Served-User")
@@ -257,7 +257,7 @@ func (s *SCSCF) servedFromPAI(m *sip.Message) (served, *proxy.Decision) {
 			} else if strings.HasPrefix(c, "tel:") && !has["sip"] {
 				// Step 9 b) — "+" and the number, our home domain, user=phone.
 				num := strings.TrimPrefix(c, "tel:")
-				keep = append(keep, nameAddr(n.Display, "sip:"+num+"@"+s.set.Routing.HomeDomains[0]+";user=phone"))
+				keep = append(keep, nameAddr(n.Display, "sip:"+num+"@"+s.cfg().Routing.HomeDomains[0]+";user=phone"))
 			}
 		}
 		m.SetList("P-Asserted-Identity", keep)
@@ -405,7 +405,7 @@ func (s *SCSCF) toContacts(m *sip.Message, ch *chain) proxy.Decision {
 	if len(routes) == 0 {
 		return proxy.Decision{Reject: 480, Why: "no contact registered"} // step 10 a)
 	}
-	method := s.set.Restoration.Method
+	method := s.cfg().Restoration.Method
 	if method == RestoreHSS {
 		// Step 13E — a P-CSCF not reachable: 480 and restoration. TS 23.380
 		// §5.4.2.2.1 — it is not contacted again until it sends a request.
@@ -452,12 +452,12 @@ func (s *SCSCF) toContacts(m *sip.Message, ch *chain) proxy.Decision {
 		path := r.path
 		if method == RestorePCRF && s.isDown(r.pcscf) {
 			// Step 13G — Route set to the alternative P-CSCF only.
-			path = []string{"<" + s.set.Restoration.Alternative + ">"}
+			path = []string{"<" + s.cfg().Restoration.Alternative + ">"}
 		}
 		h := s.contactHops(r.contact, path) // step 10 b), d)
 		if method == RestoreHSS {
 			for i := range h {
-				h[i].Wait = s.set.Restoration.Wait // after step 14, b)
+				h[i].Wait = s.cfg().Restoration.Wait // after step 14, b)
 			}
 		}
 		hops = append(hops, h...)
@@ -590,7 +590,7 @@ func (s *SCSCF) hopsTo(target string, route []string, ruri string) []proxy.Hop {
 	}
 	var out []proxy.Hop
 	for _, d := range s.resolve(u) {
-		out = append(out, proxy.Hop{Dest: d, Timers: s.set.Timers, Route: route, RequestURI: ruri})
+		out = append(out, proxy.Hop{Dest: d, Timers: s.cfg().Timers, Route: route, RequestURI: ruri})
 	}
 	return out
 }

@@ -65,7 +65,7 @@ func (s *SCSCF) subscribe(tx *txn.Server) {
 	from, err2 := sip.ParseNameAddr(m.Get("From"))
 	contact, err3 := sip.ParseNameAddr(m.Get("Contact"))
 	seq, _, err4 := m.CSeq()
-	life, err5 := subscriptionLife(m, s.set.RegEventMaxExpires)
+	life, err5 := subscriptionLife(m, s.cfg().RegEventMaxExpires)
 	if err1 != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil || from.Tag() == "" || m.Get("Call-ID") == "" {
 		s.refuse(tx, 400, "bad SUBSCRIBE")
 		return
@@ -190,7 +190,7 @@ func (s *SCSCF) answerSubscribe(tx *txn.Server, w *watch, life time.Duration) {
 // contactURI is our Contact for a subscription: it identifies the dialog
 // (§5.4.2.1.1 3) "an identifier uniquely associated to the SUBSCRIBE request").
 func (s *SCSCF) contactURI(w *watch) string {
-	return "sip:" + w.token + "@" + s.host + ":" + strconv.Itoa(int(s.set.Addr.Port()))
+	return "sip:" + w.token + "@" + s.host + ":" + strconv.Itoa(int(s.cfg().Addr.Port()))
 }
 
 // refuse answers a SUBSCRIBE with an error.
@@ -560,7 +560,7 @@ func (s *SCSCF) authorized(sub *subscriber, m *sip.Message) bool {
 					}
 				}
 				for _, f := range sv.filters {
-					if s.set.TrustAS && sameEntity(f.Server.Name, pai) {
+					if s.cfg().TrustAS && sameEntity(f.Server.Name, pai) {
 						return true
 					}
 				}

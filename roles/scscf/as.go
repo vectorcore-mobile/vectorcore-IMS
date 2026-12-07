@@ -107,7 +107,7 @@ func (s *SCSCF) wasReturned(v *visit) bool {
 // For the originating case it keeps "orig", so that a request that comes back
 // after the token is forgotten is still treated as originating (§5.4.3.1).
 func (s *SCSCF) odiURI(v *visit) string {
-	u, _ := sip.ParseURI(s.set.Name)
+	u, _ := sip.ParseURI(s.cfg().Name)
 	u.Params = append(u.Params, sip.Param{Name: "lr"})
 	if v.ch.session == cx.OriginatingRegistered {
 		u.Params = append(u.Params, sip.Param{Name: "orig"})
@@ -170,7 +170,7 @@ func (s *SCSCF) toAS(m *sip.Message, ch *chain, as cx.ApplicationServer, rest fu
 	if err == nil && u.IsSIP() {
 		// Step 5 b), step 4 c) — we support P-Served-User (RFC 5502).
 		m.Set("P-Served-User", s.servedUser(ch))
-		if ch.session == cx.OriginatingRegistered && !s.set.TrustAS {
+		if ch.session == cx.OriginatingRegistered && !s.cfg().TrustAS {
 			// Step 5 c) — an AS outside the trust domain.
 			m.Set("P-Charging-Vector", withoutParams(m.Get("P-Charging-Vector"), "access-network-charging-info"))
 			if m.Get("P-Charging-Vector") == "" {
@@ -184,7 +184,7 @@ func (s *SCSCF) toAS(m *sip.Message, ch *chain, as cx.ApplicationServer, rest fu
 		routes, _ := m.List("Route")
 		route := append([]string{"<" + u.String() + ">", "<" + s.odiURI(v) + ">"}, routes...)
 		for _, d := range s.asDests(ch, as.Name, u) {
-			hops = append(hops, proxy.Hop{Dest: d, Timers: s.set.Timers, Route: route, Wait: s.set.ASWait,
+			hops = append(hops, proxy.Hop{Dest: d, Timers: s.cfg().Timers, Route: route, Wait: s.cfg().ASWait,
 				Waited: func() bool { return !s.wasReturned(v) }})
 		}
 	} else {
@@ -213,7 +213,7 @@ func (s *SCSCF) toAS(m *sip.Message, ch *chain, as cx.ApplicationServer, rest fu
 		// OPEN: the spec lets the policy use anything an iFC can match;
 		// one switch for all is built. An AS outside the trust domain and
 		// SUBSCRIBE are not decided (SUBSCRIBE as in routing.go).
-		if s.set.RecordRouteAS {
+		if s.cfg().RecordRouteAS {
 			rr = s.leg(ch)
 		}
 	}
@@ -304,7 +304,7 @@ func (s *SCSCF) asDests(ch *chain, name string, u sip.URI) []transport.Dest {
 // always "reg".
 func (s *SCSCF) servedUser(ch *chain) string {
 	v := "<" + ch.served + ">"
-	if !s.set.ServedUserParams {
+	if !s.cfg().ServedUserParams {
 		return v
 	}
 	if ch.session == cx.TerminatingRegistered {

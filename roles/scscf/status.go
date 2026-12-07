@@ -10,7 +10,7 @@ import (
 )
 
 // Settings returns the settings in use.
-func (s *SCSCF) Settings() Settings { return s.set }
+func (s *SCSCF) Settings() Settings { return *s.cfg() }
 
 // Counts returns the subscribers held and the public identities registered.
 func (s *SCSCF) Counts() (subscribers, registered int) {

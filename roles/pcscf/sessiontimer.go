@@ -27,7 +27,7 @@ type refreshAsk struct {
 // It returns nil when we ask for nothing: session timers are off, or the
 // request's Session-Expires or Min-SE cannot be read, so it goes on unchanged.
 func (p *PCSCF) askRefresh(m *sip.Message) *refreshAsk {
-	if p.set.SessionInterval == 0 || m.Method != "INVITE" && m.Method != "UPDATE" {
+	if p.cfg().SessionInterval == 0 || m.Method != "INVITE" && m.Method != "UPDATE" {
 		return nil
 	}
 	// RFC 4028 §5 — Min-SE is 90 s when absent, and never less.
@@ -43,7 +43,7 @@ func (p *PCSCF) askRefresh(m *sip.Message) *refreshAsk {
 	default:
 		return nil
 	}
-	want := max(uint32(p.set.SessionInterval/time.Second), floor)
+	want := max(uint32(p.cfg().SessionInterval/time.Second), floor)
 	var se sip.SessionExpires
 	switch m.Count("Session-Expires") {
 	case 0:

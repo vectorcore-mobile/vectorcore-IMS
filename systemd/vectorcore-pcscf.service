@@ -1,6 +1,7 @@
 # Example unit for the P-CSCF. Install the binary as /opt/vectorcore/bin/pcscf and the
-# config as /opt/vectorcore/etc/pcscf.yaml, readable by all (it holds no secrets): the
-# service runs as a user that systemd makes up at start (DynamicUser).
+# config as /opt/vectorcore/etc/pcscf.yaml. The service runs as root, so that the web UI's
+# Settings page can save the file and its backup (pcscf.yaml.bak) there.
+# `systemctl reload vectorcore-pcscf` re-reads the file.
 [Unit]
 Description=VectorCore P-CSCF
 Documentation=https://github.com/vectorcore-mobile/vectorcore-IMS
@@ -10,14 +11,15 @@ After=network-online.target
 
 [Service]
 ExecStart=/opt/vectorcore/bin/pcscf -c /opt/vectorcore/etc/pcscf.yaml
-DynamicUser=yes
+ExecReload=/bin/kill -HUP $MAINPID
+User=root
 # IPsec (ipsec.enabled: true) adds and removes kernel SAs and policies over netlink,
 # which needs CAP_NET_ADMIN. Nothing else needs a privilege. With IPsec off, both
 # lines may be emptied.
 AmbientCapabilities=CAP_NET_ADMIN
 CapabilityBoundingSet=CAP_NET_ADMIN
 NoNewPrivileges=yes
-# For log.file: /var/log/vectorcore/pcscf.log is writable; other paths are not.
+# For log.file: systemd makes /var/log/vectorcore (/var/log/vectorcore/pcscf.log).
 LogsDirectory=vectorcore
 Restart=always
 RestartSec=5

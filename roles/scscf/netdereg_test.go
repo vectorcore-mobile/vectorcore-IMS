@@ -123,11 +123,11 @@ func TestAdminDeregister(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
 		r.registeredWatched()
-		r.s.set.AdminDeregister = false
+		r.s.cfg().AdminDeregister = false
 		if err := r.s.Deregister("tel:+15550100", true); !errors.Is(err, ErrNotAllowed) {
 			t.Fatalf("turned off: %v", err)
 		}
-		r.s.set.AdminDeregister = true
+		r.s.cfg().AdminDeregister = true
 		if err := r.s.Deregister("tel:+15550199", true); !errors.Is(err, ErrNotRegistered) {
 			t.Errorf("unknown identity: %v", err)
 		}

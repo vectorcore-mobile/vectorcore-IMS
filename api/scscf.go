@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"vectorcore-ims/internal/config"
 	"vectorcore-ims/internal/cx"
 	"vectorcore-ims/internal/diameter"
 	"vectorcore-ims/internal/logs"
@@ -117,7 +118,8 @@ type SCSCF struct {
 	Core               *scscf.SCSCF
 	Cx                 *cx.Client
 	Diameter           *diameter.Pool
-	Logs               *logs.Ring // nil: no records shown
+	Logs               *logs.Ring      // nil: no records shown
+	Settings           *config.Manager // nil: GET and PUT /settings answer 503
 }
 
 func (p SCSCF) status() SCSCFStatus {
@@ -154,6 +156,7 @@ func (p SCSCF) status() SCSCFStatus {
 
 // Register adds the routes.
 func (p SCSCF) Register(a huma.API) {
+	registerSettings(a, p.Settings)
 	huma.Get(a, mgmt.BasePath+"/health", func(context.Context, *struct{}) (*struct{ Body Health }, error) {
 		return &struct{ Body Health }{Health{"ok"}}, nil
 	})

@@ -11,7 +11,8 @@ import (
 
 // RFC 4028 §8.1 on requests.
 func TestAskRefresh(t *testing.T) {
-	p := &PCSCF{set: Settings{SessionInterval: 600 * time.Second}}
+	p := &PCSCF{}
+	p.cur.Store(&live{set: Settings{SessionInterval: 600 * time.Second}})
 	for _, c := range []struct {
 		name, se, minSE, supported string
 		method                     string
@@ -45,6 +46,7 @@ func TestAskRefresh(t *testing.T) {
 		}
 	}
 	off := &PCSCF{}
+	off.cur.Store(&live{})
 	m := request("INVITE", phone.String())
 	if off.askRefresh(m) != nil || m.Count("Session-Expires") != 0 {
 		t.Error("asked with session timers off")

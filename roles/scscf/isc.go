@@ -112,17 +112,17 @@ func toIdentity(sv service, registered string) string {
 func (s *SCSCF) asRegister(as cx.ApplicationServer, link *asLink, to string, in, ok *sip.Message, life time.Duration, fromUE bool) *sip.Message {
 	m := &sip.Message{Method: "REGISTER", RequestURI: as.Name} // a)
 	for _, h := range [][2]string{
-		{"Max-Forwards", "70"},                           // RFC 3261 §8.1.1.6
-		{"From", "<" + s.set.Name + ">;tag=" + link.tag}, // b)
-		{"To", "<" + to + ">"},                           // c)
+		{"Max-Forwards", "70"},                             // RFC 3261 §8.1.1.6
+		{"From", "<" + s.cfg().Name + ">;tag=" + link.tag}, // b)
+		{"To", "<" + to + ">"},                             // c)
 		{"Call-ID", link.callID},
 		{"CSeq", strconv.FormatUint(uint64(link.cseq), 10) + " REGISTER"},
-		{"Contact", "<" + s.set.Name + ">"}, // d)
-		{"Expires", secs(life)},             // e), f)
+		{"Contact", "<" + s.cfg().Name + ">"}, // d)
+		{"Expires", secs(life)},               // e), f)
 	} {
 		m.Add(h[0], h[1])
 	}
-	if fromUE && s.set.TrustAS {
+	if fromUE && s.cfg().TrustAS {
 		// §5.4.1.7 first paragraph — only to an AS in the trust domain.
 		for _, name := range []string{"P-Access-Network-Info", "P-Visited-Network-ID"} {
 			for _, h := range in.Headers {
@@ -209,7 +209,7 @@ func (s *SCSCF) sendAS(list []asRequest) {
 
 // resolve returns the addresses for a URI (RFC 3263).
 func (s *SCSCF) resolve(u sip.URI) []transport.Dest {
-	ctx, cancel := context.WithTimeout(context.Background(), s.set.DNSTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), s.cfg().DNSTimeout)
 	defer cancel()
 	list, err := resolve.URI(ctx, s.dns, u)
 	if err != nil {
@@ -232,7 +232,7 @@ func (s *SCSCF) try(m *sip.Message, dests []transport.Dest, done func(*sip.Messa
 	next := func() { s.try(m, dests[1:], done) }
 	out := m.Clone()
 	out.Prepend("Via", s.layer.Via(dests[0], sip.NewBranch()).String())
-	_, err := s.layer.Send(out, dests[0], s.set.Timers, txn.Callbacks{
+	_, err := s.layer.Send(out, dests[0], s.cfg().Timers, txn.Callbacks{
 		Response: func(r *sip.Message) {
 			switch {
 			case r.StatusCode == 503:

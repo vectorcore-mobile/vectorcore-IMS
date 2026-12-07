@@ -80,7 +80,7 @@ func TestOriginating(t *testing.T) {
 		if _, code := r.deliver(pcscf, r.invite(local, sr, "<tel:+15550100>")); code != 404 {
 			t.Errorf("local number: %d", code)
 		}
-		r.s.set.Routing.LocalAnalysis = []localRule{{regexp.MustCompilePOSIX(`^555[0-9]{4}$`), "+1"}}
+		r.s.cfg().Routing.LocalAnalysis = []localRule{{regexp.MustCompilePOSIX(`^555[0-9]{4}$`), "+1"}}
 		fwd, _ = r.deliver(pcscf, r.invite(local, sr, "<tel:+15550100>"))
 		if len(fwd) != 1 || fwd[0].m.RequestURI != "sip:+15550199@ims.example.net" {
 			t.Fatalf("local number analysis: %v", fwd)
@@ -95,7 +95,7 @@ func TestOriginating(t *testing.T) {
 		if _, code := r.deliver(pcscf, r.invite("sip:+447700900123@ims.example.net;user=phone", sr, "<sip:+15550100@ims.example.net>")); code != 404 {
 			t.Errorf("no route: %d", code)
 		}
-		r.s.set.Routing.DefaultRoute = "sip:198.51.100.40:5060"
+		r.s.cfg().Routing.DefaultRoute = "sip:198.51.100.40:5060"
 		fwd, _ = r.deliver(pcscf, r.invite("sip:+447700900123@ims.example.net;user=phone", sr, "<sip:+15550100@ims.example.net>"))
 		if len(fwd) != 1 || fwd[0].dest.Addr != netip.MustParseAddrPort("198.51.100.40:5060") ||
 			fwd[0].m.RequestURI != "sip:+447700900123@ims.example.net;user=phone" || fwd[0].m.Get("Route") != "<sip:198.51.100.40:5060;lr>" ||
@@ -197,8 +197,8 @@ func (enumOnly) LookupNAPTR(_ context.Context, name string) ([]resolve.NAPTR, er
 func TestTranslate(t *testing.T) {
 	r := newRig(t)
 	r.s.dns = enumOnly{}
-	r.s.set.Routing.Static = append([]staticRule{{match: regexp.MustCompilePOSIX(`^\+1666`), route: "sip:198.51.100.50:5060"}}, r.s.set.Routing.Static...)
-	r.s.set.Routing.ENUMSuffix = "e164.example.net"
+	r.s.cfg().Routing.Static = append([]staticRule{{match: regexp.MustCompilePOSIX(`^\+1666`), route: "sip:198.51.100.50:5060"}}, r.s.cfg().Routing.Static...)
+	r.s.cfg().Routing.ENUMSuffix = "e164.example.net"
 	for in, want := range map[string]destination{
 		"tel:+16660001":                          {uri: "tel:+16660001", next: "sip:198.51.100.50:5060"},
 		"tel:+15550199":                          {uri: "sip:+15550199@ims.example.net", next: "sip:198.51.100.20:5060"},
@@ -212,7 +212,7 @@ func TestTranslate(t *testing.T) {
 			t.Errorf("%s: %+v %v", in, got, err)
 		}
 	}
-	r.s.set.Routing.Static = nil
+	r.s.cfg().Routing.Static = nil
 	if got, _ := r.s.translate(context.Background(), "tel:+15550019"); got.uri != "" {
 		t.Errorf("no ENUM record: %+v", got)
 	}

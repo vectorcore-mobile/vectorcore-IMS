@@ -1,0 +1,24 @@
+package pcscf
+
+import (
+	"testing"
+
+	"vectorcore-ims/internal/config"
+	"vectorcore-ims/internal/config/configtest"
+)
+
+// The settings page: restart paths name settings; a save changes only the
+// line of the setting changed, and puts it in use.
+func TestSettingsFile(t *testing.T) {
+	configtest.Check(t, "../../config/pcscf.example.yaml", func() config.File { return &Config{} }, RestartPaths,
+		"ims.route_mismatch", "replace", func(f config.File) bool {
+			c := f.(*Config)
+			return c.IMS.RouteMismatch == "replace"
+		})
+}
+
+// Settings with fixed values (shown as select boxes): every value offered is
+// one the program accepts.
+func TestSettingsEnums(t *testing.T) {
+	configtest.CheckEnums(t, "../../config/pcscf.example.yaml", func() config.File { return &Config{} })
+}

@@ -22,7 +22,8 @@ func TestLogHidesSecretsAndIdentities(t *testing.T) {
 	msgs, _, _ := load(t, "volte-iphone-mo-remote-bye.pcap")
 	for _, trace := range []bool{false, true} {
 		var b bytes.Buffer
-		l := &siplog.SIPLog{Log: slog.New(slog.NewJSONHandler(&b, nil)), Trace: trace, Next: nothing{}, Out: nothing{}}
+		l := &siplog.SIPLog{Log: slog.New(slog.NewJSONHandler(&b, nil)), Next: nothing{}, Out: nothing{}}
+		l.Trace.Store(trace)
 		for _, i := range []int{4, 6} {
 			l.HandleSIP(transport.Source{Network: "udp", Remote: phone}, msgs[i])
 			l.Send(transport.Dest{Network: "udp", Addr: phone}, msgs[i].Bytes(), nil)

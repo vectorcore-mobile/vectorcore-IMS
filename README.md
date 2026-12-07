@@ -56,13 +56,22 @@ Each program serves, on the `api.listen` address:
 - a REST API under `/api/v1`: `/health`, `/status` and `/logs`; for the P-CSCF also
   `/registrations` and `/calls`; for the S-CSCF also `/registrations` (GET lists the users,
   DELETE deregisters one when `registration.admin_deregister` is on); for the E-CSCF also
-  `/calls` (GET lists the emergency calls, DELETE releases one when `calls.admin_release` is on)
+  `/calls` (GET lists the emergency calls, DELETE releases one when `calls.admin_release` is on);
+  for all, `/settings` (GET reads the configuration file, PUT saves it)
 - Prometheus metrics at `/metrics`
 - a web UI: an overview and the recent logs; for the P-CSCF also the phones and calls; for the
   S-CSCF also the users, with Deregister and Reject buttons; for the E-CSCF also the PSAP
-  routes and the emergency calls, with a Release button
+  routes and the emergency calls, with a Release button; for all, a Settings page
 
-The API has no login. Keep it on 127.0.0.1 or a management network.
+The Settings page edits the configuration file. Saving checks the whole file, keeps the old one
+as `<file>.bak`, writes only the changed values (comments and layout stay), then re-reads the
+file and puts in use what can be without a restart. Sockets, Diameter, IPsec, the rtpengine
+connection, names and DNS are put in use only by a restart; the page marks them and says when a
+restart is needed. The `api` section is shown but cannot be changed there. The programs also
+re-read the file on SIGHUP (`systemctl reload`).
+
+The API has no login, and the Settings page can change everything but `api`. Keep it on
+127.0.0.1 or a management network.
 
 ## Layout
 

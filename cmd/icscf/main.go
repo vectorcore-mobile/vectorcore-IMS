@@ -75,11 +75,15 @@ func run(path string, debug bool) error {
 	if !debug {
 		fmt.Println("Starting VectorCore I-CSCF")
 	}
-	var cfg icscf.Config
-	if err := config.Load(path, &cfg); err != nil {
+	settings := config.NewManager(config.ManagerOptions{Path: path, New: func() config.File { return &icscf.Config{} },
+		Locked: []string{"api"}, Restart: icscf.RestartPaths})
+	file, err := settings.Load()
+	if err != nil {
 		return err
 	}
-	level := cfg.Log.LevelValue()
+	cfg := *file.(*icscf.Config)
+	level := new(slog.LevelVar)
+	level.Set(cfg.Log.LevelValue())
 	recent := logs.NewRing(cfg.Log.Recent)
 	handlers := []slog.Handler{recent.Handler(level)}
 	if debug {
@@ -94,6 +98,7 @@ func run(path string, debug bool) error {
 		handlers = append(handlers, slog.NewJSONHandler(f, &slog.HandlerOptions{Level: level}))
 	}
 	log := slog.New(slog.NewMultiHandler(handlers...))
+	settings.SetLog(log)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -117,7 +122,8 @@ func run(path string, debug bool) error {
 	if err != nil {
 		return err
 	}
-	wire := &siplog.SIPLog{Log: log, Trace: *cfg.SIP.Trace, Out: sipServer}
+	wire := &siplog.SIPLog{Log: log, Out: sipServer}
+	wire.Trace.Store(*cfg.SIP.Trace)
 	timers := cfg.Transactions.Timers()
 	layer, err := txn.New(txn.Config{SentBy: sipServer.Addr(), MaxTransactions: cfg.Transactions.Max,
 		ServerTimers: func(transport.Source) txn.Timers { return timers }}, wire, px, log)
@@ -135,6 +141,16 @@ func run(path string, debug bool) error {
 	diaDone := make(chan struct{})
 	go func() { pool.Start(diaCtx); close(diaDone) }()
 	sipServer.Start(wire)
+	settings.OnApply(func(f config.File) error {
+		c := f.(*icscf.Config)
+		if err := core.ApplyConfig(c); err != nil {
+			return err
+		}
+		level.Set(c.Log.LevelValue())
+		wire.Trace.Store(*c.SIP.Trace)
+		return nil
+	})
+	settings.ReloadOnHUP(ctx)
 
 	stopAll := func(s *mgmt.Server) {
 		c, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.ShutdownTimeout))
@@ -150,7 +166,7 @@ func run(path string, debug bool) error {
 		}
 	}
 	role := api.ICSCF{Version: version, BuildDate: buildDate, StartedAt: time.Now(), SIP: sipServer, Core: core,
-		Cx: hss, Diameter: pool, Logs: recent}
+		Cx: hss, Diameter: pool, Logs: recent, Settings: settings}
 	h, _ := mgmt.New(mgmt.Options{Title: "VectorCore I-CSCF", Version: version, UI: web.Files(), Metrics: role.Metrics, Register: role.Register})
 	srv, err := mgmt.Start(cfg.API.Listen, h, cfg.API.Limits(), log)
 	if err != nil {

@@ -52,7 +52,7 @@ func encrypted(list []sdp.Media) bool {
 
 // UseRTPEngine turns the media server on. It must be called before the first message.
 func (p *PCSCF) UseRTPEngine(c *rtpengine.Client) error {
-	if p.set.RelayNoAnswer != rxContinue && p.set.RelayNoAnswer != rxReject {
+	if p.cfg().RelayNoAnswer != rxContinue && p.cfg().RelayNoAnswer != rxReject {
 		return errors.New("rtpengine.no_answer must be continue or reject")
 	}
 	p.relay = c
@@ -112,7 +112,7 @@ func (p *PCSCF) relayed(d *dialog, m *sip.Message, answer, fromUE bool, offerer,
 		// edits the others: 13.2.1.1 removes EVS from an answer with hf-only=1.
 		// TS 24.229 §6.7.2.1 — the address and port come from the IMS-AGW.
 		if !answer {
-			return c.codecs.offer(t, desc, before, offerer, other, p.set.Transcode)
+			return c.codecs.offer(t, desc, before, offerer, other, p.cfg().Transcode)
 		}
 		out, used, err := c.codecs.answer(t, desc, before, offerer, other)
 		if err != nil {
@@ -136,7 +136,7 @@ func (p *PCSCF) relayed(d *dialog, m *sip.Message, answer, fromUE bool, offerer,
 	})
 	if err != nil {
 		p.log.Error("rtpengine did not handle the media", "call_id", d.callID, "answer", answer, "err", err)
-		if c.relay.Started() || p.set.RelayNoAnswer == rxReject || errors.Is(err, rtpengine.ErrEnded) {
+		if c.relay.Started() || p.cfg().RelayNoAnswer == rxReject || errors.Is(err, rtpengine.ErrEnded) {
 			return nil, err
 		}
 		c.mu.Lock()

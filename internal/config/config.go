@@ -2,9 +2,7 @@
 package config
 
 import (
-	"bytes"
 	"fmt"
-	"io"
 	"os"
 	"time"
 
@@ -30,12 +28,7 @@ func Load(path string, out interface{ Validate() error }) error {
 	if err != nil {
 		return err
 	}
-	dec := yaml.NewDecoder(bytes.NewReader(b))
-	dec.KnownFields(true)
-	if err := dec.Decode(out); err != nil && err != io.EOF {
-		return fmt.Errorf("%s: %w", path, err)
-	}
-	if err := out.Validate(); err != nil {
+	if err := Parse(b, out); err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
 	return nil

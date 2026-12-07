@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +15,22 @@ import (
 	"vectorcore-ims/internal/sip"
 	"vectorcore-ims/internal/txn"
 )
+
+// RestartPaths are the settings put in use only at start (the rest apply when
+// the file is saved or re-read): the address and name, DNS, the heartbeat
+// interval and the additional data server.
+var RestartPaths = append(slices.DeleteFunc(slices.Clone(config.CommonRestart), func(p string) bool { return p == "diameter" }), "ims.host", "ims.dns_server", "ims.dns_timeout",
+	"emergency.heartbeat", "additional_data.enabled", "additional_data.listen", "additional_data.url",
+	"additional_data.cert_file", "additional_data.key_file")
+
+// ApplyConfig puts the settings of a re-read file in use.
+func (e *ECSCF) ApplyConfig(c *Config) error {
+	set, err := c.Settings()
+	if err != nil {
+		return err
+	}
+	return e.Apply(set)
+}
 
 // Config is the E-CSCF configuration file. Every field is required.
 type Config struct {
@@ -73,12 +90,12 @@ type AdditionalDataConfig struct {
 	Keep               config.Duration `yaml:"keep"`
 	ProviderName       string          `yaml:"provider_name"`
 	ProviderID         string          `yaml:"provider_id"`
-	ProviderIDSeries   string          `yaml:"provider_id_series"`
+	ProviderIDSeries   string          `yaml:"provider_id_series" enum:"NENA,EENA,domain"`
 	ContactURI         string          `yaml:"contact_uri"`
 	Languages          []string        `yaml:"languages"`
-	ServiceType        string          `yaml:"service_type"`
-	ServiceMobility    string          `yaml:"service_mobility"`
-	ServiceEnvironment string          `yaml:"service_environment"`
+	ServiceType        string          `yaml:"service_type" enum:"wireless,coin,one-way,temp,MLTS-hosted,MLTS-local,sensor-unattended,sensor-attended,POTS,OTT,digital,OPX,relay"`
+	ServiceMobility    string          `yaml:"service_mobility" enum:"Mobile,Fixed,Nomadic,Unknown"`
+	ServiceEnvironment string          `yaml:"service_environment" enum:",Business,Residence,Unknown"`
 }
 
 // Settings returns the E-CSCF settings, or an error for a bad value.

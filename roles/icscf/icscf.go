@@ -36,12 +36,19 @@ type Counters struct {
 // ICSCF implements proxy.Router.
 type ICSCF struct {
 	Counters
+	cur atomic.Pointer[live] // replaced whole by Apply
+	hss HSS
+	dns resolve.DNS
+	log *slog.Logger
+}
+
+// live is the settings in use and what is made from them.
+type live struct {
 	set     Settings
-	hss     HSS
-	dns     resolve.DNS
-	log     *slog.Logger
 	trusted []netip.Prefix
 }
+
+func (i *ICSCF) cfg() *Settings { return &i.cur.Load().set }
 
 // New creates an I-CSCF.
 func New(set Settings, hss HSS, dns resolve.DNS, log *slog.Logger) (*ICSCF, error) {
@@ -51,18 +58,28 @@ func New(set Settings, hss HSS, dns resolve.DNS, log *slog.Logger) (*ICSCF, erro
 	if hss == nil || dns == nil {
 		return nil, errors.New("icscf: an HSS client and a DNS client are required")
 	}
-	i := &ICSCF{set: set, hss: hss, dns: dns, log: log}
-	for _, p := range set.Trusted {
-		i.trusted = append(i.trusted, p.Masked())
+	i := &ICSCF{hss: hss, dns: dns, log: log}
+	return i, i.Apply(set)
+}
+
+// Apply puts new settings in use, for requests that arrive from now on.
+func (i *ICSCF) Apply(set Settings) error {
+	if err := set.Validate(); err != nil {
+		return err
 	}
-	return i, nil
+	l := &live{set: set}
+	for _, p := range set.Trusted {
+		l.trusted = append(l.trusted, p.Masked())
+	}
+	i.cur.Store(l)
+	return nil
 }
 
 // isTrusted reports whether an address is inside our trust domain
 // (Settings.Trusted).
 func (i *ICSCF) isTrusted(a netip.Addr) bool {
 	a = a.Unmap()
-	for _, p := range i.trusted {
+	for _, p := range i.cur.Load().trusted {
 		if p.Contains(a) {
 			return true
 		}
@@ -71,17 +88,17 @@ func (i *ICSCF) isTrusted(a netip.Addr) bool {
 }
 
 // Settings returns the settings in use.
-func (i *ICSCF) Settings() Settings { return i.set }
+func (i *ICSCF) Settings() Settings { return *i.cfg() }
 
 // Local implements proxy.Router: our host name or address, on our port or none.
 func (i *ICSCF) Local(u sip.URI) bool {
-	if u.Port != 0 && u.Port != int(i.set.Addr.Port()) {
+	if u.Port != 0 && u.Port != int(i.cfg().Addr.Port()) {
 		return false
 	}
 	if a, err := netip.ParseAddr(u.Host); err == nil {
-		return a.Unmap() == i.set.Addr.Addr().Unmap()
+		return a.Unmap() == i.cfg().Addr.Addr().Unmap()
 	}
-	return strings.EqualFold(u.Host, i.set.Host)
+	return strings.EqualFold(u.Host, i.cfg().Host)
 }
 
 // Route implements proxy.Router.
@@ -197,7 +214,7 @@ func (i *ICSCF) forward(m *sip.Message) proxy.Decision {
 }
 
 func (i *ICSCF) resolve(u sip.URI) []resolve.Address {
-	ctx, cancel := context.WithTimeout(context.Background(), i.set.DNSTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), i.cfg().DNSTimeout)
 	defer cancel()
 	list, err := resolve.URI(ctx, i.dns, u)
 	if err != nil {
@@ -207,7 +224,7 @@ func (i *ICSCF) resolve(u sip.URI) []resolve.Address {
 }
 
 func (i *ICSCF) hop(a resolve.Address, route []string) proxy.Hop {
-	h := proxy.Hop{Timers: i.set.Timers, Route: route}
+	h := proxy.Hop{Timers: i.cfg().Timers, Route: route}
 	h.Dest.Network, h.Dest.Addr = a.Network, a.Addr
 	return h
 }
@@ -226,7 +243,7 @@ func (i *ICSCF) choose(caps *cx.Capabilities) []string {
 	var out []string
 	switch {
 	case caps == nil:
-		for _, s := range i.set.SCSCF {
+		for _, s := range i.cfg().SCSCF {
 			out = append(out, s.URI)
 		}
 	case len(caps.Names) > 0:
@@ -237,7 +254,7 @@ func (i *ICSCF) choose(caps *cx.Capabilities) []string {
 			optional int
 		}
 		var fits []fit
-		for _, s := range i.set.SCSCF {
+		for _, s := range i.cfg().SCSCF {
 			ok := true
 			for _, c := range caps.Mandatory {
 				ok = ok && slices.Contains(s.Capabilities, c)

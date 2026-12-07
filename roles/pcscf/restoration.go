@@ -36,7 +36,7 @@ func restorationIMSI(v string) (string, bool) {
 // the 404 goes back at once (step 3 does not wait for steps 5 and 6).
 func (p *PCSCF) restore(m *sip.Message) {
 	v := m.Get("Restoration-Info")
-	if v == "" || !p.set.RxRestoration || p.rx == nil {
+	if v == "" || !p.cfg().RxRestoration || p.rx == nil {
 		return
 	}
 	imsi, ok := restorationIMSI(v)
@@ -47,7 +47,7 @@ func (p *PCSCF) restore(m *sip.Message) {
 	callID := m.Get("Call-ID")
 	go func() {
 		// The IMSI is not logged: it identifies the subscriber (TS 24.229 §7.2.11.6).
-		switch err := p.rx.Restore(imsi, p.set.APN); {
+		switch err := p.rx.Restore(imsi, p.cfg().APN); {
 		case err == nil:
 			p.log.Info("restoration requested from the PCRF", "call_id", callID)
 		case errors.Is(err, rx.ErrNotSupported):

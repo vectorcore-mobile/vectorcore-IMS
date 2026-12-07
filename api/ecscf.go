@@ -10,6 +10,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"vectorcore-ims/internal/config"
 	"vectorcore-ims/internal/logs"
 	"vectorcore-ims/internal/mgmt"
 	"vectorcore-ims/internal/transport"
@@ -71,7 +72,8 @@ type ECSCF struct {
 	StartedAt          time.Time
 	SIP                *transport.Server
 	Core               *ecscf.ECSCF
-	Logs               *logs.Ring // nil: no records shown
+	Logs               *logs.Ring      // nil: no records shown
+	Settings           *config.Manager // nil: GET and PUT /settings answer 503
 }
 
 func (p ECSCF) status() ECSCFStatus {
@@ -130,6 +132,7 @@ type ReleaseInput struct {
 
 // Register adds the routes.
 func (p ECSCF) Register(a huma.API) {
+	registerSettings(a, p.Settings)
 	huma.Get(a, mgmt.BasePath+"/health", func(context.Context, *struct{}) (*struct{ Body Health }, error) {
 		return &struct{ Body Health }{Health{"ok"}}, nil
 	})

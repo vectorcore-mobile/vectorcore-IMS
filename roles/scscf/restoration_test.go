@@ -50,7 +50,7 @@ func (r *rig) callUser() []sent {
 func TestRestorationHSS(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
-		r.s.set.Restoration = Restoration{Method: RestoreHSS, Wait: 2 * time.Second}
+		r.s.cfg().Restoration = Restoration{Method: RestoreHSS, Wait: 2 * time.Second}
 		key := "pcscf.ims.example.net:0"
 
 		// a) 404 from the P-CSCF: 480, SAR UNREGISTERED_USER with the
@@ -116,7 +116,7 @@ func TestRestorationHSS(t *testing.T) {
 func TestRestorationPCRF(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
-		r.s.set.Restoration = Restoration{Method: RestorePCRF, Alternative: "sip:198.51.100.11:5060"}
+		r.s.cfg().Restoration = Restoration{Method: RestorePCRF, Alternative: "sip:198.51.100.11:5060"}
 		r.h.data = strings.Replace(userData, "</IMSSubscription>", "<Extension><IMSI>001010000000001</IMSI></Extension></IMSSubscription>", 1)
 		r.registered("c1", ue)
 		r.requests()
@@ -159,7 +159,7 @@ func TestRestorationPCRF(t *testing.T) {
 func TestRestorationNoIMSI(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
-		r.s.set.Restoration = Restoration{Method: RestorePCRF, Alternative: "sip:198.51.100.11:5060"}
+		r.s.cfg().Restoration = Restoration{Method: RestorePCRF, Alternative: "sip:198.51.100.11:5060"}
 		r.registered("c1", ue)
 		r.requests()
 		if fwd := r.callUser(); len(fwd) != 1 || fwd[0].m.Get("Restoration-Info") != "" {

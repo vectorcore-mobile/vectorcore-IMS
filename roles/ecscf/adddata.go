@@ -111,14 +111,14 @@ const (
 // addData adds our Call-Info entries to an emergency request and keeps the
 // blocks they name for AdditionalData.Keep.
 func (e *ECSCF) addData(m *sip.Message) {
-	a := e.set.AdditionalData
+	a := e.cfg().AdditionalData
 	if !a.Enabled {
 		return
 	}
 	id := newICID()
 	// RFC 7852 §4 — <DataProviderReference> is a msg-id (RFC 5322) without
 	// brackets, the same in all blocks added at once, unique each time.
-	ref := id + "@" + e.set.Host
+	ref := id + "@" + e.cfg().Host
 	b := &blocks{provider: providerXML(a, ref), service: serviceXML(a, ref)}
 	e.mu.Lock()
 	e.data[id] = b
@@ -217,7 +217,7 @@ func (e *ECSCF) DataHandler() http.Handler {
 // RFC 7852 §6.1 — retrieval by reference uses TLS. RFC 9325 §3.1.1 (BCP
 // 195) — TLS 1.2 or later.
 func (e *ECSCF) ServeData(l mgmt.Limits) (*http.Server, error) {
-	a := e.set.AdditionalData
+	a := e.cfg().AdditionalData
 	if !a.Enabled {
 		return nil, nil
 	}

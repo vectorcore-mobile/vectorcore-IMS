@@ -4,6 +4,7 @@ package siplog
 
 import (
 	"log/slog"
+	"sync/atomic"
 
 	"vectorcore-ims/internal/sip"
 	"vectorcore-ims/internal/transport"
@@ -12,10 +13,10 @@ import (
 
 // SIPLog logs messages. Normal lines hold no subscriber identities. With Trace
 // the whole message is logged too, which does hold them; keys and digest
-// answers are removed.
+// answers are removed. Trace may be changed while messages pass.
 type SIPLog struct {
 	Log   *slog.Logger
-	Trace bool
+	Trace atomic.Bool
 	Next  transport.Handler
 	Out   txn.Sender
 }
@@ -23,7 +24,7 @@ type SIPLog struct {
 func (l *SIPLog) line(dir, network, remote string, m *sip.Message) {
 	a := []any{"dir", dir, "network", network, "remote", remote, "method", m.Method, "status", m.StatusCode,
 		"cseq", m.Get("CSeq"), "call_id", m.Get("Call-ID"), "body_bytes", len(m.Body)}
-	if l.Trace {
+	if l.Trace.Load() {
 		a = append(a, "text", traceText(m))
 	}
 	l.Log.Info("sip", a...)

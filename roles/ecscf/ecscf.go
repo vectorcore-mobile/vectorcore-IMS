@@ -71,11 +71,10 @@ type sender interface {
 // ECSCF implements proxy.Router.
 type ECSCF struct {
 	Counters
-	set     Settings
-	dns     resolve.DNS
-	log     *slog.Logger
-	trusted []netip.Prefix
-	layer   sender
+	cur   atomic.Pointer[live] // replaced whole by Apply
+	dns   resolve.DNS
+	log   *slog.Logger
+	layer sender
 
 	mu      sync.Mutex
 	dialogs map[string]*dialog
@@ -91,22 +90,41 @@ func New(set Settings, dns resolve.DNS, log *slog.Logger) (*ECSCF, error) {
 	if dns == nil {
 		return nil, errors.New("ecscf: a DNS client is required")
 	}
-	e := &ECSCF{set: set, dns: dns, log: log, dialogs: map[string]*dialog{}, data: map[string]*blocks{}, beats: map[string]*Beat{}}
-	for _, p := range set.Trusted {
-		e.trusted = append(e.trusted, p.Masked())
+	e := &ECSCF{dns: dns, log: log, dialogs: map[string]*dialog{}, data: map[string]*blocks{}, beats: map[string]*Beat{}}
+	return e, e.Apply(set)
+}
+
+// live is the settings in use and what is made from them.
+type live struct {
+	set     Settings
+	trusted []netip.Prefix
+}
+
+func (e *ECSCF) cfg() *Settings { return &e.cur.Load().set }
+
+// Apply puts new settings in use, for requests that arrive from now on;
+// calls already up keep what they were set up with.
+func (e *ECSCF) Apply(set Settings) error {
+	if err := set.Validate(); err != nil {
+		return err
 	}
-	return e, nil
+	l := &live{set: set}
+	for _, p := range set.Trusted {
+		l.trusted = append(l.trusted, p.Masked())
+	}
+	e.cur.Store(l)
+	return nil
 }
 
 // Attach gives the E-CSCF the transaction layer it sends its own requests with.
 func (e *ECSCF) Attach(l *txn.Layer) { e.layer = l }
 
 // Settings returns the settings in use.
-func (e *ECSCF) Settings() Settings { return e.set }
+func (e *ECSCF) Settings() Settings { return *e.cfg() }
 
 func (e *ECSCF) isTrusted(a netip.Addr) bool {
 	a = a.Unmap()
-	for _, p := range e.trusted {
+	for _, p := range e.cur.Load().trusted {
 		if p.Contains(a) {
 			return true
 		}
@@ -116,18 +134,18 @@ func (e *ECSCF) isTrusted(a netip.Addr) bool {
 
 // Local implements proxy.Router: our host name or address, on our port or none.
 func (e *ECSCF) Local(u sip.URI) bool {
-	if !u.IsSIP() || (u.Port != 0 && u.Port != int(e.set.Addr.Port())) {
+	if !u.IsSIP() || (u.Port != 0 && u.Port != int(e.cfg().Addr.Port())) {
 		return false
 	}
 	if a, err := netip.ParseAddr(u.Host); err == nil {
-		return a.Unmap() == e.set.Addr.Addr().Unmap()
+		return a.Unmap() == e.cfg().Addr.Addr().Unmap()
 	}
-	return strings.EqualFold(u.Host, e.set.Host)
+	return strings.EqualFold(u.Host, e.cfg().Host)
 }
 
 // recordRoute is step 9: our own SIP URI.
 func (e *ECSCF) recordRoute() string {
-	return "<sip:" + e.set.Host + ":" + strconv.Itoa(int(e.set.Addr.Port())) + ";lr>"
+	return "<sip:" + e.cfg().Host + ":" + strconv.Itoa(int(e.cfg().Addr.Port())) + ";lr>"
 }
 
 // Route implements proxy.Router.
@@ -250,7 +268,7 @@ func (e *ECSCF) initial(m *sip.Message, urn string) proxy.Decision {
 // RFC 3261 retargeting is used, as the provider specification cites.
 func (e *ECSCF) redirect(orig *sip.Message, d proxy.Decision, rest []string, depth int, tried map[string]bool) func(*sip.Message, bool) (*sip.Message, proxy.Decision, bool) {
 	return func(last *sip.Message, _ bool) (*sip.Message, proxy.Decision, bool) {
-		if last == nil || last.StatusCode < 300 || last.StatusCode >= 400 || depth >= e.set.MaxRedirects {
+		if last == nil || last.StatusCode < 300 || last.StatusCode >= 400 || depth >= e.cfg().MaxRedirects {
 			return nil, proxy.Decision{}, false
 		}
 		type target struct {
@@ -292,8 +310,8 @@ func (e *ECSCF) redirect(orig *sip.Message, d proxy.Decision, rest []string, dep
 			tried[t.uri] = true
 			u, _ := sip.ParseURI(t.uri)
 			for _, a := range e.resolve(u) {
-				h := proxy.Hop{Timers: e.set.Timers, Route: append([]string{}, rest...), RequestURI: t.uri,
-					Edit: toPSAPEdit, Wait: e.set.PSAPTimeout}
+				h := proxy.Hop{Timers: e.cfg().Timers, Route: append([]string{}, rest...), RequestURI: t.uri,
+					Edit: toPSAPEdit, Wait: e.cfg().PSAPTimeout}
 				h.Dest.Network, h.Dest.Addr = a.Network, a.Addr
 				hops = append(hops, h)
 			}
@@ -323,12 +341,12 @@ func toPSAPEdit(m *sip.Message) {
 // service above them).
 func (e *ECSCF) targets(urn string) []Target {
 	for {
-		if t, ok := e.set.Routes[urn]; ok {
+		if t, ok := e.cfg().Routes[urn]; ok {
 			return t
 		}
 		i := strings.LastIndexByte(urn, '.')
 		if i < 0 {
-			return e.set.Routes[urnSOS]
+			return e.cfg().Routes[urnSOS]
 		}
 		urn = urn[:i]
 	}
@@ -368,14 +386,14 @@ func (e *ECSCF) hops(t Target, requestURI string, rest []string, pcv string) []p
 		}
 		// Step 4 — to an IBCF or BGCF: a type 2 "orig-ioi" of our network in
 		// place of the received one, no "term-ioi".
-		m.Set("P-Charging-Vector", withoutParams(pcv, "orig-ioi", "term-ioi")+";orig-ioi="+e.set.IOI)
+		m.Set("P-Charging-Vector", withoutParams(pcv, "orig-ioi", "term-ioi")+";orig-ioi="+e.cfg().IOI)
 		if t.Tel != "" {
 			locationOptional(m) // step 6 b)
 		}
 	}
 	var out []proxy.Hop
 	for _, a := range e.resolve(u) {
-		h := proxy.Hop{Timers: e.set.Timers, Route: route, RequestURI: ruri, Edit: edit, Wait: e.set.PSAPTimeout}
+		h := proxy.Hop{Timers: e.cfg().Timers, Route: route, RequestURI: ruri, Edit: edit, Wait: e.cfg().PSAPTimeout}
 		h.Dest.Network, h.Dest.Addr = a.Network, a.Addr
 		out = append(out, h)
 	}
@@ -430,11 +448,11 @@ func locationOptional(m *sip.Message) {
 // the user part (RFC 3261 §19.1.6).
 func (e *ECSCF) callType(m *sip.Message) {
 	var params [][2]string
-	if e.set.CPC {
+	if e.cfg().CPC {
 		params = append(params, [2]string{"cpc", "emergency"})
 	}
-	if e.set.OLI != "" {
-		params = append(params, [2]string{"oli", e.set.OLI})
+	if e.cfg().OLI != "" {
+		params = append(params, [2]string{"oli", e.cfg().OLI})
 	}
 	if len(params) == 0 {
 		return
@@ -502,7 +520,7 @@ func (e *ECSCF) toUE(r *sip.Message, icid, origIOI string, identity bool) {
 		v = strings.TrimSuffix("icid-value="+icid+";"+v, ";")
 	}
 	if origIOI != "" && v != "" {
-		v += ";orig-ioi=" + origIOI + ";term-ioi=" + e.set.IOI
+		v += ";orig-ioi=" + origIOI + ";term-ioi=" + e.cfg().IOI
 	}
 	if v != "" {
 		r.Set("P-Charging-Vector", v)
@@ -513,7 +531,7 @@ func (e *ECSCF) toUE(r *sip.Message, icid, origIOI string, identity bool) {
 		// §5.11.2 NOTE 9 — the emergency number as a tel URI.
 		r.Del("P-Preferred-Identity")
 		r.Del("P-Asserted-Identity")
-		r.Add("P-Asserted-Identity", "<tel:"+e.set.AnswerNumber+">")
+		r.Add("P-Asserted-Identity", "<tel:"+e.cfg().AnswerNumber+">")
 	}
 }
 
@@ -547,7 +565,7 @@ func (e *ECSCF) match(ruri string) (string, bool) {
 		}
 		return r
 	}, number)
-	urn, ok := e.set.Numbers[number]
+	urn, ok := e.cfg().Numbers[number]
 	return strings.ToLower(urn), ok
 }
 
@@ -574,7 +592,7 @@ func (e *ECSCF) forward(m *sip.Message) proxy.Decision {
 	}
 	var hops []proxy.Hop
 	for _, a := range e.resolve(u) {
-		h := proxy.Hop{Timers: e.set.Timers}
+		h := proxy.Hop{Timers: e.cfg().Timers}
 		h.Dest.Network, h.Dest.Addr = a.Network, a.Addr
 		hops = append(hops, h)
 	}
@@ -586,7 +604,7 @@ func (e *ECSCF) forward(m *sip.Message) proxy.Decision {
 }
 
 func (e *ECSCF) resolve(u sip.URI) []resolve.Address {
-	ctx, cancel := context.WithTimeout(context.Background(), e.set.DNSTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), e.cfg().DNSTimeout)
 	defer cancel()
 	list, err := resolve.URI(ctx, e.dns, u)
 	if err != nil {

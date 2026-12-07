@@ -38,6 +38,7 @@ fuzz:
 	go test -run xxx -fuzz FuzzServerParse -fuzztime 30s ./internal/cx
 	go test -run xxx -fuzz FuzzHeaders -fuzztime 30s ./roles/icscf
 	go test -run xxx -fuzz FuzzMatch -fuzztime 30s ./roles/ecscf
+	go test -run xxx -fuzz FuzzSave -fuzztime 30s ./internal/config
 	go test -run xxx -fuzz FuzzMerge -fuzztime 30s ./internal/sdp
 	go test -run xxx -fuzz FuzzDecode -fuzztime 30s ./internal/rtpengine
 	go test -run xxx -fuzz FuzzAnswer -fuzztime 30s ./internal/stun

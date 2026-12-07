@@ -93,7 +93,7 @@ func (s *SCSCF) Terminate(t cx.Termination) cx.TerminationAnswer {
 // (TS 29.228 table 6.1.2.1). reregister chooses the <contact> event:
 // "deactivated" (the UE may register again) or "rejected".
 func (s *SCSCF) Deregister(public string, reregister bool) error {
-	if !s.set.AdminDeregister {
+	if !s.cfg().AdminDeregister {
 		return ErrNotAllowed
 	}
 	private := s.privateOf(canonical(public))

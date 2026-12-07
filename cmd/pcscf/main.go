@@ -86,14 +86,19 @@ func run(path string, debug bool) error {
 	if !debug {
 		fmt.Println("Starting VectorCore P-CSCF")
 	}
-	var cfg pcscf.Config
-	if err := config.Load(path, &cfg); err != nil {
+	settings := config.NewManager(config.ManagerOptions{Path: path, New: func() config.File { return &pcscf.Config{} },
+		Locked: []string{"api"}, Restart: pcscf.RestartPaths})
+	file, err := settings.Load()
+	if err != nil {
 		return err
 	}
+	cfg := *file.(*pcscf.Config)
+	level := new(slog.LevelVar)
+	level.Set(cfg.Level())
 	recent := logs.NewRing(cfg.Log.Recent)
-	handlers := []slog.Handler{recent.Handler(cfg.Level())}
+	handlers := []slog.Handler{recent.Handler(level)}
 	if debug {
-		handlers = append(handlers, slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.Level()}))
+		handlers = append(handlers, slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 	}
 	if *cfg.Log.File != "" {
 		f, err := openLog(*cfg.Log.File)
@@ -101,9 +106,10 @@ func run(path string, debug bool) error {
 			return err
 		}
 		defer f.Close()
-		handlers = append(handlers, slog.NewJSONHandler(f, &slog.HandlerOptions{Level: cfg.Level()}))
+		handlers = append(handlers, slog.NewJSONHandler(f, &slog.HandlerOptions{Level: level}))
 	}
 	log := slog.New(slog.NewMultiHandler(handlers...))
+	settings.SetLog(log)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -181,7 +187,8 @@ func run(path string, debug bool) error {
 		closeSIP()
 		return err
 	}
-	wire := &siplog.SIPLog{Log: log, Trace: *cfg.SIP.Trace, Out: sipServer}
+	wire := &siplog.SIPLog{Log: log, Out: sipServer}
+	wire.Trace.Store(*cfg.SIP.Trace)
 	layer, err := txn.New(txn.Config{SentBy: sipServer.Addr(), MaxTransactions: cfg.Transactions.Max,
 		ServerTimers: core.ServerTimers, ViaPorts: viaPorts, ResponseDest: core.ResponseDest}, wire, core, log)
 	if err != nil {
@@ -195,6 +202,16 @@ func run(path string, debug bool) error {
 		go func() { pool.Start(diaCtx); close(diaDone) }()
 	}
 	sipServer.Start(wire)
+	settings.OnApply(func(f config.File) error {
+		c := f.(*pcscf.Config)
+		if err := core.ApplyConfig(c); err != nil {
+			return err
+		}
+		level.Set(c.Level())
+		wire.Trace.Store(*c.SIP.Trace)
+		return nil
+	})
+	settings.ReloadOnHUP(ctx)
 	stopAll := func(s *mgmt.Server) {
 		c, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.ShutdownTimeout))
 		defer cancel()
@@ -216,7 +233,7 @@ func run(path string, debug bool) error {
 			}
 		}
 	}
-	role := api.PCSCF{Version: version, BuildDate: buildDate, StartedAt: time.Now(), SIP: sipServer, Core: core, Rx: rxClient, Relay: relay, Diameter: pool, Logs: recent}
+	role := api.PCSCF{Version: version, BuildDate: buildDate, StartedAt: time.Now(), SIP: sipServer, Core: core, Rx: rxClient, Relay: relay, Diameter: pool, Logs: recent, Settings: settings}
 	h, _ := mgmt.New(mgmt.Options{Title: "VectorCore P-CSCF", Version: version, UI: web.Files(),
 		Metrics: role.Metrics, Register: role.Register})
 	srv, err := mgmt.Start(cfg.API.Listen, h, cfg.APILimits(), log)
