@@ -2,7 +2,7 @@ VERSION ?= 0.1.0
 BUILD_DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS = -X main.version=$(VERSION) -X main.buildDate=$(BUILD_DATE)
 
-.PHONY: build web test fuzz check
+.PHONY: build web test fuzz check clean distclean
 
 build: web
 	go build -ldflags "$(LDFLAGS)" -o bin/pcscf ./cmd/pcscf
@@ -53,3 +53,12 @@ fuzz:
 check: web test
 	git diff --exit-code -- web/dist web/openapi*.json web/src/*.gen.ts
 	test -z "$$(git ls-files --others --exclude-standard web/dist)"
+
+# Built programs only. The generated UI (web/dist, openapi*.json, *.gen.ts) is
+# committed and stays.
+clean:
+	rm -rf bin
+
+# Also the UI's downloaded packages; make web installs them again.
+distclean: clean
+	rm -rf web/node_modules

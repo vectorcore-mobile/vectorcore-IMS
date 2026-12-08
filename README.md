@@ -42,6 +42,8 @@ Needs Go 1.26. Node is needed only to rebuild the web UI.
     make build      # bin/pcscf, bin/icscf, bin/scscf and bin/ecscf; also rebuilds the web UI (needs Node)
     make test       # gofmt, go vet, tests with the race detector
     make fuzz       # 30 s per parser fuzz test
+    make clean      # removes bin/
+    make distclean  # also removes web/node_modules (make web downloads it again)
 
     bin/pcscf -c config/pcscf.example.yaml
     bin/icscf -c config/icscf.example.yaml
