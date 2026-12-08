@@ -14,8 +14,9 @@ import (
 // the HSS (PPR, TS 29.228 §6.2.2).
 //
 // Not yet:
-//   - OPEN: §5.4.1.5, §5.4.5.1.2 — sessions are not released before the
-//     deregistration: the S-CSCF keeps no state per dialog (see routing.go).
+//   - OPEN: §5.4.1.5, §5.4.5.1.2 — the sessions of the removed contacts are
+//     released (dialogs.go) in the background as the registration is
+//     removed, not strictly before it.
 //   - OPEN: TS 29.228 table 6.1.3.1 — Reason-Info is "intended to be
 //     forwarded to the user"; the reg event document has no place for it, so
 //     it is only logged (operator decision 2026-12-05).

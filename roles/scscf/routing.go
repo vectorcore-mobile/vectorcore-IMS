@@ -16,9 +16,10 @@ import (
 //
 // Application servers: as.go.
 //
+// Session state and release (§5.4.3.2 step 16, §5.4.3.3 step 11, §5.4.5):
+// dialogs.go.
+//
 // Not yet:
-//   - OPEN: §5.4.3.2 step 16, §5.4.3.3 step 11 — no state is kept on dialogs,
-//     so the S-CSCF cannot release a session itself.
 //   - OPEN: type 1 and type 2 "orig-ioi"/"term-ioi" (§5.4.3.2 step 7,
 //     §5.4.3.3 step 7): no IOI value is configured; received IOIs are removed.
 //   - OPEN: P-Charging-Function-Addresses (§5.4.3.2 step 8): not kept from Cx.
