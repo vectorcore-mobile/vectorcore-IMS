@@ -14,6 +14,9 @@ Behaviour follows 3GPP Release 17 (TS 24.229 V17.19.0 and the other versions pin
 [docs/specs.md](docs/specs.md)) and the RFCs those specifications cite. Each behaviour carries a
 comment naming the clause it comes from.
 
+The [operator manual (PDF)](docs/manual/VectorCore-IMS-Manual.pdf) explains every setting of the four
+config files, with call flows with and without a TAS and examples of initial filter criteria (iFC).
+
 ## Status
 
 | Part | State |
@@ -106,7 +109,9 @@ The API has no login, and the Settings page can change everything but `api`. Kee
     systemd/         example service units (P-CSCF, I-CSCF, S-CSCF, E-CSCF)
     testdata/pcaps/  anonymised captures used by the tests
     tools/           anonymize_pcap.py, used to anonymise captures before committing them
-    docs/            pinned spec versions, quirks, differences from Kamailio
+    docs/            pinned spec versions, quirks, differences from Kamailio, operator manual
+                     (docs/manual: the PDF and build.py, which rebuilds it from config/*.example.yaml;
+                     needs Python with reportlab: python3 docs/manual/build.py . docs/manual/VectorCore-IMS-Manual.pdf)
 
 `internal/diameter` and `internal/xfrm` come from other VectorCore projects. Each has an
 `ORIGIN.md` that records its source and the changes made here.
