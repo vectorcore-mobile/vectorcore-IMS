@@ -86,6 +86,9 @@ func (s Settings) Validate() error {
 	bad(s.Host == "", "ims.host is required")
 	bad(s.VisitedNetwork == "", "ims.visited_network is required")
 	bad(s.IOI == "", "ims.ioi is required")
+	// Written inside a quoted string (type1IOI), and the same value as the
+	// S-CSCF's, which sends it bare as a type 2 IOI.
+	bad(s.IOI != "" && !sip.IsToken(s.IOI), "ims.ioi must be a token, such as a domain name")
 	bad((len(s.ICSCF) == 0) == (s.ICSCFURI == ""), "set either ims.icscf_uri or ims.icscf")
 	if s.ICSCFURI != "" {
 		u, err := sip.ParseURI(s.ICSCFURI)
@@ -366,10 +369,19 @@ func newICID() string {
 	return hex.EncodeToString(b)
 }
 
-// charge adds P-Charging-Vector to a request (TS 24.229 §5.2.6.3).
+// charge adds P-Charging-Vector to a request (TS 24.229 §5.2.6.3) with a
+// type 1 "orig-ioi".
 func (p *PCSCF) charge(m *sip.Message, icid string) {
-	m.Set("P-Charging-Vector", "icid-value="+icid+";orig-ioi="+p.cfg().IOI)
+	m.Set("P-Charging-Vector", "icid-value="+icid+";orig-ioi="+type1IOI(p.cfg().IOI))
 }
+
+// type1IOI writes a type 1 IOI (TS 24.229 §7.2A.5.2.1): a quoted string, the
+// "Type 1" prefix (table 7.2A.5A) followed by the value. The P-CSCF's IOIs are
+// all type 1 (§4.5.4 a): between the P-CSCF and the S-CSCF).
+//
+// OPEN: §7.2A.5.2.1 shows no separator between the prefix and the value, so
+// none is written. Not yet checked against another network's messages.
+func type1IOI(v string) string { return `"Type 1` + v + `"` }
 
 // chargeResponse adds P-Charging-Vector to a phone's response
 // (TS 24.229 §5.2.6.4.4 6)).
@@ -384,7 +396,7 @@ func (p *PCSCF) chargeResponse(m *sip.Message, icid, origIOI string) {
 	if icid == "" {
 		return // RFC 7315 §5.6: icid-value is mandatory, and we were given none
 	}
-	m.Set("P-Charging-Vector", v+"term-ioi="+p.cfg().IOI)
+	m.Set("P-Charging-Vector", v+"term-ioi="+type1IOI(p.cfg().IOI))
 }
 
 // pathToken names one registration in our Path URI.

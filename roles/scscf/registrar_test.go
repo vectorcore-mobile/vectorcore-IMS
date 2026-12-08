@@ -484,9 +484,12 @@ func TestChargingVector(t *testing.T) {
 		"orig-ioi=v":                         "",
 		"":                                   "",
 	} {
-		if got := chargingVector(in); got != want {
+		if got := chargingVector(in, ""); got != want {
 			t.Errorf("%q: %q", in, got)
 		}
+	}
+	if got := chargingVector("icid-value=1;orig-ioi=v;term-ioi=x", `"Type 1h"`); got != `icid-value=1;orig-ioi=v;term-ioi="Type 1h"` {
+		t.Errorf("with term-ioi: %q", got)
 	}
 }
 

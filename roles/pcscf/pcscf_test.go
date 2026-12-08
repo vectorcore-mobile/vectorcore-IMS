@@ -223,7 +223,7 @@ func (r *rig) register() {
 			r.t.Errorf("%s: %q", h[0], second.Get(h[0]))
 		}
 	}
-	if !strings.Contains(second.Get("P-Charging-Vector"), "orig-ioi="+home) || !strings.Contains(second.Get("Path"), ";lr;ob>") ||
+	if !strings.Contains(second.Get("P-Charging-Vector"), "orig-ioi="+type1IOI(home)) || !strings.Contains(second.Get("Path"), ";lr;ob>") ||
 		first.Get("Path") != second.Get("Path") {
 		r.t.Errorf("REGISTER: %s", second.Bytes())
 	}
@@ -308,7 +308,7 @@ func TestReplayIncomingCall(t *testing.T) {
 		ok.Set("To", to.Get("To")+";tag=ue")
 		back := r.to(r.in(phone, "udp", ok), sAddr)
 		if back.Get("P-Asserted-Identity") != "<sip:+00002940266@"+home+">" ||
-			back.Get("P-Charging-Vector") != "icid-value=abc;orig-ioi=other;term-ioi="+home {
+			back.Get("P-Charging-Vector") != "icid-value=abc;orig-ioi=other;term-ioi="+type1IOI(home) {
 			t.Errorf("to the S-CSCF: %s", back.Bytes())
 		}
 		rr, _ := uris(to, "Record-Route")

@@ -193,6 +193,9 @@ func (m *Message) contentLength() (int, error) {
 	return n, nil
 }
 
+// IsToken reports whether s is an RFC 3261 §25.1 token.
+func IsToken(s string) bool { return isToken(s) }
+
 // RFC 3261 §25.1 — token.
 func isToken(s string) bool {
 	for i := 0; i < len(s); i++ {

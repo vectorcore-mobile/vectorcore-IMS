@@ -20,8 +20,7 @@ import (
 // dialogs.go.
 //
 // Not yet:
-//   - OPEN: type 1 and type 2 "orig-ioi"/"term-ioi" (§5.4.3.2 step 7,
-//     §5.4.3.3 step 7): no IOI value is configured; received IOIs are removed.
+// IOIs (§5.4.3.2 steps 2, 5 d), 7; §5.4.3.3 steps 4 d), 7, 7A): ioi.go.
 //   - OPEN: P-Charging-Function-Addresses (§5.4.3.2 step 8): not kept from Cx.
 
 // Local implements proxy.Router.
@@ -64,14 +63,23 @@ func (s *SCSCF) route(req *proxy.Request) proxy.Decision {
 		return s.subsequent(req)
 	case m.Method == "ACK" || m.Method == "CANCEL":
 		return proxy.Decision{Reject: 481, Why: "no transaction"} // RFC 3261 §16.11: forwarded only when we have its state
-	case ch != nil:
-		return s.returned(m, ch)
+	}
+	// The IOIs of the request as it reached us, for its responses (ioi.go):
+	// the handlers below remove them from the request.
+	pcv := m.Get("P-Charging-Vector")
+	orig, icid := pcvParam(pcv, "orig-ioi"), pcvParam(pcv, "icid-value")
+	if ch != nil {
+		// Back from an AS: our responses go to the AS, type 3.
+		return s.responseIOI(s.returned(m, ch), ch.session == cx.OriginatingRegistered, orig, icid, ioiType3)
 	}
 	own, _ := sip.ParseURI(req.OwnRoute)
-	if _, orig := own.Params.Get("orig"); req.OwnRoute != "" && orig {
-		return s.originating(req) // §5.4.3.1 — our Service-Route entry carries "orig"
+	if _, o := own.Params.Get("orig"); req.OwnRoute != "" && o {
+		// §5.4.3.1 — our Service-Route entry carries "orig"; responses go to
+		// the P-CSCF, type 1.
+		return s.responseIOI(s.originating(req), true, orig, icid, ioiType1)
 	}
-	return s.terminating(req) // §5.4.3.1, third case
+	// §5.4.3.1, third case; responses go to the network that sent it, type 2.
+	return s.responseIOI(s.terminating(req), false, orig, icid, ioiType2)
 }
 
 // trusted reports an address inside our trust domain.
@@ -134,7 +142,7 @@ func (s *SCSCF) returned(m *sip.Message, ch *chain) proxy.Decision {
 		}
 		return s.filters(m, ch, s.routeOut(ch))
 	}
-	// §5.4.3.3 step 7A — received IOIs (we have no values to put in).
+	// §5.4.3.3 step 7A — received IOIs; ours is added by toAS or toContacts.
 	m.Set("P-Charging-Vector", withoutParams(m.Get("P-Charging-Vector"), "orig-ioi", "term-ioi", "transit-ioi"))
 	if m.Get("P-Charging-Vector") == "" {
 		m.Del("P-Charging-Vector")
@@ -166,6 +174,8 @@ func (s *SCSCF) out(m *sip.Message, ch *chain) proxy.Decision {
 		return proxy.Decision{Reject: code, Why: err.Error() + " (" + dest.how + ")"}
 	}
 	m.RequestURI = dest.uri
+	// Step 7 — not to an AS: a type 2 "orig-ioi" of our network.
+	s.requestIOI(m, ioiType2)
 	nu, _ := sip.ParseURI(dest.uri)
 	if !s.cfg().Routing.home(nu.Host) || dest.next != s.cfg().Routing.ICSCF {
 		// Steps 10 and 14 — leaving our network: no access network details.
@@ -356,7 +366,8 @@ func (s *SCSCF) terminating(req *proxy.Request) proxy.Decision {
 	case !live:
 		return proxy.Decision{Reject: 480, Why: "no contact registered"} // step 10 a)
 	}
-	// Step 7 — no type 1 "orig-ioi" yet (see the OPEN above); received IOIs go.
+	// Step 7 — received IOIs go; toAS adds a type 3 "orig-ioi" (step 4 d)),
+	// toContacts a type 1.
 	m.Set("P-Charging-Vector", withoutParams(m.Get("P-Charging-Vector"), "orig-ioi", "term-ioi", "transit-ioi"))
 	if m.Get("P-Charging-Vector") == "" {
 		m.Del("P-Charging-Vector")
@@ -373,6 +384,9 @@ func (s *SCSCF) deliver(ch *chain) func(*sip.Message) proxy.Decision {
 }
 
 func (s *SCSCF) toContacts(m *sip.Message, ch *chain) proxy.Decision {
+	// §5.4.3.3 — "include a type 1 "orig-ioi" header field parameter if next
+	// hop is not an AS" (after step 7 and step 7A).
+	s.requestIOI(m, ioiType1)
 	c := canonical(ch.ruri)
 	sub := s.subscriber(ch.private)
 	id, _, live := sub.identity(c)

@@ -26,6 +26,7 @@ type Config struct {
 	IMS             struct {
 		Name       string          `yaml:"name"`
 		Realm      string          `yaml:"realm"`
+		IOI        string          `yaml:"ioi"`
 		DNSServer  string          `yaml:"dns_server"`
 		DNSTimeout config.Duration `yaml:"dns_timeout"`
 		Trusted    []string        `yaml:"trusted"`
@@ -77,7 +78,7 @@ func (s *SCSCF) ApplyConfig(c *Config) error {
 // Settings returns the S-CSCF settings, or an error for a bad value.
 func (c *Config) Settings() (Settings, error) {
 	r := c.Registration
-	s := Settings{Name: c.IMS.Name, Realm: c.IMS.Realm, MinExpires: time.Duration(r.MinExpires),
+	s := Settings{Name: c.IMS.Name, Realm: c.IMS.Realm, IOI: c.IMS.IOI, MinExpires: time.Duration(r.MinExpires),
 		MaxExpires: time.Duration(r.MaxExpires), DefaultExpires: time.Duration(r.DefaultExpires), AuthWait: time.Duration(r.AuthWait),
 		Timers: c.Transactions.Timers(), DNSTimeout: time.Duration(c.IMS.DNSTimeout),
 		RegEventMaxExpires: time.Duration(c.RegEvent.MaxExpires), TimerC: time.Duration(c.Transactions.TimerC)}

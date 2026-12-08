@@ -133,13 +133,16 @@ func (s *SCSCF) asRegister(as cx.ApplicationServer, link *asLink, to string, in,
 		}
 	}
 	if life > 0 {
-		// h) — the icid-value received.
-		// OPEN: §5.4.1.7 h) — a type 3 "orig-ioi" that identifies our network
-		// replaces the received one; no value is configured yet, so none is sent.
+		// h) — the icid-value received, and a type 3 "orig-ioi" of our
+		// network in place of the received one.
 		// Not yet: P-Charging-Function-Addresses (i), P-User-Database (j),
 		// registration token (l).
 		if icid := pcvParam(in.Get("P-Charging-Vector"), "icid-value"); icid != "" {
-			m.Add("P-Charging-Vector", "icid-value="+icid)
+			v := "icid-value=" + icid
+			if ours := s.ioi(ioiType3); ours != "" {
+				v += ";orig-ioi=" + ours
+			}
+			m.Add("P-Charging-Vector", v)
 		}
 		body, ct := asBody(as, in, ok)
 		if ct != "" {

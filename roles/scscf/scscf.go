@@ -37,6 +37,10 @@ type Settings struct {
 	// REGISTER (pcap: testdata/pcaps/volte-iphone-mo-remote-bye.pcap frames 1, 5).
 	// Which one, and must the UE's realm match? Configured for now.
 	Realm string
+	// IOI names our network in "orig-ioi" and "term-ioi" (TS 24.229 §4.5.4;
+	// operator decision 2026-12-08: the home network domain). "" adds none:
+	// received IOIs are still removed where the clauses say so.
+	IOI string
 	// TS 24.229 §5.4.1.1 — "The network operator defines minimum and maximum
 	// times for each registration."
 	MinExpires, MaxExpires time.Duration
@@ -93,6 +97,11 @@ func (s Settings) Validate() error {
 	}
 	if s.Realm == "" {
 		errs = append(errs, errors.New("ims.realm is required"))
+	}
+	if s.IOI != "" && !sip.IsToken(s.IOI) {
+		// A type 2 IOI is sent as it is (TS 24.229 §7.2A.5.2.1), so it must
+		// be a token (RFC 7315 §5.6 gen-value).
+		errs = append(errs, errors.New("ims.ioi must be a token, such as a domain name"))
 	}
 	if s.MinExpires < time.Second || s.MaxExpires < s.MinExpires || s.DefaultExpires < s.MinExpires || s.DefaultExpires > s.MaxExpires {
 		errs = append(errs, errors.New("registration: min_expires must be at least 1s, max_expires at least min_expires, and default_expires between them"))
@@ -268,21 +277,27 @@ func (s *SCSCF) reject(tx *txn.Server, code int, why string, extra ...string) {
 	tx.Respond(r)
 }
 
-// response builds a response with the charging vector of TS 24.229 §5.4.1.2.3
-// ("For any error response") and §5.4.1.2.2F e).
+// response builds a response to a REGISTER with the charging vector of TS
+// 24.229 §5.4.1.2.3 ("For any error response") and §5.4.1.2.2F e): a type 1
+// "term-ioi".
 func (s *SCSCF) response(tx *txn.Server, code int) *sip.Message {
+	return s.responseTo(tx, code, s.ioi(ioiType1))
+}
+
+// responseTo builds a response whose charging vector carries term, our
+// "term-ioi" ("" for none).
+func (s *SCSCF) responseTo(tx *txn.Server, code int, term string) *sip.Message {
 	r := sip.NewResponse(tx.Req, code, tx.Tag)
-	if pcv := chargingVector(tx.Req.Get("P-Charging-Vector")); pcv != "" {
+	if pcv := chargingVector(tx.Req.Get("P-Charging-Vector"), term); pcv != "" {
 		r.Set("P-Charging-Vector", pcv)
 	}
 	return r
 }
 
 // chargingVector keeps "icid-value" and "orig-ioi" of a request's
-// P-Charging-Vector, or "" without an icid-value (RFC 7315 §5.6: mandatory).
-// OPEN: TS 24.229 §5.4.1.2.2F e), §5.4.1.2.3 — a type 1 "term-ioi" that
-// identifies our network is added, but no value is configured yet.
-func chargingVector(v string) string {
+// P-Charging-Vector and adds term as "term-ioi" (if not ""), or returns ""
+// without an icid-value (RFC 7315 §5.6: mandatory).
+func chargingVector(v, term string) string {
 	var icid, orig string
 	for _, p := range strings.Split(v, ";") {
 		n, val, _ := strings.Cut(strings.TrimSpace(p), "=")
@@ -299,6 +314,9 @@ func chargingVector(v string) string {
 	out := "icid-value=" + icid
 	if orig != "" {
 		out += ";orig-ioi=" + orig
+	}
+	if term != "" {
+		out += ";term-ioi=" + term
 	}
 	return out
 }

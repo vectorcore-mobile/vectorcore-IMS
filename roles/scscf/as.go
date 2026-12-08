@@ -17,8 +17,6 @@ import (
 //   - OPEN: §5.4.3.2 step 5 b) — "orig-cdiv" (RFC 8498) and
 //     regstate=unreg are not sent: the Originating_CDIV and unregistered
 //     session cases are not run yet.
-//   - OPEN: §5.4.3.2 step 5 d), §5.4.3.3 step 4 d) — no type 3 "orig-ioi"
-//     value is configured (see routing.go).
 //   - OPEN: §5.4.3.3 step 3 b) — a terminating request an AS retargeted is
 //     routed on (choice a)); originating services after retargeting
 //     (ORIGINATING_CDIV) are not run.
@@ -170,6 +168,8 @@ func (s *SCSCF) toAS(m *sip.Message, ch *chain, as cx.ApplicationServer, rest fu
 	if err == nil && u.IsSIP() {
 		// Step 5 b), step 4 c) — we support P-Served-User (RFC 5502).
 		m.Set("P-Served-User", s.servedUser(ch))
+		// Step 5 d), step 4 d) — a type 3 "orig-ioi" in place of any received.
+		s.requestIOI(m, ioiType3)
 		if ch.session == cx.OriginatingRegistered && !s.cfg().TrustAS {
 			// Step 5 c) — an AS outside the trust domain.
 			m.Set("P-Charging-Vector", withoutParams(m.Get("P-Charging-Vector"), "access-network-charging-info"))

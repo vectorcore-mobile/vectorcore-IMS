@@ -3,6 +3,8 @@
 | We | Kamailio (our config) | Source |
 |---|---|---|
 | Add P-Charging-Vector with orig-ioi to REGISTER | Adds none to REGISTER | TS 24.229 §5.2.2.1 |
+| P-CSCF IOIs written as type 1: `"Type 1<value>"`, quoted | Bare value | TS 24.229 §7.2A.5.2.1 |
+| S-CSCF adds its own IOIs (type 1, 2, 3 by next hop) | Adds none; only reads them (ims_charging) | TS 24.229 §4.5.4, §5.4 |
 | Add to Require; leave Supported alone | Replaces both headers | TS 24.229 §5.2.2.1 |
 | Own Path token per phone | `sip:term@` for everyone | TS 24.229 §5.2.2.1 |
 | Pass the Contact on unchanged | Adds `;alias=` | RFC 3261 §16.6 (a proxy does not change Contact) |

@@ -266,6 +266,9 @@ func (s Settings) Validate() error {
 	bad(s.Host == "", "ims.host is required")
 	bad(len(s.Trusted) == 0, "ims.trusted must list the P-CSCFs and the PSAPs or gateways")
 	bad(s.IOI == "", "ims.ioi is required")
+	// Sent as it is: a type 2 IOI (TS 24.229 §7.2A.5.2.1), so a token
+	// (RFC 7315 §5.6 gen-value).
+	bad(s.IOI != "" && !sip.IsToken(s.IOI), "ims.ioi must be a token, such as a domain name")
 	for n, u := range s.Numbers {
 		bad(n == "" || strings.Trim(n, "0123456789*#") != "", "emergency.numbers: "+n+" is not a number")
 		bad(!isSOS(strings.ToLower(u)), "emergency.numbers: "+u+" is not an emergency service URN (urn:service:sos...)")

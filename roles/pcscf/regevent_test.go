@@ -71,7 +71,7 @@ func TestSubscribe(t *testing.T) {
 			}
 		}
 		if sub.RequestURI != "sip:+00002940266@"+home || !strings.HasPrefix(sub.Get("From"), "<sip:pcscf."+home+":5060>") ||
-			!strings.Contains(sub.Get("P-Charging-Vector"), "orig-ioi="+home) || strings.Contains(sub.Get("P-Charging-Vector"), "term-ioi") {
+			!strings.Contains(sub.Get("P-Charging-Vector"), "orig-ioi="+type1IOI(home)) || strings.Contains(sub.Get("P-Charging-Vector"), "term-ioi") {
 			t.Errorf("%s", sub.Bytes())
 		}
 		// A refresh by the phone does not subscribe again.
@@ -97,7 +97,7 @@ func TestNotifyWithCapturedDocument(t *testing.T) {
 		sub := r.registerSub()
 		msgs, _, _ := load(t, "volte-iphone-mo-remote-bye.pcap")
 		n := r.to(r.in(sAddr, "udp", notifyFor(sub, 4, "active;expires=86400", string(msgs[16].Body))), sAddr)
-		if n.StatusCode != 200 || n.Get("P-Charging-Vector") != "icid-value=theirs;orig-ioi=other;term-ioi="+home {
+		if n.StatusCode != 200 || n.Get("P-Charging-Vector") != "icid-value=theirs;orig-ioi=other;term-ioi="+type1IOI(home) {
 			t.Errorf("%s", n.Bytes())
 		}
 		if len(r.ids()) != 3 {

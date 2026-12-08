@@ -37,10 +37,13 @@ type watch struct {
 	event     string // the Event header field, id parameter included (RFC 6665 §8.2.1)
 	icid      string // §5.4.2.1.1 1B), 2)
 	origIOI   string
-	termIOI   string // §5.4.2.1.2 — stored from responses to our NOTIFYs
-	expires   time.Time
-	timer     *time.Timer
-	done      bool
+	// fromAS: the subscriber is an AS of the user's filters, not the user or
+	// a P-CSCF on its Path (§5.4.2.1.1, §5.4.2.1.2: type 3 IOIs, not type 1).
+	fromAS  bool
+	termIOI string // §5.4.2.1.2 — stored from responses to our NOTIFYs
+	expires time.Time
+	timer   *time.Timer
+	done    bool
 }
 
 // change is what an event did to one registration, for the next NOTIFY:
@@ -103,13 +106,14 @@ func (s *SCSCF) subscribe(tx *txn.Server) {
 		s.refuse(tx, 480, "no binding for the Request-URI")
 		return
 	}
-	if !s.authorized(sub, m) {
+	ok, fromAS := s.authorized(sub, m)
+	if !ok {
 		s.refuse(tx, 403, "subscriber not authorized") // §5.4.2.1.1 1)
 		return
 	}
 	w := &watch{sub: sub, token: strings.ToLower(sip.NewTag()), callID: m.Get("Call-ID"), localTag: tx.Tag,
 		remoteTag: from.Tag(), fromURI: from.URI, toURI: to.URI, target: contact.URI, remoteSeq: uint32(seq), event: m.Get("Event"),
-		icid: pcvParam(m.Get("P-Charging-Vector"), "icid-value"), origIOI: pcvParam(m.Get("P-Charging-Vector"), "orig-ioi")}
+		icid: pcvParam(m.Get("P-Charging-Vector"), "icid-value"), origIOI: pcvParam(m.Get("P-Charging-Vector"), "orig-ioi"), fromAS: fromAS}
 	w.routes, _ = m.List("Record-Route")
 	s.answerSubscribe(tx, w, life)
 	if life == 0 {
@@ -170,9 +174,10 @@ func (s *SCSCF) refresh(tx *txn.Server, life time.Duration, seq uint32, target s
 	go s.sendNotify(s.notifyFor(w, nil, "")) // RFC 6665 §4.2.1.2
 }
 
-// answerSubscribe sends the 200 (§5.4.2.1.1 3)).
+// answerSubscribe sends the 200 (§5.4.2.1.1 3)): a type 3 "term-ioi" to an
+// AS, a type 1 to the user or its P-CSCF.
 func (s *SCSCF) answerSubscribe(tx *txn.Server, w *watch, life time.Duration) {
-	r := s.response(tx, 200)
+	r := s.responseTo(tx, 200, s.ioi(w.ioiType()))
 	// RFC 3261 §12.1.1 — the UAS copies the Record-Route header fields of a
 	// dialog-creating request into the response, so the subscriber learns the
 	// route set (lab 2026-12-05: without it the P-CSCF refused the phone's
@@ -194,10 +199,22 @@ func (s *SCSCF) contactURI(w *watch) string {
 }
 
 // refuse answers a SUBSCRIBE with an error.
+//
+// OPEN: §5.4.2.1.1 gives the "term-ioi" of an error response by who sent the
+// SUBSCRIBE (an AS: type 3; the user or its Path: type 1). These errors come
+// before that is known (or for one that is neither), so none is added.
 func (s *SCSCF) refuse(tx *txn.Server, code int, why string) {
 	s.Rejected.Add(1)
 	s.log.Warn("SUBSCRIBE rejected", "code", code, "why", why, "remote", tx.Src.Remote, "call_id", tx.Req.Get("Call-ID"))
-	tx.Respond(s.response(tx, code))
+	tx.Respond(s.responseTo(tx, code, ""))
+}
+
+// ioiType is the type of the IOIs towards the subscriber.
+func (w *watch) ioiType() int {
+	if w.fromAS {
+		return ioiType3
+	}
+	return ioiType1
 }
 
 // keep (re)arms the expiry of a subscription and records it. Caller holds sub.mu.
@@ -323,9 +340,13 @@ func (s *SCSCF) notifyFor(w *watch, changes []change, state string) *notifyReq {
 		m.SetList("Route", w.routes) // 1)
 	}
 	if w.icid != "" {
-		// 5) OPEN: the type 1 or type 3 "orig-ioi" that identifies our
-		// network; no value is configured yet.
-		m.Add("P-Charging-Vector", "icid-value="+w.icid)
+		// 5) — a type 3 "orig-ioi" towards an AS, a type 1 towards the user
+		// or its Path; no "term-ioi".
+		v := "icid-value=" + w.icid
+		if ours := s.ioi(w.ioiType()); ours != "" {
+			v += ";orig-ioi=" + ours
+		}
+		m.Add("P-Charging-Vector", v)
 	}
 	m.Body = s.reginfo(w.sub, changes, w.version)
 	w.version++
@@ -544,7 +565,10 @@ func (sub *subscriber) bound(aor string) bool {
 // authorized is §5.4.2.1.1 1): the subscriber, from P-Asserted-Identity (NOTE 1),
 // is a non-barred identity of the user, an entity in a Path of its bindings
 // (its P-CSCF), or, in our trust domain, an AS of its filters. Caller holds sub.mu.
-func (s *SCSCF) authorized(sub *subscriber, m *sip.Message) bool {
+//
+// fromAS tells which: an AS of the filters, or the user or an entity on its
+// Path (the two cases of §5.4.2.1.1 3) for the IOI type).
+func (s *SCSCF) authorized(sub *subscriber, m *sip.Message) (ok, fromAS bool) {
 	list, _ := m.List("P-Asserted-Identity")
 	for _, v := range list {
 		n, err := sip.ParseNameAddr(v)
@@ -552,29 +576,31 @@ func (s *SCSCF) authorized(sub *subscriber, m *sip.Message) bool {
 			continue
 		}
 		pai := n.URI
+		as := false
 		for _, r := range sub.regs {
 			for _, sv := range r.services {
 				for _, id := range sv.ids {
 					if !id.Barred && canonical(id.Identity) != "" && canonical(id.Identity) == canonical(pai) {
-						return true
+						return true, false
 					}
 				}
 				for _, f := range sv.filters {
-					if s.cfg().TrustAS && sameEntity(f.Server.Name, pai) {
-						return true
-					}
+					as = as || s.cfg().TrustAS && sameEntity(f.Server.Name, pai)
 				}
 			}
 			for _, b := range r.bindings {
 				for _, p := range b.path {
 					if pn, err := sip.ParseNameAddr(p); err == nil && sameEntity(pn.URI, pai) {
-						return true
+						return true, false
 					}
 				}
 			}
 		}
+		if as {
+			return true, true
+		}
 	}
-	return false
+	return false, false
 }
 
 // sameEntity compares the user, host and port of two SIP URIs, the parameters

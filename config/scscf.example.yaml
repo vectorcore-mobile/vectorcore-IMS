@@ -32,6 +32,11 @@ ims:
   # The "realm" of our challenges. Our phones use the home domain (TS 24.229 5.4.1.2.1A
   # asks for "a globally unique name of the S-CSCF"; see the OPEN in roles/scscf).
   realm: ims.example.net
+  # Names this network in the orig-ioi and term-ioi of charging headers (TS 24.229 4.5.4):
+  # type 1 towards P-CSCFs, type 2 towards other networks, type 3 towards application
+  # servers. Usually the home network domain, the same as the P-CSCF's ims.ioi. Leave
+  # empty to add none.
+  ioi: ims.example.net
   dns_server: 192.0.2.53:53  # finds next hops and application servers (RFC 3263), and ENUM
   dns_timeout: 2s
   # Our trust domain (TS 24.229 5.4.3): P-CSCFs, I-CSCFs, application servers. Addresses or
