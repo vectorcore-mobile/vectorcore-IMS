@@ -1,0 +1,53 @@
+# Tests and builds on every push and pull request to main.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (gofmt, vet, race)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      # Tests that need root (IPsec in a network namespace) skip themselves.
+      - run: make test
+
+  build:
+    name: Build and UI check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Build (UI from source, then the four programs)
+        run: make build VERSION=0.1.0-${GITHUB_SHA::7}
+      - name: Committed UI matches its source
+        run: |
+          git diff --exit-code -- web/dist web/openapi*.json web/src/*.gen.ts
+          test -z "$(git ls-files --others --exclude-standard web/dist)"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vectorcore-ims-${{ github.sha }}
+          path: bin/
+          retention-days: 7

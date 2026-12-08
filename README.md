@@ -1,5 +1,7 @@
 # vectorcore-ims
 
+[![CI](https://github.com/vectorcore-mobile/vectorcore-IMS/actions/workflows/ci.yml/badge.svg)](https://github.com/vectorcore-mobile/vectorcore-IMS/actions/workflows/ci.yml)
+
 > [!WARNING]
 > **Alpha software, under active development.** The core paths (registration, calls between
 > phones and to outside numbers) are tested in a lab with real phones and work, but features are
