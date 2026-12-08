@@ -19,20 +19,33 @@ type fixed struct{ hop Hop }
 func (f fixed) Local(sip.URI) bool      { return false }
 func (f fixed) Route(*Request) Decision { return Decision{Hops: []Hop{f.hop}} }
 
+// udpTCPPair listens on UDP and TCP with the same free port on loopback. The
+// TCP port may be taken although the UDP one was free (CI runner, 2026-12-08:
+// "bind: address already in use"): then a new port is tried.
+func udpTCPPair(t *testing.T) (net.PacketConn, net.Listener) {
+	t.Helper()
+	for range 20 {
+		pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln, err := net.Listen("tcp", pc.LocalAddr().String())
+		if err == nil {
+			return pc, ln
+		}
+		_ = pc.Close()
+	}
+	t.Fatal("no port free for both UDP and TCP")
+	return nil, nil
+}
+
 // The whole stack over real sockets: phone -> proxy -> server and back.
 func TestRealSockets(t *testing.T) {
 	log := slog.New(slog.DiscardHandler)
 	for _, tc := range [][2]string{{"udp", "udp"}, {"tcp", "tcp"}, {"udp", "tcp"}, {"tcp", "udp"}} {
 		t.Run(tc[0]+" to "+tc[1], func(t *testing.T) {
-			far, err := net.ListenPacket("udp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
+			far, ln := udpTCPPair(t)
 			defer far.Close()
-			ln, err := net.Listen("tcp", far.LocalAddr().String())
-			if err != nil {
-				t.Fatal(err)
-			}
 			defer ln.Close()
 			p, err := New(Config{TimerC: timerC, Schemes: []string{"sip"}},
 				fixed{Hop{Dest: transport.Dest{Network: tc[1], Addr: netip.MustParseAddrPort(far.LocalAddr().String())}, Timers: timers}}, log)

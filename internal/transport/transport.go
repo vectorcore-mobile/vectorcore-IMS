@@ -96,19 +96,28 @@ func Listen(addr netip.AddrPort, limits Limits, log *slog.Logger) (*Server, erro
 	if err := limits.Validate(); err != nil {
 		return nil, err
 	}
-	tcp, err := net.ListenTCP("tcp", net.TCPAddrFromAddrPort(addr))
-	if err != nil {
-		return nil, fmt.Errorf("listen tcp: %w", err)
+	// With port 0 (tests) UDP takes the port TCP was given. Another socket may
+	// hold that UDP port already: then both are tried again on a new port.
+	tries := 1
+	if addr.Port() == 0 {
+		tries = 20
 	}
-	// With port 0 (tests) UDP takes the port TCP was given.
-	bound := tcp.Addr().(*net.TCPAddr).AddrPort()
-	udp, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(bound))
-	if err != nil {
-		_ = tcp.Close()
-		return nil, fmt.Errorf("listen udp: %w", err)
+	for i := 1; ; i++ {
+		tcp, err := net.ListenTCP("tcp", net.TCPAddrFromAddrPort(addr))
+		if err != nil {
+			return nil, fmt.Errorf("listen tcp: %w", err)
+		}
+		bound := tcp.Addr().(*net.TCPAddr).AddrPort()
+		udp, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(bound))
+		if err != nil {
+			_ = tcp.Close()
+			if i < tries {
+				continue
+			}
+			return nil, fmt.Errorf("listen udp: %w", err)
+		}
+		return &Server{limits: limits, log: log, udp: udp, tcp: tcp, conns: map[*Conn]struct{}{}}, nil
 	}
-	s := &Server{limits: limits, log: log, udp: udp, tcp: tcp, conns: map[*Conn]struct{}{}}
-	return s, nil
 }
 
 // Start begins reading. The handler must be ready. Call it once, before any

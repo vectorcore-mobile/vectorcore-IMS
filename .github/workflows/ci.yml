@@ -26,7 +26,36 @@ jobs:
         with:
           go-version-file: go.mod
       # Tests that need root (IPsec in a network namespace) skip themselves.
-      - run: make test
+      - name: make test
+        shell: bash # with pipefail: tee keeps make's exit status
+        run: make test 2>&1 | tee test.log
+      # Job logs need a GitHub login; annotations (on the run page and from the
+      # API) do not. One per failing test, or the end of the log otherwise.
+      - name: Failures as annotations
+        if: failure()
+        shell: python3 {0}
+        run: |
+          import re
+          lines = open("test.log", errors="replace").read().splitlines()
+          def emit(title, body):
+              body = "\n".join(body).replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+              print(f"::error title={title}::{body}")
+          found = 0
+          for i, l in enumerate(lines):
+              m = re.match(r"\s*--- FAIL: (\S+)", l)
+              if not m:
+                  continue
+              body = [l.strip()]
+              for n in lines[i + 1:i + 40]:
+                  if re.match(r"\s*--- (FAIL|PASS|SKIP)|FAIL\s|ok\s|=== ", n) or not n.startswith(" "):
+                      break
+                  body.append(n.strip())
+              emit(m.group(1), body)
+              found += 1
+              if found == 10:
+                  break
+          if not found:
+              emit("make test", lines[-30:])
 
   build:
     name: Build and UI check

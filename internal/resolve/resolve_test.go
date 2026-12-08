@@ -86,13 +86,20 @@ func TestURI(t *testing.T) {
 
 // A real DNS server on loopback, with a truncated UDP answer.
 func TestClient(t *testing.T) {
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ln, err := net.Listen("tcp", pc.LocalAddr().String())
-	if err != nil {
-		t.Fatal(err)
+	// The same free port for UDP and TCP; the TCP one may be taken, then a
+	// new port is tried.
+	var pc net.PacketConn
+	var ln net.Listener
+	for i := 0; ln == nil; i++ {
+		p, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if l, err := net.Listen("tcp", p.LocalAddr().String()); err == nil {
+			pc, ln = p, l
+		} else if _ = p.Close(); i == 19 {
+			t.Fatal(err)
+		}
 	}
 	rr, _ := dns.NewRR(`big.example. 60 IN NAPTR 10 20 "s" "SIP+D2U" "" _sip._udp.big.example.`)
 	h := dns.HandlerFunc(func(w dns.ResponseWriter, q *dns.Msg) {
