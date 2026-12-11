@@ -481,6 +481,29 @@ func TestHopWait(t *testing.T) {
 		r.want(ue, "100 486") // nothing from the given-up hop
 		r.in(ue, msg("ACK", ""))
 	})
+	test(t, func(r *rig) { // a 2xx that crosses the CANCEL goes to Abandoned (RFC 3261 §9.1)
+		r.d.Hops[0].Wait = 2 * time.Second
+		var got []int
+		r.d.Abandoned = func(m *sip.Message) { r.mu.Lock(); got = append(got, m.StatusCode); r.mu.Unlock() }
+		r.in(ue, msg("INVITE", ""))
+		time.Sleep(2*time.Second + time.Millisecond)
+		synctest.Wait()
+		r.find(hopB, "INVITE")
+		r.answer(hopA, "INVITE", 180)
+		r.answer(hopA, "INVITE", 183) // a second provisional: no second CANCEL
+		if sent, _ := r.to(hopA); strings.Count(sent, "CANCEL") != 1 {
+			t.Errorf("sent to hopA: %q", sent)
+		}
+		r.answer(hopA, "INVITE", 200)
+		r.mu.Lock()
+		if len(got) != 1 || got[0] != 200 {
+			t.Errorf("Abandoned got %v", got)
+		}
+		r.mu.Unlock()
+		r.answer(hopB, "INVITE", 486)
+		r.want(ue, "100 486") // the given-up hop's 200 is not passed on
+		r.in(ue, msg("ACK", ""))
+	})
 	test(t, func(r *rig) { // a 100 in time stops the wait
 		r.d.Hops[0].Wait = 2 * time.Second
 		r.in(ue, msg("INVITE", ""))

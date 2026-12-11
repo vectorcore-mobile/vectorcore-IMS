@@ -32,6 +32,7 @@ type respContext struct {
 	waitTimer    *time.Timer         // Hop.Wait of the current hop
 	heard        bool                // the current hop sent a response
 	stale        map[int]*txn.Client // INVITE hops given up by Hop.Wait
+	staleCancel  map[int]bool        // stale hops already sent a CANCEL
 	finalFor     int                 // the hop whose final response was received
 	answered     bool                // a 2xx is being passed on
 	aborted      bool                // given up by the role
@@ -295,8 +296,16 @@ func (c *respContext) late(n int, r *sip.Message) {
 	}
 	switch code := r.StatusCode; {
 	case code < 200:
-		delete(c.stale, n)
-		c.cancelClient(cl)
+		// RFC 3261 §9.1 — the CANCEL waits for a provisional; one is enough.
+		// The hop stays in stale until its final response: a 2xx may cross
+		// the CANCEL (§9.1, §15) and must still reach Abandoned.
+		if !c.staleCancel[n] {
+			if c.staleCancel == nil {
+				c.staleCancel = map[int]bool{}
+			}
+			c.staleCancel[n] = true
+			c.cancelClient(cl)
+		}
 		c.mu.Unlock()
 	case code < 300:
 		abandoned := c.d.Abandoned
@@ -308,6 +317,7 @@ func (c *respContext) late(n int, r *sip.Message) {
 		}
 	default:
 		delete(c.stale, n)
+		delete(c.staleCancel, n)
 		c.mu.Unlock()
 	}
 }
