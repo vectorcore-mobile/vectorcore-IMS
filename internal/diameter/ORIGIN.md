@@ -29,4 +29,8 @@ RFC 3539 §3.4.1 [5] keeps it out of service until three watchdogs are answered 
 The watchdogLoop comment that gave this as the reason for handling messages received
 in REOPEN was corrected; whether to throw them away instead is left OPEN.
 
+2026-12-11: `Peer.request` takes the SUSPECT signal before sending, not after; a peer that
+turned SUSPECT in between left the request waiting for its timeout instead of failing over
+(seen in CI as TestPoolFailsOverOnSuspect timing out).
+
 SMSC-only applications, commands and SMS code were not copied.

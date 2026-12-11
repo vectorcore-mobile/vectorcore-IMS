@@ -195,10 +195,12 @@ func (p *Peer) request(ctx context.Context, req *codec.Message, leave func() boo
 		delete(s.pending, id)
 		s.mu.Unlock()
 	}()
+	// Taken before sending: a peer that turns SUSPECT as soon as the request
+	// is out must still be seen.
+	suspect := s.suspectSignal()
 	if err := s.send(req); err != nil {
 		return nil, err
 	}
-	suspect := s.suspectSignal()
 	for {
 		select {
 		case ans := <-ch:
