@@ -38,7 +38,9 @@ type Hop struct {
 	// 100 included. Without one the hop is given up and the next tried, for an
 	// INVITE too: as no CANCEL may go before a provisional response (RFC 3261
 	// §9.1), a provisional that comes later is answered with a CANCEL, and a
-	// 2xx goes to Decision.Abandoned.
+	// 2xx goes to Decision.Abandoned; without one it is passed on like any
+	// 2xx (RFC 3261 §16.7 step 5), even after a final response, and the hop
+	// tried since is cancelled.
 	Wait time.Duration
 	// Waited, if set, is asked when Wait has passed: false keeps waiting for
 	// this hop (until its transaction ends).
@@ -70,7 +72,9 @@ type Decision struct {
 	// this response on; cancel, and answer the request with that code instead.
 	Hold func(m *sip.Message) (code int)
 	// Abandoned gets every 2xx to an INVITE that is not passed on because the
-	// request was given up. It must acknowledge and end that dialog.
+	// request was given up (Decision.Started, Decision.Hold, or a hop given up
+	// by Hop.Wait). It must acknowledge and end that dialog. Without it, the
+	// 2xx of a hop given up by Hop.Wait is passed on.
 	Abandoned func(m *sip.Message)
 	// Started gets a function that gives the request up with a code. It does
 	// nothing once the request has finished. reason, if not empty, is the Reason

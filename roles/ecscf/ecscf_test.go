@@ -165,6 +165,12 @@ func TestRouteToPSAP(t *testing.T) {
 		len(h.Route) != 1 || h.Wait != 5*time.Second {
 		t.Errorf("first hop %+v", h)
 	}
+	// No Abandoned: a PSAP that answers after psap_timeout still gets the
+	// call, as the proxy passes its 2xx on (RFC 3261 §16.7 step 5;
+	// internal/proxy TestHopWait).
+	if d.Abandoned != nil {
+		t.Error("Abandoned set")
+	}
 	if d.Hops[1].Dest.Addr.String() != "198.51.100.81:5060" {
 		t.Errorf("second hop %+v", d.Hops[1])
 	}

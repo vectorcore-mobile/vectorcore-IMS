@@ -33,6 +33,7 @@ type respContext struct {
 	heard        bool                // the current hop sent a response
 	stale        map[int]*txn.Client // INVITE hops given up by Hop.Wait
 	staleCancel  map[int]bool        // stale hops already sent a CANCEL
+	elsewhere    bool                // a stale hop's 2xx was passed on: the current hop is cancelled
 	finalFor     int                 // the hop whose final response was received
 	answered     bool                // a 2xx is being passed on
 	aborted      bool                // given up by the role
@@ -308,13 +309,25 @@ func (c *respContext) late(n int, r *sip.Message) {
 		}
 		c.mu.Unlock()
 	case code < 300:
-		abandoned := c.d.Abandoned
-		c.mu.Unlock()
-		if abandoned != nil {
-			out := r.Clone()
-			out.SetTopVia(nil)
+		out := r.Clone()
+		out.SetTopVia(nil)
+		if abandoned := c.d.Abandoned; abandoned != nil {
+			c.mu.Unlock()
 			abandoned(out)
+			return
 		}
+		// RFC 3261 §16.7 step 5 — every 2xx to an INVITE is forwarded, also
+		// after a final response. Step 10 — once a final response is
+		// forwarded, the pending hop gets a CANCEL: now if it sent a
+		// provisional, otherwise when it does (§9.1).
+		if !c.done {
+			c.elsewhere, c.wantCancel = true, true
+			if c.provisional {
+				c.sendCancel()
+			}
+		}
+		c.mu.Unlock()
+		c.finish2xx(out)
 	default:
 		delete(c.stale, n)
 		delete(c.staleCancel, n)
@@ -448,7 +461,7 @@ func (c *respContext) handle(n int, r *sip.Message) {
 		if c.invite && code > 100 && !c.done {
 			c.resetTimerC() // item 2
 		}
-		if c.wantCancel && (!c.done || c.aborted) {
+		if c.wantCancel && (!c.done || c.aborted || c.elsewhere) {
 			c.sendCancel()
 		}
 		forward := code > 100 && !c.done
@@ -514,7 +527,11 @@ func (c *respContext) finish2xx(out *sip.Message) {
 	if onResponse != nil {
 		onResponse(out, false)
 	}
-	c.tx.Respond(out)
+	if !c.tx.Respond(out) && c.invite {
+		// A final response that was not a 2xx went first (a hop given up
+		// by Hop.Wait answered late): RFC 3261 §16.7 step 5.
+		c.tx.ForwardLate(out)
+	}
 	if first {
 		c.end()
 	}

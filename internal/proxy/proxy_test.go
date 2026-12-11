@@ -504,6 +504,53 @@ func TestHopWait(t *testing.T) {
 		r.want(ue, "100 486") // the given-up hop's 200 is not passed on
 		r.in(ue, msg("ACK", ""))
 	})
+	test(t, func(r *rig) { // no Abandoned: the late 2xx is passed on, the hop tried since is cancelled (RFC 3261 §16.7)
+		r.d.Hops[0].Wait = 2 * time.Second
+		r.in(ue, msg("INVITE", ""))
+		time.Sleep(2*time.Second + time.Millisecond)
+		synctest.Wait()
+		r.answer(hopB, "INVITE", 180)
+		r.answer(hopA, "INVITE", 180) // the given-up hop: CANCEL
+		r.answer(hopA, "INVITE", 200)
+		r.want(ue, "100 180 200")
+		if got, _ := r.to(hopB); !strings.HasSuffix(got, "CANCEL") || strings.Count(got, "CANCEL") != 1 {
+			t.Errorf("sent to hopB: %q", got)
+		}
+		r.answer(hopB, "INVITE", 487)
+		r.answer(hopA, "INVITE", 200) // a retransmitted 2xx passes too
+		r.want(ue, "100 180 200 200")
+	})
+	test(t, func(r *rig) { // the hop tried since has sent nothing yet: CANCEL on its first provisional
+		r.d.Hops[0].Wait = 2 * time.Second
+		r.in(ue, msg("INVITE", ""))
+		time.Sleep(2*time.Second + time.Millisecond)
+		synctest.Wait()
+		r.answer(hopA, "INVITE", 200)
+		r.want(ue, "100 200")
+		if got, _ := r.to(hopB); strings.Contains(got, "CANCEL") {
+			t.Errorf("CANCEL before a provisional: %q", got)
+		}
+		r.answer(hopB, "INVITE", 180)
+		if got, _ := r.to(hopB); strings.Count(got, "CANCEL") != 1 {
+			t.Errorf("sent to hopB: %q", got)
+		}
+		r.answer(hopB, "INVITE", 487)
+		r.want(ue, "100 200") // neither the 180 nor the 487 is passed on
+	})
+	test(t, func(r *rig) { // after a final response that was not a 2xx, the late 2xx still goes to the caller
+		r.d.Hops[0].Wait = 2 * time.Second
+		r.in(ue, msg("INVITE", ""))
+		time.Sleep(2*time.Second + time.Millisecond)
+		synctest.Wait()
+		r.answer(hopB, "INVITE", 486)
+		r.want(ue, "100 486")
+		r.answer(hopA, "INVITE", 180)
+		r.answer(hopA, "INVITE", 200)
+		r.want(ue, "100 486 200")
+		r.in(ue, msg("INVITE", "")) // a retransmitted INVITE still gets the 486
+		r.want(ue, "100 486 200 486")
+		r.in(ue, msg("ACK", ""))
+	})
 	test(t, func(r *rig) { // a 100 in time stops the wait
 		r.d.Hops[0].Wait = 2 * time.Second
 		r.in(ue, msg("INVITE", ""))

@@ -50,7 +50,9 @@ emergency:
   cpc: false
   oli: ""
   # A PSAP that has not answered at all by then is given up and the next one tried;
-  # a 4xx or 5xx answer also moves on. Less than 64 x transactions.t1.
+  # a 4xx or 5xx answer also moves on. Less than 64 x transactions.t1. If the PSAP
+  # given up answers after all, it gets the call and the target tried since is
+  # cancelled (RFC 3261 16.7).
   psap_timeout: 5s
   # A 3xx (redirect) from the PSAP side is followed this many times, to the Contacts it
   # gives; 0 passes it back to the phone. 911 service providers ask for 302 support.

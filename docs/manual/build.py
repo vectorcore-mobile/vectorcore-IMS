@@ -686,7 +686,8 @@ ROLE_NOTES = {
         "A target is either `psap` (a SIP URI with lr; optional `ibcf` in front and `plain_urn`) or `tel` with `bgcf`. "
         "`urn:service:sos` must have a route.",
         "`psap_timeout` must be less than 64 × `transactions.t1`. A PSAP that sends no response by then is given up and "
-        "the next target tried; a 4xx or 5xx also moves on.",
+        "the next target tried; a 4xx or 5xx also moves on. If the PSAP given up answers after all, it gets the call "
+        "(its 200 is passed to the phone, RFC 3261 §16.7) and the target tried since is cancelled.",
         "`additional_data` serves RFC 7852 data over HTTPS; the links work for `keep` and only from addresses in "
         "`ims.trusted`. With `provider_id_series: NENA`, `provider_id` is `urn:nena:companyid:<ID>`.",
         "`calls.admin_release: true` lets the API and web UI end an emergency call; leave it off where others reach the API.",

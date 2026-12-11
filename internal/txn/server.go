@@ -75,6 +75,16 @@ func (s *Server) send(b []byte) {
 	})
 }
 
+// ForwardLate sends a 2xx to an INVITE that comes after a final response
+// that was not a 2xx. RFC 3261 §16.7 step 5 — "After a final response has
+// been sent on the server transaction, the following responses MUST be
+// forwarded immediately: Any 2xx response to an INVITE request". It goes
+// where the transaction's responses go and does not change its state: a
+// retransmitted INVITE still gets the earlier final response.
+func (s *Server) ForwardLate(m *sip.Message) {
+	s.l.tr.Send(s.dest, m.Bytes(), func(error) {})
+}
+
 // Reply answers with a response made here.
 func (s *Server) Reply(code int) { s.Respond(sip.NewResponse(s.Req, code, s.Tag)) }
 

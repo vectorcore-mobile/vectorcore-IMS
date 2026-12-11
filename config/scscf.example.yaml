@@ -86,7 +86,8 @@ isc:
   # SESSION_CONTINUED goes on with the next filter or the normal routing,
   # SESSION_TERMINATED ends the request (TS 24.229 5.4.3.2, 5.4.3.3). The spec
   # leaves the value to the operator; there is no default. Must be less than
-  # 64 times transactions.t1.
+  # 64 times transactions.t1. An INVITE's 200 from the server after all is still
+  # passed on, and the hop tried since cancelled (RFC 3261 16.7).
   as_response_timeout: 2s
   # Record-route requests sent to application servers, so that later requests in
   # the dialog (ACK, re-INVITE, BYE) pass the S-CSCF (TS 24.229 5.4.3.2 step 13 b):
