@@ -403,6 +403,16 @@ export interface components {
              * @description Third-party REGISTER requests with no answer or a failure response.
              */
             third_party_failed: number;
+            /**
+             * Format: int64
+             * @description Unregistered users whose profile is held, for their terminating unregistered services (registration.unregistered_keep).
+             */
+            unregistered: number;
+            /**
+             * Format: int64
+             * @description Profiles fetched for unregistered users (SAR UNREGISTERED_USER).
+             */
+            unregistered_profiles: number;
             version: string;
         };
         SCSCFUser: {

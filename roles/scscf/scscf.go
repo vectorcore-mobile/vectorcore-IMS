@@ -48,6 +48,9 @@ type Settings struct {
 	DefaultExpires time.Duration
 	// AuthWait is timer reg-await-auth (TS 24.229 §5.4.1.2.1 step 7; table 7.8.1: 4 minutes).
 	AuthWait time.Duration
+	// UnregisteredKeep is how long the profile of an unregistered user is
+	// kept (TS 23.228 §5.12.1: "at any time"; no spec value).
+	UnregisteredKeep time.Duration
 	// Timers are the SIP timers of the requests we send (TS 24.229 table 7.7.1).
 	Timers txn.Timers
 	// DNSTimeout bounds a lookup of an application server (RFC 3263).
@@ -115,6 +118,9 @@ func (s Settings) Validate() error {
 	if s.AuthWait <= 0 {
 		errs = append(errs, errors.New("registration.auth_wait must be positive"))
 	}
+	if s.UnregisteredKeep <= 0 {
+		errs = append(errs, errors.New("registration.unregistered_keep must be positive"))
+	}
 	if s.Timers.T1 <= 0 {
 		errs = append(errs, errors.New("transactions.t1 must be positive"))
 	}
@@ -178,6 +184,9 @@ type Counters struct {
 	Restorations atomic.Uint64
 	// Released counts sessions released by the S-CSCF (dialogs.go).
 	Released atomic.Uint64
+	// UnregisteredProfiles counts profiles fetched for unregistered users
+	// (unregistered.go).
+	UnregisteredProfiles atomic.Uint64
 }
 
 // SCSCF is the S-CSCF.
@@ -204,6 +213,10 @@ type SCSCF struct {
 
 	dlgMu   sync.Mutex
 	dialogs map[string]*dialog // INVITE dialogs through our legs (dialogs.go)
+
+	// unreg holds the kept profiles of unregistered users, by canonical
+	// identity (unregistered.go); guarded by mu.
+	unreg map[string]*unregistered
 }
 
 // New creates an S-CSCF. Attach must be called before requests arrive.
@@ -216,7 +229,7 @@ func New(set Settings, hss HSS, dns resolve.DNS, log *slog.Logger) (*SCSCF, erro
 	}
 	u, _ := sip.ParseURI(set.Name)
 	s := &SCSCF{hss: hss, dns: dns, log: log, host: u.Host, subs: map[string]*subscriber{},
-		public: map[string]string{}, watches: map[string]*watch{}, visits: map[string]*visit{}, down: map[string][]netip.Addr{}, dialogs: map[string]*dialog{}}
+		public: map[string]string{}, watches: map[string]*watch{}, visits: map[string]*visit{}, down: map[string][]netip.Addr{}, dialogs: map[string]*dialog{}, unreg: map[string]*unregistered{}}
 	// OPEN: §5.4.3.2 step 10 — pres:, im: and service URNs are not routed.
 	px, err := proxy.New(proxy.Config{TimerC: set.TimerC, Schemes: []string{"sip", "tel"}}, s, log)
 	if err != nil {

@@ -394,6 +394,15 @@ func TestCancel(t *testing.T) {
 			t.Error("OnDone not called once")
 		}
 	})
+	test(t, func(r *rig) { // RFC 3326 §2: the caller's Reason is copied
+		r.in(ue, msg("INVITE", ""))
+		r.answer(hopA, "INVITE", 180)
+		r.in(ue, msg("CANCEL", "Reason: SIP;cause=408;text=\"no reply\"\r\nReason: Q.850;cause=19\r\n"))
+		c := r.find(hopA, "CANCEL")
+		if got := reasons(c); len(got) != 2 || got[0] != `SIP;cause=408;text="no reply"` || got[1] != "Q.850;cause=19" {
+			t.Errorf("Reason = %q", got)
+		}
+	})
 	test(t, func(r *rig) { // during Route
 		r.delay = time.Second
 		r.in(ue, msg("INVITE", ""))

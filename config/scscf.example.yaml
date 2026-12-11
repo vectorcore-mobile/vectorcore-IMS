@@ -103,6 +103,12 @@ registration:
   max_expires: 3600s
   default_expires: 3600s   # a REGISTER with no expiration (RFC 3261 10.3); min..max
   auth_wait: 4m            # timer reg-await-auth (TS 24.229 table 7.8.1: 4 minutes)
+  # How long the profile of a user who is not registered is kept after a call to
+  # that user fetched it (SAR UNREGISTERED_USER, so that its terminating
+  # unregistered iFCs, such as call forwarding, can run). When it ends, the HSS is
+  # told (SAR TIMEOUT_DEREGISTRATION); calls still up keep it longer. The spec
+  # leaves the time to the operator (TS 23.228 5.12.1).
+  unregistered_keep: 1h
   # true: the management API (and the web UI's Users page) may deregister a user
   # (TS 24.229 5.4.1.5: the phone, the P-CSCF and the application servers are told,
   # the HSS gets an SAR ADMINISTRATIVE_DEREGISTRATION). The API has no login yet,

@@ -14,19 +14,18 @@ import (
 // §5.4.3.3 steps 1 to 4, §5.4.3.4, and what follows when an AS fails.
 //
 // Not yet:
-//   - OPEN: §5.4.3.2 step 5 b) — "orig-cdiv" (RFC 8498) and
-//     regstate=unreg are not sent: the Originating_CDIV and unregistered
-//     session cases are not run yet.
-//   - OPEN: §5.4.3.3 step 3 b) — a terminating request an AS retargeted is
-//     routed on (choice a)); originating services after retargeting
-//     (ORIGINATING_CDIV) are not run.
+//   - OPEN: §5.4.3.2 step 5 b) — regstate=unreg for ORIGINATING_UNREGISTERED
+//     is not sent: requests from an AS on behalf of an unregistered user are
+//     not served yet.
 //   - OPEN: §5.4.3.2 steps 4B to 4D, §5.4.3.3 steps 3C, 3D — P-Asserted-Service
 //     and the check of subscribed services.
 
 // chain is the iFC sequence of one initial request, and what the S-CSCF
 // needs when the request comes back from an AS.
 type chain struct {
-	session int    // cx.OriginatingRegistered or cx.TerminatingRegistered
+	// session is the session case (TS 29.228 Annex B): ORIGINATING_REGISTERED,
+	// TERMINATING_REGISTERED, TERMINATING_UNREGISTERED or ORIGINATING_CDIV.
+	session int
 	served  string // the served user, as the HSS gave it
 	private string
 	svc     *service // its filters (compiled services do not change)
@@ -35,6 +34,8 @@ type chain struct {
 	// Guarded by SCSCF.chainMu.
 	next   int // index of the first unexecuted filter
 	passes int // our Record-Route entries made for this chain
+
+	unreg *unregistered // the kept profile, for TERMINATING_UNREGISTERED
 }
 
 // visit is one request sent to an AS. Its token is the original dialog
@@ -107,7 +108,7 @@ func (s *SCSCF) wasReturned(v *visit) bool {
 func (s *SCSCF) odiURI(v *visit) string {
 	u, _ := sip.ParseURI(s.cfg().Name)
 	u.Params = append(u.Params, sip.Param{Name: "lr"})
-	if v.ch.session == cx.OriginatingRegistered {
+	if !terminatingCase(v.ch.session) {
 		u.Params = append(u.Params, sip.Param{Name: "orig"})
 	}
 	u.Params = append(u.Params, sip.Param{Name: odiParam, Value: v.token, HasValue: true})
@@ -123,8 +124,13 @@ func (s *SCSCF) leg(ch *chain) string {
 	n := ch.passes
 	s.chainMu.Unlock()
 	name := "orig"
-	if ch.session == cx.TerminatingRegistered {
+	switch {
+	case terminatingCase(ch.session):
 		name = "term"
+	case ch.session == cx.OriginatingCDIV:
+		// Its own name: the forwarded leg may pass us next to the caller's
+		// originating leg of the same call (see recordRoute).
+		name = "cdiv"
 	}
 	if n > 1 {
 		name += strconv.Itoa(n)
@@ -142,7 +148,7 @@ func (s *SCSCF) filters(m *sip.Message, ch *chain, rest func(*sip.Message) proxy
 	s.chainMu.Lock()
 	var f *filter
 	for i := ch.next; i < len(ch.svc.filters); i++ {
-		if x := &ch.svc.filters[i]; x.registered() && x.matches(t) {
+		if x := &ch.svc.filters[i]; x.part(ch.unreg != nil) && x.matches(t) {
 			f, ch.next = x, i+1
 			break
 		}
@@ -155,6 +161,21 @@ func (s *SCSCF) filters(m *sip.Message, ch *chain, rest func(*sip.Message) proxy
 		return rest(m)
 	}
 	return s.toAS(m, ch, f.Server, rest)
+}
+
+// cdivTriggers reports whether a filter of the served user would send the
+// request to an AS for ORIGINATING_CDIV (§5.4.3.3 step 3, NOTE 4, NOTE 6).
+func (s *SCSCF) cdivTriggers(m *sip.Message, ch *chain) bool {
+	if ch.svc == nil {
+		return false
+	}
+	t := trigger{m: m, session: cx.OriginatingCDIV}
+	for i := range ch.svc.filters {
+		if x := &ch.svc.filters[i]; x.part(ch.unreg != nil) && x.matches(t) {
+			return true
+		}
+	}
+	return false
 }
 
 // toAS forwards a request to an application server.
@@ -170,7 +191,7 @@ func (s *SCSCF) toAS(m *sip.Message, ch *chain, as cx.ApplicationServer, rest fu
 		m.Set("P-Served-User", s.servedUser(ch))
 		// Step 5 d), step 4 d) — a type 3 "orig-ioi" in place of any received.
 		s.requestIOI(m, ioiType3)
-		if ch.session == cx.OriginatingRegistered && !s.cfg().TrustAS {
+		if !terminatingCase(ch.session) && !s.cfg().TrustAS {
 			// Step 5 c) — an AS outside the trust domain.
 			m.Set("P-Charging-Vector", withoutParams(m.Get("P-Charging-Vector"), "access-network-charging-info"))
 			if m.Get("P-Charging-Vector") == "" {
@@ -279,7 +300,8 @@ func (s *SCSCF) asFailed(v *visit, last *sip.Message, heard bool) bool {
 // the address stored for the served user and the AS (§5.4.0, from the
 // third-party REGISTER) if there is one, else what DNS says (RFC 3263).
 func (s *SCSCF) asDests(ch *chain, name string, u sip.URI) []transport.Dest {
-	if ch.private != "" && ch.svc != nil {
+	// An unregistered user has no registration, so no stored address.
+	if ch.private != "" && ch.svc != nil && ch.unreg == nil {
 		sub := s.subscriber(ch.private)
 		var dest transport.Dest
 		found := false
@@ -310,17 +332,36 @@ func (s *SCSCF) servedUser(ch *chain) string {
 	if !s.cfg().ServedUserParams {
 		return v
 	}
-	if ch.session == cx.TerminatingRegistered {
+	switch ch.session {
+	case cx.TerminatingRegistered:
 		return v + ";sescase=term;regstate=reg"
+	case cx.TerminatingUnregistered:
+		// §5.4.3.3 step 4 c) second bullet.
+		return v + ";sescase=term;regstate=unreg"
+	case cx.OriginatingCDIV:
+		// §5.4.3.2 step 5 b) third bullet: only "orig-cdiv" (RFC 8498 §6);
+		// no regstate (operator decision 2026-12-11: as the spec says).
+		return v + ";orig-cdiv"
 	}
 	return v + ";sescase=orig;regstate=reg"
 }
 
 func caseName(session int) string {
-	if session == cx.TerminatingRegistered {
+	switch session {
+	case cx.TerminatingRegistered:
 		return "terminating"
+	case cx.TerminatingUnregistered:
+		return "terminating unregistered"
+	case cx.OriginatingCDIV:
+		return "originating after diversion"
 	}
 	return "originating"
+}
+
+// terminatingCase reports a terminating session case; the others
+// (ORIGINATING_REGISTERED, ORIGINATING_CDIV) follow §5.4.3.2.
+func terminatingCase(session int) bool {
+	return session == cx.TerminatingRegistered || session == cx.TerminatingUnregistered
 }
 
 // sameTarget is §5.4.3.3 step 3: the Request-URI of a request back from an

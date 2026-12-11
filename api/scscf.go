@@ -31,6 +31,7 @@ type SCSCFStatus struct {
 	Subscribers   int `json:"subscribers" doc:"Private identities registered or being authenticated."`
 	Registered    int `json:"registered" doc:"Public identities registered."`
 	Subscriptions int `json:"subscriptions" doc:"Reg event subscriptions held."`
+	Unregistered  int `json:"unregistered" doc:"Unregistered users whose profile is held, for their terminating unregistered services (registration.unregistered_keep)."`
 
 	Registers        uint64 `json:"registers" doc:"REGISTER requests handled."`
 	Challenges       uint64 `json:"challenges" doc:"401 responses sent."`
@@ -45,6 +46,7 @@ type SCSCFStatus struct {
 	NotifyFailed     uint64 `json:"notify_failed" doc:"Reg event NOTIFY requests with no answer or a failure response."`
 	Deregistered     uint64 `json:"deregistered" doc:"Registrations ended by the network: by the HSS (RTR) or through this API."`
 	ProfileUpdates   uint64 `json:"profile_updates" doc:"User profiles replaced by the HSS (PPR)."`
+	UnregProfiles    uint64 `json:"unregistered_profiles" doc:"Profiles fetched for unregistered users (SAR UNREGISTERED_USER)."`
 	Restorations     uint64 `json:"restorations" doc:"P-CSCF restorations started (TS 23.380)."`
 	Released         uint64 `json:"sessions_released" doc:"Sessions released by the S-CSCF (TS 24.229 5.4.5.1.2)."`
 	Dialogs          int    `json:"dialogs" doc:"INVITE dialogs held: one per pass through us, so a call through an application server can count more than once."`
@@ -138,8 +140,10 @@ func (p SCSCF) status() SCSCFStatus {
 		s.ThirdParty, s.ThirdPartyFailed = c.ThirdParty.Load(), c.ThirdPartyFailed.Load()
 		s.ASForwarded, s.ASFailed = c.ASForwarded.Load(), c.ASFailed.Load()
 		s.Subscriptions = p.Core.Subscriptions()
+		s.Unregistered = len(p.Core.UnregisteredUsers())
 		s.Subscribes, s.Notifies, s.NotifyFailed = c.Subscribes.Load(), c.Notifies.Load(), c.NotifyFailed.Load()
 		s.Deregistered, s.ProfileUpdates = c.Deregistered.Load(), c.ProfileUpdates.Load()
+		s.UnregProfiles = c.UnregisteredProfiles.Load()
 		s.AdminDeregister = p.Core.Settings().AdminDeregister
 		s.Restorations, s.Restoration = c.Restorations.Load(), p.Core.Settings().Restoration.Method
 		s.Released, s.Dialogs, s.Calls = c.Released.Load(), p.Core.Dialogs(), len(p.Core.Calls())
@@ -258,6 +262,8 @@ func (p SCSCF) Metrics(w io.Writer) {
 	one("scscf_cx_sar_total", "counter", "Server-Assignment-Requests sent.", "", s.Cx.SARs)
 	one("scscf_deregistered_total", "counter", "Registrations ended by the network (RTR or the API).", "", s.Deregistered)
 	one("scscf_profile_updates_total", "counter", "User profiles replaced by the HSS (PPR).", "", s.ProfileUpdates)
+	one("scscf_unregistered_users", "gauge", "Unregistered users whose profile is held.", "", s.Unregistered)
+	one("scscf_unregistered_profiles_total", "counter", "Profiles fetched for unregistered users (SAR UNREGISTERED_USER).", "", s.UnregProfiles)
 	one("scscf_sessions_released_total", "counter", "Sessions released by the S-CSCF.", "", s.Released)
 	one("scscf_dialogs", "gauge", "INVITE dialogs held.", "", uint64(s.Dialogs))
 	one("scscf_calls", "gauge", "Answered calls, as GET /calls lists them.", "", uint64(s.Calls))

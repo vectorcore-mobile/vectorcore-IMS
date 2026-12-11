@@ -543,6 +543,17 @@
             "minimum": 0,
             "type": "integer"
           },
+          "unregistered": {
+            "description": "Unregistered users whose profile is held, for their terminating unregistered services (registration.unregistered_keep).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "unregistered_profiles": {
+            "description": "Profiles fetched for unregistered users (SAR UNREGISTERED_USER).",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "version": {
             "type": "string"
           }
@@ -558,6 +569,7 @@
           "subscribers",
           "registered",
           "subscriptions",
+          "unregistered",
           "registers",
           "challenges",
           "auth_failed",
@@ -571,6 +583,7 @@
           "notify_failed",
           "deregistered",
           "profile_updates",
+          "unregistered_profiles",
           "restorations",
           "sessions_released",
           "dialogs",

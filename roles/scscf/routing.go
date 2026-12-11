@@ -70,7 +70,7 @@ func (s *SCSCF) route(req *proxy.Request) proxy.Decision {
 	orig, icid := pcvParam(pcv, "orig-ioi"), pcvParam(pcv, "icid-value")
 	if ch != nil {
 		// Back from an AS: our responses go to the AS, type 3.
-		return s.responseIOI(s.returned(m, ch), ch.session == cx.OriginatingRegistered, orig, icid, ioiType3)
+		return s.responseIOI(s.returned(m, ch), !terminatingCase(ch.session), orig, icid, ioiType3)
 	}
 	own, _ := sip.ParseURI(req.OwnRoute)
 	if _, o := own.Params.Get("orig"); req.OwnRoute != "" && o {
@@ -132,7 +132,7 @@ func (s *SCSCF) originating(req *proxy.Request) proxy.Decision {
 // (§5.4.3.2 step 3, §5.4.3.3 step 1): the chain goes on.
 func (s *SCSCF) returned(m *sip.Message, ch *chain) proxy.Decision {
 	s.log.Info("request back from application server", "method", m.Method, "served", ch.served, "case", caseName(ch.session), "call_id", m.Get("Call-ID"))
-	if ch.session == cx.OriginatingRegistered {
+	if !terminatingCase(ch.session) {
 		// §5.4.3.2 step 3 — the list of filters stays, "even if the AS has
 		// changed the P-Served-User header field or the P-Asserted-Identity".
 		// Step 2 — a received "orig-ioi" is not forwarded.
@@ -148,8 +148,24 @@ func (s *SCSCF) returned(m *sip.Message, ch *chain) proxy.Decision {
 		m.Del("P-Charging-Vector")
 	}
 	if !ch.sameTarget(m.RequestURI) {
-		// Step 3 a) — retargeted: no more filters; routed on the topmost Route,
-		// or the Request-URI as for an originating request.
+		// Step 3 — retargeted: "decide whether to trigger the originating
+		// services to be executed after retargeting"; NOTE 6 — "based on
+		// information in the initial Filter Criteria": b) when a filter of the
+		// served user would trigger for ORIGINATING_CDIV, a) otherwise
+		// (decision 2026-12-11, left to us by the operator).
+		if s.cdivTriggers(m, ch) {
+			// Step 3 b) — a new list of filters for the served user, evaluated
+			// as §5.4.3.2 from step 4B (4B to 4D are not built, see as.go), so
+			// step 5; then steps 10 to 14 route it.
+			cd := s.newChain(cx.OriginatingCDIV, ch.served, ch.private, ch.svc, "")
+			cd.unreg = ch.unreg
+			s.log.Info("request retargeted by application server; originating services after diversion", "served", ch.served,
+				"to", m.RequestURI, "call_id", m.Get("Call-ID"))
+			m.Del("P-Served-User")
+			return s.filters(m, cd, s.routeOut(cd))
+		}
+		// Step 3 a) — no more filters; routed on the topmost Route, or the
+		// Request-URI as for an originating request.
 		s.log.Info("request retargeted by application server", "served", ch.served, "to", m.RequestURI, "call_id", m.Get("Call-ID"))
 		return s.routeOut(ch)(m)
 	}
@@ -343,12 +359,12 @@ func (s *SCSCF) terminating(req *proxy.Request) proxy.Decision {
 	if c != "" {
 		private = s.privateOf(c)
 	}
-	if private == "" {
-		// §5.4.3.3, unregistered user, item 3) — "In case that no more AS needs
-		// to be contacted ... 480". OPEN: the profile of an unregistered user
-		// is not fetched (Cx SAR UNREGISTERED_USER), so its
-		// TERMINATING_UNREGISTERED filters are not run.
+	if c == "" {
 		return proxy.Decision{Reject: 480, Why: "user not registered"}
+	}
+	if private == "" {
+		// §5.4.3.3 — "destined for an unregistered served user" (unregistered.go).
+		return s.terminatingUnregistered(m, c)
 	}
 	sub := s.subscriber(private)
 	id, svc, live := sub.identity(c)
@@ -360,7 +376,8 @@ func (s *SCSCF) terminating(req *proxy.Request) proxy.Decision {
 	s.release(sub)
 	switch {
 	case id == nil:
-		return proxy.Decision{Reject: 480, Why: "user not registered"}
+		// The identity is no longer among the user's registrations.
+		return s.terminatingUnregistered(m, c)
 	case barred:
 		return proxy.Decision{Reject: 404, Why: "served user is barred"} // step 1
 	case !live:
@@ -380,6 +397,13 @@ func (s *SCSCF) terminating(req *proxy.Request) proxy.Decision {
 // deliver returns §5.4.3.3 steps 8 to 14: the request goes to the served
 // user's contacts once no (further) AS takes it.
 func (s *SCSCF) deliver(ch *chain) func(*sip.Message) proxy.Decision {
+	if ch.session == cx.TerminatingUnregistered {
+		// §5.4.3.3, unregistered served user, item 3 — "In case that no more
+		// AS needs to be contacted ... may be a 480".
+		return func(*sip.Message) proxy.Decision {
+			return proxy.Decision{Reject: 480, Why: "user not registered; no application server took the request"}
+		}
+	}
 	return func(m *sip.Message) proxy.Decision { return s.toContacts(m, ch) }
 }
 

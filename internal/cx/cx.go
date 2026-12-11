@@ -73,6 +73,9 @@ const (
 	IdentitiesDontMatch    uint32 = 5002
 	IdentityNotRegistered  uint32 = 5003
 	RoamingNotAllowed      uint32 = 5004
+	// TS 29.229 §6.2.2.5, §6.2.2.7.
+	IdentityAlreadyRegistered uint32 = 5005
+	InAssignmentType          uint32 = 5007
 )
 
 // Result is the outcome of an answer. A base protocol Result-Code and a Cx

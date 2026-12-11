@@ -897,8 +897,12 @@ story += [simple_table(["Element", "Support"], [
                      "group ORed. 0 (DNF): groups ORed, SPTs in a group ANDed. An SPT may be in several groups."],
     ["SPT: Method", "Exact, case-sensitive. For REGISTER, Extension/RegistrationType narrows it: 0 initial, "
                     "1 re-registration, 2 de-registration."],
-    ["SPT: SessionCase", "0 originating, 1 terminating (registered user). 2 (terminating unregistered) is not run: calls "
-                         "to unregistered users get 480. 3 and 4 are not used."],
+    ["SPT: SessionCase", "0 originating, 1 terminating (registered user), 2 terminating unregistered: a call to a user "
+                         "who is not registered fetches the profile (SAR UNREGISTERED_USER, kept for "
+                         "registration.unregistered_keep) and runs these; with none taking the call, 480. 4 originating "
+                         "after diversion: a call an AS forwarded (new Request-URI) runs the forwarding user's "
+                         "ORIGINATING_CDIV filters, with P-Served-User ;orig-cdiv, when one matches; otherwise it is routed "
+                         "on. 3 (originating unregistered) is not used."],
     ["SPT: SIPHeader", "Header: a regular expression on the header name. Content: optional, on each value (each item of "
                        "a comma-separated list); without Content, the header's presence matches."],
     ["SPT: RequestURI", "Matched against the host[:port] of a SIP URI, or the number of a tel URI (Annex F), not the "
@@ -908,7 +912,8 @@ story += [simple_table(["Element", "Support"], [
     ["ConditionNegated", "1 inverts that SPT."],
     ["ApplicationServer", "ServerName (SIP URI), DefaultHandling (0 SESSION_CONTINUED, 1 SESSION_TERMINATED), "
                           "ServiceInfo, IncludeRegisterRequest, IncludeRegisterResponse."],
-    ["ProfilePartIndicator", "0 or absent: used. 1 (UNREGISTERED): skipped, since unregistered service is not run."],
+    ["ProfilePartIndicator", "0 (REGISTERED): used while the user is registered. 1 (UNREGISTERED): used while not. "
+                             "Absent: both (TS 29.228 Annex B)."],
 ], [1.6 * inch, FW - 1.6 * inch], mono_first=True)]
 story += [P("Expressions are POSIX extended regular expressions and match anywhere in the text: anchor them with ^ and $. "
             "A profile with an expression that does not compile is rejected rather than half used.")]

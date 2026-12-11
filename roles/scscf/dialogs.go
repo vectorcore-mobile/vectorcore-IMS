@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"vectorcore-ims/internal/cx"
 	"vectorcore-ims/internal/sip"
 	"vectorcore-ims/internal/transport"
 )
@@ -33,7 +32,7 @@ import (
 // dialog is one INVITE dialog through one of our Record-Route entries.
 type dialog struct {
 	key     string
-	session int    // cx.OriginatingRegistered or cx.TerminatingRegistered
+	session int    // the chain's session case (see chain)
 	private string // the served user
 	served  string // the served user's contact: the caller's or the callee's
 	callID  string
@@ -136,7 +135,7 @@ func (s *SCSCF) dialogUp(req, r *sip.Message, ch *chain, leg string, started tim
 			d.toCaller = append([]string(nil), rr[i+1:]...)
 			break
 		}
-		if d.session == cx.TerminatingRegistered {
+		if terminatingCase(d.session) {
 			d.served = d.calleeTarget
 		} else {
 			d.served = d.callerTarget

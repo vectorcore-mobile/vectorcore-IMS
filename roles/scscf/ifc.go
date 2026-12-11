@@ -108,6 +108,18 @@ func compileSPT(x cx.SPT) (spt, error) {
 // ProfilePartIndicator REGISTERED, or absent (the common part; Annex B.2.2).
 func (f filter) registered() bool { return f.ProfilePart != 1 }
 
+// part reports whether the filter belongs to the part of the profile in use:
+// TS 29.228 Annex B — ProfilePartIndicator REGISTERED (0) or UNREGISTERED (1)
+// "indicating if the iFC is a part of the registered or unregistered user
+// profile"; "If ProfilePartIndicator is missing from the iFC, the iFC is
+// considered to be relevant to both". unreg: the user is not registered.
+func (f filter) part(unreg bool) bool {
+	if unreg {
+		return f.ProfilePart != 0
+	}
+	return f.registered()
+}
+
 // matches is TS 29.228 Annex B.2.2 and C: no trigger point always matches;
 // CNF is an AND of groups that each OR their SPTs, DNF an OR of groups that
 // each AND theirs. An SPT may be in several groups (Annex B.2.3).

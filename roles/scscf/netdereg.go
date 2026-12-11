@@ -55,10 +55,13 @@ func (s *SCSCF) Terminate(t cx.Termination) cx.TerminationAnswer {
 		// (operator decision 2026-12-05).
 		quiet = true
 	case cx.RemoveSCSCF:
-		// TS 29.228 §6.1.3.1 — only for unregistered identities. We keep no
-		// state for unregistered users, so there is nothing to remove.
+		// TS 29.228 §6.1.3.1 — only for unregistered identities: their kept
+		// profiles go (unregistered.go).
 		// OPEN: a REMOVE_S-CSCF naming a registered identity is not covered;
 		// it is left registered.
+		for _, p := range append([]string{t.Private}, t.Associated...) {
+			s.dropUnregistered(p, t.Public)
+		}
 		return ok
 	default:
 		// TS 29.229 §6.3.17 defines only these four values.
@@ -67,6 +70,8 @@ func (s *SCSCF) Terminate(t cx.Termination) cx.TerminationAnswer {
 	}
 	privates := append([]string{t.Private}, t.Associated...)
 	for _, p := range privates {
+		// Kept profiles of unregistered identities go too (unregistered.go).
+		s.dropUnregistered(p, t.Public)
 		s.mu.Lock()
 		sub := s.subs[p]
 		s.mu.Unlock()
@@ -201,12 +206,14 @@ func (s *SCSCF) Push(p cx.Push) cx.Result {
 	sub := s.subs[p.Private]
 	s.mu.Unlock()
 	if sub == nil {
-		return unknown // table 6.2.2.1.1 — "the Private Identity is not found"
+		// table 6.2.2.1.1 — "the Private Identity is not found", unless it is
+		// the user of a kept unregistered profile.
+		return s.pushUnreg(p, unknown)
 	}
 	sub.mu.Lock()
 	defer s.release(sub)
 	if sub.gone || len(sub.regs) == 0 {
-		return unknown
+		return s.pushUnreg(p, unknown)
 	}
 	s.log.Info("user profile update from the HSS", "private", p.Private, "user_data", p.UserData != nil,
 		"charging", p.Charging, "auth_data", p.SIPAuth)
@@ -252,6 +259,31 @@ func (s *SCSCF) Push(p cx.Push) cx.Result {
 	// REGISTER after a profile update; none is sent. A change of the implicit
 	// set or of barring shows in the next NOTIFY.
 	s.reindex(sub)
+	return cx.Result{Code: codec.DiameterSuccess}
+}
+
+// pushUnreg is a PPR for a private identity with no registration here: the
+// profile kept for it while unregistered is replaced (§6.2.2.1).
+func (s *SCSCF) pushUnreg(p cx.Push, unknown cx.Result) cx.Result {
+	if p.UserData == nil {
+		if s.pushUnregistered(p.Private, nil) {
+			return cx.Result{Code: codec.DiameterSuccess}
+		}
+		return unknown
+	}
+	profile, err := cx.ParseProfile(p.UserData)
+	if err != nil {
+		return cx.Result{Code: cx.NotSupportedData, Experimental: true}
+	}
+	services, err := compile(profile)
+	if err != nil {
+		return cx.Result{Code: cx.NotSupportedData, Experimental: true}
+	}
+	if !s.pushUnregistered(p.Private, services) {
+		return unknown
+	}
+	s.Counters.ProfileUpdates.Add(1)
+	s.log.Info("unregistered user's profile updated by the HSS", "private", p.Private)
 	return cx.Result{Code: codec.DiameterSuccess}
 }
 

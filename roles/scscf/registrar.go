@@ -526,6 +526,15 @@ func (s *SCSCF) bind(tx *txn.Server, sub *subscriber, public string, req regRequ
 		reg.profile = profile
 		reg.associated = associated(profile)
 		reg.services = services
+		// A profile kept for the user while unregistered ends: the HSS now
+		// holds the registration (TS 29.228 §6.1.2.1) (unregistered.go).
+		var ids []string
+		for _, sv := range services {
+			for _, id := range sv.ids {
+				ids = append(ids, id.Identity)
+			}
+		}
+		s.dropUnregistered("", ids)
 	}
 	if reg == nil {
 		s.reject(tx, 500, "registration state lost")

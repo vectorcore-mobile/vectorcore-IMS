@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"vectorcore-ims/internal/cx"
 	"vectorcore-ims/internal/sip"
 )
 
@@ -41,7 +40,7 @@ type callInfo struct {
 // network's identity (RFC 3325 §9.1) and not at all when privacy is asked
 // for (RFC 3323 §4.2).
 func farSide(m *sip.Message, session int) callInfo {
-	if session != cx.TerminatingRegistered {
+	if !terminatingCase(session) {
 		return callInfo{far: userOf(m.RequestURI)}
 	}
 	for _, v := range strings.FieldsFunc(m.Get("Privacy"), func(r rune) bool { return r == ';' || r == ',' }) {
@@ -118,7 +117,7 @@ func (s *SCSCF) Calls() []Call {
 				ids = append(ids, x.callID)
 			}
 		}
-		out = append(out, Call{ID: hex.EncodeToString(id[:6]), CallIDs: ids, Outgoing: d.ch.session != cx.TerminatingRegistered,
+		out = append(out, Call{ID: hex.EncodeToString(id[:6]), CallIDs: ids, Outgoing: !terminatingCase(d.ch.session),
 			User: user, Far: d.info.far, Withheld: d.info.withheld, Started: d.started, Answered: d.answered})
 	}
 	s.dlgMu.Unlock()

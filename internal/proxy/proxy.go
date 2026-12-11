@@ -310,13 +310,25 @@ func (p *Proxy) cancel(tx *txn.Server) {
 		c := p.contexts[inv]
 		p.mu.Unlock()
 		if c != nil {
-			c.cancelled()
+			c.cancelled(reasons(tx.Req))
 		}
 		return
 	}
 	// Not ours to answer: forward without state, then forget it.
 	p.stateless(tx.Src, tx.Req)
 	tx.Terminate()
+}
+
+// reasons returns the Reason header field values of m, as received (one
+// header field may hold several, RFC 3326 §2).
+func reasons(m *sip.Message) []string {
+	var out []string
+	for _, h := range m.Headers {
+		if strings.EqualFold(h.Name, "Reason") {
+			out = append(out, h.Value)
+		}
+	}
+	return out
 }
 
 // ACK implements txn.Core. The ACK for a 2xx has no transaction.

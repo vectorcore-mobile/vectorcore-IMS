@@ -42,11 +42,12 @@ type Config struct {
 		ServedUserParams *bool           `yaml:"served_user_params"`
 	} `yaml:"isc"`
 	Registration struct {
-		MinExpires      config.Duration `yaml:"min_expires"`
-		MaxExpires      config.Duration `yaml:"max_expires"`
-		DefaultExpires  config.Duration `yaml:"default_expires"`
-		AuthWait        config.Duration `yaml:"auth_wait"`
-		AdminDeregister *bool           `yaml:"admin_deregister"`
+		MinExpires       config.Duration `yaml:"min_expires"`
+		MaxExpires       config.Duration `yaml:"max_expires"`
+		DefaultExpires   config.Duration `yaml:"default_expires"`
+		AuthWait         config.Duration `yaml:"auth_wait"`
+		UnregisteredKeep config.Duration `yaml:"unregistered_keep"`
+		AdminDeregister  *bool           `yaml:"admin_deregister"`
 	} `yaml:"registration"`
 	Cx struct {
 		AnswerTimeout config.Duration `yaml:"answer_timeout"`
@@ -79,7 +80,7 @@ func (s *SCSCF) ApplyConfig(c *Config) error {
 func (c *Config) Settings() (Settings, error) {
 	r := c.Registration
 	s := Settings{Name: c.IMS.Name, Realm: c.IMS.Realm, IOI: c.IMS.IOI, MinExpires: time.Duration(r.MinExpires),
-		MaxExpires: time.Duration(r.MaxExpires), DefaultExpires: time.Duration(r.DefaultExpires), AuthWait: time.Duration(r.AuthWait),
+		MaxExpires: time.Duration(r.MaxExpires), DefaultExpires: time.Duration(r.DefaultExpires), AuthWait: time.Duration(r.AuthWait), UnregisteredKeep: time.Duration(r.UnregisteredKeep),
 		Timers: c.Transactions.Timers(), DNSTimeout: time.Duration(c.IMS.DNSTimeout),
 		RegEventMaxExpires: time.Duration(c.RegEvent.MaxExpires), TimerC: time.Duration(c.Transactions.TimerC)}
 	for _, v := range c.IMS.Trusted {
