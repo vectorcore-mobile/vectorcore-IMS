@@ -140,11 +140,15 @@ func (r *rig) want(a netip.AddrPort, want string) *sip.Message {
 
 func (r *rig) find(a netip.AddrPort, method string) *sip.Message {
 	r.t.Helper()
+	// Locked: a retransmission timer may be sending at the same time.
+	r.mu.Lock()
 	for _, o := range r.sent {
 		if o.dest.Addr == a && o.m.Method == method {
+			r.mu.Unlock()
 			return o.m
 		}
 	}
+	r.mu.Unlock()
 	r.t.Fatalf("no %s sent to %s", method, a)
 	return nil
 }
