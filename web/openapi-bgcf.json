@@ -1,0 +1,723 @@
+{
+  "components": {
+    "schemas": {
+      "BGCFRoute": {
+        "additionalProperties": false,
+        "properties": {
+          "match": {
+            "description": "The pattern, or \"local numbers\".",
+            "type": "string"
+          },
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/BGCFTarget"
+            },
+            "type": "array"
+          },
+          "tried": {
+            "description": "Requests routed by it.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "match",
+          "tried",
+          "targets"
+        ],
+        "type": "object"
+      },
+      "BGCFStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/api/v1/schemas/BGCFStatus.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "build_date": {
+            "type": "string"
+          },
+          "given_up": {
+            "description": "Exits given up: no response in time, transport error, 408, 500, 503 or 504.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "local_numbers": {
+            "description": "Where numbers in local format go; empty: refused.",
+            "type": "string"
+          },
+          "refused": {
+            "description": "Requests answered here with an error (no route, untrusted sender...).",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requests": {
+            "description": "Initial requests received from trusted senders.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "role": {
+            "enum": [
+              "bgcf"
+            ],
+            "type": "string"
+          },
+          "routed": {
+            "description": "Requests sent to an exit.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "routes": {
+            "description": "The route table in use, in order; numbers in local format last when local_numbers is set.",
+            "items": {
+              "$ref": "#/components/schemas/BGCFRoute"
+            },
+            "type": "array"
+          },
+          "sip": {
+            "$ref": "#/components/schemas/SIPCounters"
+          },
+          "sip_listen": {
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "version",
+          "build_date",
+          "started_at",
+          "sip_listen",
+          "sip",
+          "requests",
+          "routed",
+          "refused",
+          "given_up",
+          "local_numbers",
+          "routes"
+        ],
+        "type": "object"
+      },
+      "BGCFTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "answered": {
+            "description": "2xx responses.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "bgcf": {
+            "description": "Another network's BGCF: P-Served-User is kept.",
+            "type": "boolean"
+          },
+          "failed": {
+            "description": "Times given up.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "last_failure": {
+            "type": "string"
+          },
+          "last_failure_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "rejected": {
+            "description": "Other final responses, passed back to the caller.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tried": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "uri",
+          "bgcf",
+          "tried",
+          "answered",
+          "rejected",
+          "failed"
+        ],
+        "type": "object"
+      },
+      "ErrorDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "description": "Where the error occurred, e.g. 'body.items[3].tags' or 'path.thing-id'",
+            "type": "string"
+          },
+          "message": {
+            "description": "Error message text",
+            "type": "string"
+          },
+          "value": {
+            "description": "The value at the given location"
+          }
+        },
+        "type": "object"
+      },
+      "ErrorModel": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/api/v1/schemas/ErrorModel.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "detail": {
+            "description": "A human-readable explanation specific to this occurrence of the problem.",
+            "examples": [
+              "Property foo is required but is missing."
+            ],
+            "type": "string"
+          },
+          "errors": {
+            "description": "Optional list of individual error details",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "instance": {
+            "description": "A URI reference that identifies the specific occurrence of the problem.",
+            "examples": [
+              "https://example.com/error-log/abc123"
+            ],
+            "format": "uri",
+            "type": "string"
+          },
+          "status": {
+            "description": "HTTP status code",
+            "examples": [
+              400
+            ],
+            "format": "int64",
+            "type": "integer"
+          },
+          "title": {
+            "description": "A short, human-readable summary of the problem type. This value should not change between occurrences of the error.",
+            "examples": [
+              "Bad Request"
+            ],
+            "type": "string"
+          },
+          "type": {
+            "default": "about:blank",
+            "description": "A URI reference to human-readable documentation for the error.",
+            "examples": [
+              "https://example.com/errors/example"
+            ],
+            "format": "uri",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "Field": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "schema": {
+            "$ref": "#/components/schemas/Schema"
+          }
+        },
+        "required": [
+          "name",
+          "schema"
+        ],
+        "type": "object"
+      },
+      "Health": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/api/v1/schemas/Health.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "status": {
+            "examples": [
+              "ok"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
+      "LogField": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "value"
+        ],
+        "type": "object"
+      },
+      "LogLine": {
+        "additionalProperties": false,
+        "properties": {
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/LogField"
+            },
+            "type": "array"
+          },
+          "level": {
+            "description": "DEBUG, INFO, WARN or ERROR.",
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "time": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "time",
+          "level",
+          "message",
+          "fields"
+        ],
+        "type": "object"
+      },
+      "Result": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/api/v1/schemas/Result.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "apply_error": {
+            "description": "Why the settings in the file could not be put in use; the old ones still are.",
+            "type": "string"
+          },
+          "changed": {
+            "description": "Settings put in use now.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pending": {
+            "description": "Settings in the file not in use until a restart.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "changed",
+          "pending"
+        ],
+        "type": "object"
+      },
+      "SIPCounters": {
+        "additionalProperties": false,
+        "properties": {
+          "parse_errors": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tcp_messages": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tcp_open": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "tcp_refused": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "udp_messages": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "udp_messages",
+          "tcp_messages",
+          "parse_errors",
+          "tcp_refused",
+          "tcp_open"
+        ],
+        "type": "object"
+      },
+      "Schema": {
+        "additionalProperties": false,
+        "properties": {
+          "elem": {
+            "$ref": "#/components/schemas/Schema"
+          },
+          "enum": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/Field"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "kind": {
+            "enum": [
+              "object",
+              "map",
+              "list",
+              "bool",
+              "int",
+              "uint",
+              "float",
+              "string",
+              "duration"
+            ],
+            "type": "string"
+          },
+          "optional": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "SettingsInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/api/v1/schemas/SettingsInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "value": {
+            "description": "Every setting of the file, as GET /settings gives it."
+          },
+          "version": {
+            "description": "The version GET /settings gave: the file must not have changed since.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "value"
+        ],
+        "type": "object"
+      },
+      "View": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/api/v1/schemas/View.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "apply_error": {
+            "description": "Why the file's settings are not all in use.",
+            "type": "string"
+          },
+          "comments": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The file's comments, by setting path (a.b.0.c); \"\" is the comment at the top of the file.",
+            "type": "object"
+          },
+          "locked": {
+            "description": "Paths shown but not changed here.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "path": {
+            "description": "The configuration file.",
+            "type": "string"
+          },
+          "pending": {
+            "description": "Settings in the file not in use until a restart.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "restart": {
+            "description": "Paths that are put in use only by a restart.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "schema": {
+            "$ref": "#/components/schemas/Schema",
+            "description": "The settings the file may hold, from the program."
+          },
+          "value": {
+            "description": "The settings in the file."
+          },
+          "version": {
+            "description": "Names this content of the file; Save must give it back.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "version",
+          "schema",
+          "value",
+          "comments",
+          "locked",
+          "restart",
+          "pending"
+        ],
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "VectorCore BGCF",
+    "version": "v1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/v1/health": {
+      "get": {
+        "operationId": "get-api-v1-health",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get API v1 health"
+      }
+    },
+    "/api/v1/logs": {
+      "get": {
+        "description": "The most recent log records, oldest first.",
+        "operationId": "list-api-v1-logs",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/LogLine"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List API v1 logs"
+      }
+    },
+    "/api/v1/settings": {
+      "get": {
+        "description": "The configuration file: every setting, the file's comments, which settings are put in use only by a restart, and which cannot be changed here (api).",
+        "operationId": "get-api-v1-settings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/View"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get API v1 settings"
+      },
+      "put": {
+        "description": "Checks and saves the whole configuration file (the old one is kept as \u003cfile\u003e.bak), then re-reads it and puts in use what can be without a restart. Settings under api cannot be changed.",
+        "operationId": "put-api-v1-settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Put API v1 settings"
+      }
+    },
+    "/api/v1/status": {
+      "get": {
+        "operationId": "get-api-v1-status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BGCFStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get API v1 status"
+      }
+    }
+  }
+}

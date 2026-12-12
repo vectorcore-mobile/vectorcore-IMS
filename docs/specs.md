@@ -38,6 +38,10 @@ Implemented without IPsec: TS 33.203 Annex N.2.1 (IP address check table).
 
 Also used: TS 32.260 V17.5.0 (charging ID).
 
+BGCF (2026-12-12): TS 23.228 §4.6.4; TS 24.229 §5.6.1 (3xx: not recursed), §5.6.2 (routing, "rn",
+local numbers, P-Served-User, no Record-Route); RFC 4694 §4 (rn); RFC 3966 §5.1.1, §5.1.4, §5.1.5
+(`roles/bgcf`).
+
 LRF (lab, 2026-12-12): TS 24.229 §5.11.3 (E-CSCF), §5.12.1, §5.12.2 items 1-3 and 6 b) (location by
 value); TS 23.167 §6.2.3; RFC 4119, RFC 4479, RFC 5491 §3.4, §5.2.3 (PIDF-LO); RFC 6442 §4.1
 (Geolocation); RFC 3261 §19.1.1, §19.1.5, §25.1 (header fields in a URI); RFC 2046 §5.1.1;

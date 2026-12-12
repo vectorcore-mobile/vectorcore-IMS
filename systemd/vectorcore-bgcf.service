@@ -1,0 +1,26 @@
+# Example unit for the BGCF. Install the binary as /opt/vectorcore/bin/bgcf and the
+# config as /opt/vectorcore/etc/bgcf.yaml. The service runs as root, so that the web UI's
+# Settings page can save the file and its backup (bgcf.yaml.bak) there.
+# `systemctl reload vectorcore-bgcf` re-reads the file.
+[Unit]
+Description=VectorCore BGCF
+Documentation=https://github.com/vectorcore-mobile/vectorcore-IMS
+# sip.listen is one address: it must exist before we start.
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/opt/vectorcore/bin/bgcf -c /opt/vectorcore/etc/bgcf.yaml
+ExecReload=/bin/kill -HUP $MAINPID
+User=root
+# The BGCF needs no privilege (its ports are above 1024).
+AmbientCapabilities=
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+# For log.file: systemd makes /var/log/vectorcore (/var/log/vectorcore/bgcf.log).
+LogsDirectory=vectorcore
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

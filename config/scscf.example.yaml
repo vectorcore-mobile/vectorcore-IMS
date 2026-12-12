@@ -49,8 +49,9 @@ ims:
 routing:
   icscf: "sip:icscf.ims.example.net:5060"
   home_domains: [ims.example.net]
-  # Where numbers nothing else places go, with the Request-URI unchanged (a BGCF, a
-  # trunk, a softswitch). Empty: they are refused with 404.
+  # Where numbers nothing else places go, with the Request-URI unchanged: normally the
+  # BGCF (TS 24.229 5.4.3.2 step 10); or an MGCF, trunk or announcement server.
+  # Empty: they are refused with 404.
   default_route: ""
   # LAB QUIRK, off by default (docs/quirks.md): turns local numbers (no "+") into E.164
   # numbers. The spec leaves that to an application server; with this off, a local

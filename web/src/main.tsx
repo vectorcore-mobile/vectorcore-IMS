@@ -6,6 +6,7 @@ import type { components } from "./api.gen";
 import type { components as icscf } from "./icscf.gen";
 import type { components as scscf } from "./scscf.gen";
 import type { components as ecscf } from "./ecscf.gen";
+import type { components as bgcf } from "./bgcf.gen";
 import { Settings } from "./settings";
 import {
   LiveLog,
@@ -34,11 +35,14 @@ type SCSCFUser = scscf["schemas"]["SCSCFUser"];
 type SCSCFCall = scscf["schemas"]["SCSCFCall"];
 type ECSCFStatus = ecscf["schemas"]["ECSCFStatus"];
 type ECSCFCall = ecscf["schemas"]["ECSCFCall"];
+type BGCFStatus = bgcf["schemas"]["BGCFStatus"];
+type BGCFTarget = bgcf["schemas"]["BGCFTarget"];
 type AnyStatus =
-  | (Status & { role: Exclude<Status["role"], "icscf" | "scscf" | "ecscf"> })
+  | (Status & { role: Exclude<Status["role"], "icscf" | "scscf" | "ecscf" | "bgcf"> })
   | ICSCFStatus
   | SCSCFStatus
-  | ECSCFStatus;
+  | ECSCFStatus
+  | BGCFStatus;
 type Phone = components["schemas"]["Phone"];
 type Call = components["schemas"]["Call"];
 type LogLine = components["schemas"]["LogLine"];
@@ -48,6 +52,7 @@ const roleNames: Record<Status["role"], string> = {
   icscf: "I-CSCF",
   scscf: "S-CSCF",
   ecscf: "E-CSCF",
+  bgcf: "BGCF",
 };
 
 async function getStatus(): Promise<AnyStatus> {
@@ -311,6 +316,107 @@ function ECSCFOverview({ s, rates }: { s: ECSCFStatus; rates: number[] }) {
       )}
       <LiveLog />
       <Rows rows={rows} />
+    </>
+  );
+}
+
+// An exit's state, from its counters: the BGCF does not probe exits.
+function exitState(t: BGCFTarget): { state: string; tone: Tone } {
+  if (t.tried === 0) return { state: "not used yet", tone: "idle" };
+  if (t.last_failure_at && t.failed > 0) {
+    const ok = t.answered + t.rejected;
+    return { state: `given up ${since(t.last_failure_at)} ago`, tone: ok > 0 ? "warn" : "bad" };
+  }
+  return { state: "answering", tone: "ok" };
+}
+
+function BGCFOverview({ s, rates }: { s: BGCFStatus; rates: number[] }) {
+  const rows: [string, string | number][] = [
+    ["Version", s.version],
+    ["Started", new Date(s.started_at).toLocaleString()],
+    ["SIP address", s.sip_listen],
+    ["Requests received", s.requests],
+    ["Requests sent to an exit", s.routed],
+    ["Requests refused here", s.refused],
+    ["Exits given up", s.given_up],
+    ["Numbers in local format go to", s.local_numbers || "refused (404)"],
+    ["UDP messages", s.sip.udp_messages],
+    ["TCP messages", s.sip.tcp_messages],
+    ["Messages refused", s.sip.parse_errors],
+    ["TCP connections open", s.sip.tcp_open],
+    ["TCP connections refused", s.sip.tcp_refused],
+  ];
+  const seen = new Set<string>();
+  const exits: Neighbour[] = [];
+  for (const r of s.routes)
+    for (const t of r.targets) {
+      if (seen.has(t.uri)) continue;
+      seen.add(t.uri);
+      exits.push({ name: t.uri, ...exitState(t) });
+    }
+  return (
+    <>
+      <PageHead title="BGCF overview" sub={`${s.sip_listen} · up ${since(s.started_at)}`} />
+      <div className="tiles">
+        <Tile label="Requests received" value={fmt(s.requests)} />
+        <Tile label="Sent to an exit" value={fmt(s.routed)} note={`${s.routes.length} routes`} />
+        <Tile label="Refused here" value={fmt(s.refused)} tone={s.refused > 0 ? "warn" : undefined} note="no route, untrusted sender..." />
+        <Tile label="Exits given up" value={fmt(s.given_up)} tone={s.given_up > 0 ? "bad" : undefined} note="next exit tried" />
+      </div>
+      <Health rates={rates} neighbours={exits} empty="No routes configured (routing.routes)." />
+      <LiveLog />
+      <Rows rows={rows} />
+    </>
+  );
+}
+
+function BGCFRoutes({ s }: { s: BGCFStatus }) {
+  if (s.routes.length === 0) return <p>No routes configured (routing.routes): every number is refused with 404.</p>;
+  return (
+    <>
+      <p>
+        Tried from the top; the first pattern that matches the number (or its ported-to routing number) is used, and its
+        exits are tried in order. A number no route matches is refused with 404.
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>Route</th>
+            <th>Routed</th>
+            <th>Exit</th>
+            <th>Tried</th>
+            <th>Answered (2xx)</th>
+            <th>Other answers</th>
+            <th>Given up</th>
+            <th>Last given up</th>
+          </tr>
+        </thead>
+        <tbody>
+          {s.routes.map((r) =>
+            r.targets.map((t, i) => (
+              <tr key={`${r.match} ${i}`}>
+                {i === 0 && (
+                  <>
+                    <td rowSpan={r.targets.length}>
+                      <code>{r.match}</code>
+                    </td>
+                    <td rowSpan={r.targets.length}>{fmt(r.tried)}</td>
+                  </>
+                )}
+                <td>
+                  {t.uri}
+                  {t.bgcf && <> <Pill tone="idle">BGCF</Pill></>}
+                </td>
+                <td>{fmt(t.tried)}</td>
+                <td>{fmt(t.answered)}</td>
+                <td>{fmt(t.rejected)}</td>
+                <td>{t.failed > 0 ? <Pill tone="bad">{fmt(t.failed)}</Pill> : 0}</td>
+                <td>{t.last_failure_at ? `${new Date(t.last_failure_at).toLocaleString()}: ${t.last_failure}` : ""}</td>
+              </tr>
+            )),
+          )}
+        </tbody>
+      </table>
     </>
   );
 }
@@ -848,6 +954,7 @@ function App() {
             ]
           : []),
         ...(data.role === "ecscf" ? [{ to: "/calls", label: "Emergency calls" }] : []),
+        ...(data.role === "bgcf" ? [{ to: "/routes", label: "Routes" }] : []),
         { to: "/settings", label: "Settings" },
         { to: "/logs", label: "Logs" },
       ]
@@ -878,6 +985,8 @@ function App() {
                 <SCSCFOverview s={data} rates={rates} />
               ) : data.role === "ecscf" ? (
                 <ECSCFOverview s={data} rates={rates} />
+              ) : data.role === "bgcf" ? (
+                <BGCFOverview s={data} rates={rates} />
               ) : (
                 <Overview s={data} rates={rates} />
               )
@@ -890,6 +999,7 @@ function App() {
           {data.role === "ecscf" && (
             <Route path="/calls" element={page("Emergency calls", <EmergencyCalls allowRelease={data.admin_release} />)} />
           )}
+          {data.role === "bgcf" && <Route path="/routes" element={page("Routes", <BGCFRoutes s={data} />)} />}
           <Route path="/settings" element={page("Settings", <Settings />)} />
           <Route path="/logs" element={page("Logs", <Logs />)} />
           <Route path="*" element={<p>Page not found.</p>} />

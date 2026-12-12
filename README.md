@@ -10,7 +10,8 @@
 > production use.
 
 An IMS core for VoLTE and VoNR, written in Go. Each CSCF is its own program: the P-CSCF, I-CSCF,
-S-CSCF and E-CSCF; also an LRF (location retrieval function) for emergency calls, for the lab.
+S-CSCF and E-CSCF, and the BGCF, which chooses the exit for numbers outside our network; also an
+LRF (location retrieval function) for emergency calls, for the lab.
 
 Behaviour follows 3GPP Release 17 (TS 24.229 V17.19.0 and the other versions pinned in
 [docs/specs.md](docs/specs.md)) and the RFCs those specifications cite. Each behaviour carries a
@@ -29,6 +30,7 @@ config files, with call flows with and without a TAS and examples of initial fil
 | I-CSCF: registration (UAR, S-CSCF selection), calls to users (LIR), requests passed on | Tested in a lab with real phones (registration, calls between phones and to outside numbers) |
 | S-CSCF: registration with IMS AKA (MAR, SAR, user profile), reregistration, deregistration, expiry; iFC matching and third-party REGISTER to application servers; reg event (SUBSCRIBE/NOTIFY); routing of calls and other requests (static rules, ENUM, default route); requests sent to application servers by iFC, with original dialog identifier and default handling; deregistration by the HSS (RTR), the operator or a failed application server, profile updates (PPR); P-CSCF restoration (HSS or PCRF based); session release when a registration ends; services for users who are not registered (SAR UNREGISTERED_USER, terminating unregistered iFCs) and for calls an application server forwards (ORIGINATING_CDIV, `orig-cdiv`); web UI (overview, users, logs) | Registration, reg event and calls between our phones tested in a lab with real phones; calls through the Asterisk TAS tested in the lab; deregistration by the HSS, the operator or an application server, profile updates, session release, unregistered users and forwarded calls built with unit tests, not yet tested in a lab; P-CSCF restoration unit-tested only (needs restoration support in the MME and the PGW) |
 | E-CSCF: emergency calls routed to a PSAP chosen by emergency service (a SIP PSAP, through an IBCF, or a phone number through a BGCF or gateway), with the next PSAP tried on no answer or failure; charging headers; the emergency number as caller ID back to the phone; optional CPC/OLI; calls kept so that the operator can release them. For 911 service providers: OPTIONS answered and sent as a heartbeat, 302 redirects followed, RFC 7852 provider and service data (served over HTTPS), urn:service:sos only where asked | Built with unit tests, and tested end to end with all four CSCFs and rtpengine (fake HSS, PCRF, phone and PSAP): 911 by service URN and by number, location (cell ID, PIDF-LO) passed on, failover to a phone number through a BGCF, a 302 from a 911 router, heartbeat, release by the operator; not yet tested in a lab or against a real 911 service provider. Not built: location-based PSAP selection, EATF, the J-STD-036 callback number, privacy (not allowed for 911 here) |
+| BGCF: exit for numbers the S-CSCF cannot place (its `default_route`); static routes by number (or ported-to routing number, `rn`), exits tried in order with failover on no response, 408, 500, 503 or 504; local-format numbers kept in our network; no Record-Route | Built with unit tests and end-to-end tests (with the real P-CSCF, I-CSCF and S-CSCF, fake HSS and exits); not yet tested in a lab. Not built: number portability lookup, carrier selection (`cic`), roaming loopback, priority, unknown numbers from the I-CSCF |
 | LRF (lab): the E-CSCF optionally asks it first (`emergency.lrf`); it answers 300 with the PSAPs for the emergency service and the caller's location from the GMLC (OMA MLP) as a PIDF-LO by value; the E-CSCF falls back to its own routes when the LRF does not answer | Built with unit tests and an end-to-end test (E-CSCF, LRF, fake GMLC and PSAP); not yet tested in a lab. Not built: reference identifiers (ESQK), location by reference, PSAP choice by location, Wi-Fi location (Sh) |
 
 Open questions are marked `OPEN:` in the code. Places where we deliberately behave differently
@@ -40,7 +42,7 @@ with Open5GS and our 5G core, in [docs/quirks.md](docs/quirks.md).
 
 Needs Go 1.26. Node is needed only to rebuild the web UI.
 
-    make build      # bin/pcscf, bin/icscf, bin/scscf, bin/ecscf and bin/lrf; also rebuilds the web UI (needs Node)
+    make build      # bin/pcscf, bin/icscf, bin/scscf, bin/ecscf, bin/bgcf and bin/lrf; also rebuilds the web UI (needs Node)
     make test       # gofmt, go vet, tests with the race detector
     make fuzz       # 30 s per parser fuzz test
     make clean      # removes bin/
@@ -50,9 +52,10 @@ Needs Go 1.26. Node is needed only to rebuild the web UI.
     bin/icscf -c config/icscf.example.yaml
     bin/scscf -c config/scscf.example.yaml
     bin/ecscf -c config/ecscf.example.yaml
+    bin/bgcf -c config/bgcf.example.yaml
     bin/lrf -c config/lrf.example.yaml      # no API or web UI: logs only
 
-`go build ./cmd/pcscf ./cmd/icscf ./cmd/scscf ./cmd/ecscf ./cmd/lrf` works without Node, because the built UI (`web/dist`) is
+`go build ./cmd/pcscf ./cmd/icscf ./cmd/scscf ./cmd/ecscf ./cmd/bgcf ./cmd/lrf` works without Node, because the built UI (`web/dist`) is
 committed. `-d` also logs to the console. `-openapi` prints the API description. `-v` prints the version and exits.
 
 Every setting in a config file is required; there are no hidden defaults. The example files
@@ -79,7 +82,7 @@ only one on, every phone uses it.
 
 ## Management
 
-Each program serves, on the `api.listen` address:
+Each program but the LRF serves, on the `api.listen` address:
 
 - a REST API under `/api/v1`: `/health`, `/status` and `/logs`; for the P-CSCF also
   `/registrations` and `/calls`; for the S-CSCF also `/registrations` (GET lists the users,
@@ -90,7 +93,8 @@ Each program serves, on the `api.listen` address:
 - Prometheus metrics at `/metrics`
 - a web UI: an overview and the recent logs; for the P-CSCF also the phones and calls; for the
   S-CSCF also the users, with Deregister and Reject buttons; for the E-CSCF also the PSAP
-  routes and the emergency calls, with a Release button; for all, a Settings page
+  routes and the emergency calls, with a Release button; for the BGCF also the routes, with each
+  exit's counts and last failure; for all, a Settings page
 
 The Settings page edits the configuration file. Saving checks the whole file, keeps the old one
 as `<file>.bak`, writes only the changed values (comments and layout stay), then re-reads the
@@ -112,7 +116,7 @@ The API has no login, and the Settings page can change everything but `api`. Kee
     api/             REST handlers and metrics
     web/             web UI source (React) and its built files
     config/          example config files
-    systemd/         example service units (P-CSCF, I-CSCF, S-CSCF, E-CSCF, LRF)
+    systemd/         example service units (P-CSCF, I-CSCF, S-CSCF, E-CSCF, BGCF, LRF)
     testdata/pcaps/  anonymised captures used by the tests
     tools/           anonymize_pcap.py, used to anonymise captures before committing them
     docs/            pinned spec versions, quirks, differences from Kamailio, operator manual

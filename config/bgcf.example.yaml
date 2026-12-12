@@ -1,0 +1,69 @@
+# BGCF example. Every field is required; there are no hidden defaults.
+# Limits and timeouts here are local choices, not values from a 3GPP spec.
+log:
+  level: info             # debug, info, warn, error
+  file: ""                # path of a log file (JSON lines), or "" for none
+  recent: 50              # records kept for the API's /logs, 1-1000
+shutdown_timeout: 5s
+
+sip:
+  listen: 127.0.0.1:5060   # UDP and TCP; one address, not 0.0.0.0
+  max_message_bytes: 65535 # 1-65535
+  max_tcp_connections: 1000
+  tcp_idle_timeout: 300s
+  tcp_connect_timeout: 3s
+  tcp_write_timeout: 5s
+  tcp_queue: 100           # messages waiting on one connection
+  trace: false             # true logs whole messages: they hold phone numbers
+
+transactions:
+  max: 100000
+  # TS 24.229 table 7.7.1, the column for IM CN subsystem elements.
+  t1: 500ms
+  t2: 4s
+  t4: 5s
+  timer_d: 33s             # more than 32s
+  timer_c: 181s            # more than 3 minutes
+
+ims:
+  host: bgcf.ims.example.net  # our name, resolves to sip.listen
+  # Who may send to us, one by one or as ranges in CIDR notation: the S-CSCFs (their
+  # routing.default_route) and E-CSCFs (their tel targets' bgcf). Anything else gets 403.
+  # The exits answer, but never send requests to us.
+  trusted: ["192.0.2.10", "192.0.2.20"]
+  dns_server: 192.0.2.53:53   # for exits given by name
+  dns_timeout: 2s
+
+# Where telephone numbers leave our network (TS 23.228 4.6.4, TS 24.229 5.6). The
+# Request-URI is a tel URI or a SIP URI with user=phone; it is sent on unchanged, with the
+# exit on top of the Route list. We do not Record-Route, so the BGCF sees only the first
+# request of each call.
+routing:
+  # An exit that has sent no response at all by then (not even 100 Trying) is given up
+  # and the next exit of the route tried; so are 408, 500, 503 and 504 answers and
+  # transport errors. Any other answer (busy, not found...) goes back to the caller.
+  # Less than 64 x transactions.t1. If the exit given up answers after all, it gets the
+  # call and the exit tried since is cancelled (RFC 3261 16.7).
+  target_timeout: 4s
+  # Numbers in local format (no "+"): they may not leave our network (TS 24.229 5.6.2).
+  # "" refuses them (404); or a SIP URI with lr of a server of ours that handles them.
+  local_numbers: ""
+  # Tried in order; the first whose pattern matches the number is used. Patterns are
+  # POSIX extended regular expressions on "+" and the digits (visual separators
+  # removed); anchor them. A number with a ported-to routing number (rn parameter,
+  # RFC 4694) is matched on that. No match: 404.
+  routes:
+    - match: '^\+1555'
+      # Exits, tried in order: SIP URIs with lr. bgcf: true marks another network's
+      # BGCF (or a transit function), which keeps the P-Served-User header.
+      targets:
+        - {uri: "sip:mgcf.ims.example.net;lr"}
+        - {uri: "sip:trunk.example.com;lr"}
+    - match: '^\+44'
+      targets:
+        - {uri: "sip:bgcf.other.example;lr", bgcf: true}
+
+api:
+  listen: 127.0.0.1:8084   # there is no login; 0.0.0.0 lets anyone on the network read it
+  read_timeout: 10s
+  idle_timeout: 60s

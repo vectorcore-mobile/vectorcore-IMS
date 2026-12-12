@@ -288,7 +288,7 @@ def restart_set(role):
     paths = set(re.findall(r'"([a-z_.0-9]+)"', common))
     m = re.search(r"var RestartPaths = (.*?)\n\n", src, re.S)
     paths |= set(re.findall(r'"([a-z_.0-9]+)"', m.group(1)))
-    if role == "ecscf":
+    if role in ("ecscf", "bgcf"):
         paths.discard("diameter")
     return paths
 
@@ -371,8 +371,8 @@ class Ladder(Flowable):
         c.setFont("Sans-Bold", 7.6)
         for x, name in zip(xs, self.cols):
             bw = min(gap - 6, 78)
-            c.setFillColor(colors.HexColor("#e9eef6") if name in ("P-CSCF", "I-CSCF", "S-CSCF", "E-CSCF", "LRF") else TINT)
-            c.setStrokeColor(BLUE if name in ("P-CSCF", "I-CSCF", "S-CSCF", "E-CSCF", "LRF") else RULE)
+            c.setFillColor(colors.HexColor("#e9eef6") if name in ("P-CSCF", "I-CSCF", "S-CSCF", "E-CSCF", "LRF", "BGCF") else TINT)
+            c.setStrokeColor(BLUE if name in ("P-CSCF", "I-CSCF", "S-CSCF", "E-CSCF", "LRF", "BGCF") else RULE)
             c.roundRect(x - bw / 2, top - 20, bw, 18, 3, stroke=1, fill=1)
             c.setFillColor(INK)
             c.drawCentredString(x, top - 14, name)
@@ -565,6 +565,9 @@ story += [simple_table(["Program", "Does", "Talks to"], [
     ["E-CSCF", "Emergency calls. Chooses a PSAP by service URN, tries the next on no answer or failure, follows 302s, sends "
                "OPTIONS heartbeats, passes location on and serves RFC 7852 additional data.",
      "P-CSCF, PSAPs, IBCF, BGCF, LRF"],
+    ["BGCF", "Exit for telephone numbers the S-CSCF cannot place (its `default_route`): a static route table by number "
+             "prefix, exits tried in order. Not in the call after the first request (no Record-Route).",
+     "S-CSCF, E-CSCF, MGCF, trunks, other networks"],
     ["LRF", "Lab only, optional. The location retrieval function: the E-CSCF asks it first; it answers 300 with the "
             "PSAPs to use and the caller's position from the GMLC as a PIDF-LO. No web UI or API: logs only.",
      "E-CSCF, GMLC"],
@@ -578,7 +581,8 @@ story += [simple_table(["Interface", "Between", "Protocol", "Carries"], [
     ["Rx", "P-CSCF and PCRF", "Diameter", "Media of each call, so the PGW gets a QCI 1 voice bearer; signalling bearer loss"],
     ["N5", "P-CSCF and PCF", "HTTP/2, JSON (TS 29.514)", "The same for phones on 5G: a 5QI 1 QoS flow"],
     ["ng", "P-CSCF and rtpengine", "bencode over UDP", "Offer, answer and delete per call"],
-    ["Mi/Mg, Mm", "S-CSCF and BGCF or trunk", "SIP", "Calls to numbers outside our users"],
+    ["Mi", "S-CSCF and BGCF", "SIP", "Calls to numbers outside our users"],
+    ["Mj, Mk, Mm", "BGCF and MGCF, other BGCF, other IP network", "SIP", "The same, to the exit the BGCF chose"],
     ["E-CSCF to PSAP", "E-CSCF and PSAP, IBCF or BGCF", "SIP; HTTPS (RFC 7852)", "Emergency calls and heartbeats"],
     ["Ml", "E-CSCF and LRF", "SIP", "The emergency request; a 300 with the PSAPs and the location"],
     ["Le", "LRF and GMLC", "OMA MLP 3.5 over HTTP", "The caller's position (eme_lir, eme_lia)"],
@@ -633,9 +637,10 @@ story += [PageBreak()]
 
 # 3 Common sections ----------------------------------------------------
 pc_rows = parse_yaml(ex_file("pcscf"), "pcscf")
-story += [H("3  Settings common to all four programs", 0)]
+story += [H("3  Settings common to all programs", 0)]
 story += [P("These sections have the same meaning in every config file. Only the example values differ (the I-CSCF and "
-            "S-CSCF ports, for one). The E-CSCF has no `diameter` section. The Restart column shows settings put in use "
+            "S-CSCF ports, for one). The E-CSCF and the BGCF have no `diameter` section; the LRF has no `api` and no "
+            "`log.recent`. The Restart column shows settings put in use "
             "only at start.")]
 common_rows = [r for r in pc_rows if r["path"].split(".")[0] in COMMON]
 story += [settings_table(common_rows, restart_set("pcscf"))]
@@ -696,9 +701,23 @@ ROLE_NOTES = {
         "`additional_data` serves RFC 7852 data over HTTPS; the links work for `keep` and only from addresses in "
         "`ims.trusted`. With `provider_id_series: NENA`, `provider_id` is `urn:nena:companyid:<ID>`.",
         "`calls.admin_release: true` lets the API and web UI end an emergency call; leave it off where others reach the API.",
+        "A `tel` target's `bgcf` can be our BGCF (chapter 6); it needs a route for that number.",
         "`emergency.lrf` (TS 24.229 §5.11.3), off by default: every emergency request goes to the LRF first. Its PSAPs are "
         "tried first, then the routes; no 3xx within `lrf.timeout`, or any other answer, sends the call to the routes at "
         "once. With `location_by_value` the LRF's PIDF-LO and Geolocation replace the request's body and location fields.",
+    ],
+    "bgcf": [
+        "Point the S-CSCF's `routing.default_route` at the BGCF (a SIP URI with lr). Numbers the S-CSCF's static rules "
+        "or ENUM place never reach it.",
+        "`ims.trusted` lists the S-CSCFs and E-CSCFs that send to it. Requests over TCP come from the sender's host address, "
+        "not always its `sip.listen`: trust the host address too where a host has several.",
+        "A route's exits are tried in order. No response at all within `routing.target_timeout` (not even 100 Trying), a "
+        "transport error, 408, 500, 503 or 504 gives the exit up and tries the next; any other answer (486, 404, 6xx) goes "
+        "back to the caller. The Routes page shows each exit's counts and why it was last given up.",
+        "The Request-URI is sent unchanged. A number with a ported-to routing number (`;rn=`, RFC 4694) is matched on "
+        "that; the BGCF does not look numbers up itself (number portability is not built).",
+        "Numbers in local format (no +) never go to another network (TS 24.229 §5.6.2): `routing.local_numbers` or 404.",
+        "P-Served-User is removed unless the exit has `bgcf: true` (another network's BGCF, §5.6.2).",
     ],
     "lrf": [
         "Lab only. The LRF has no web UI or API: each request gives one log line (number masked); `log.level: debug` adds "
@@ -721,6 +740,13 @@ for role in ["pcscf", "icscf", "scscf", "ecscf"]:
     story += [H(title, 0), P(intro)]
     story += [settings_table(specific, rs)]
     story += [H("Notes", 1)] + B(ROLE_NOTES[role])
+    if role == "scscf":
+        rows = parse_yaml(ex_file("bgcf"), "bgcf")
+        story += [H("BGCF settings", 1), P("File `bgcf.yaml` (program `bgcf`). It has its own web UI and API (the "
+                                           "example uses port 8084), like the CSCFs; the common sections are as in "
+                                           "chapter 3, without `diameter`.")]
+        story += [settings_table([r for r in rows if r["path"].split(".")[0] not in COMMON], restart_set("bgcf"))]
+        story += [H("BGCF notes", 1)] + B(ROLE_NOTES["bgcf"])
     if role == "ecscf":
         rows = parse_yaml(ex_file("lrf"), "lrf")
         story += [H("LRF settings", 1), P("File `lrf.yaml` (program `lrf`, lab only). The common sections are as in "
@@ -889,6 +915,21 @@ story += [ladder("With a TAS",
                     "(TS 24.229 §5.4.3.2 step 3). On the terminating side, by contrast, a changed Request-URI ends iFC "
                     "checking (§5.4.3.3 step 3). A TAS may instead "
                     "place the outside call itself, straight to the trunk; then the S-CSCF only sees the leg to the TAS.")]
+story += [ladder("Through the BGCF (default_route), first exit not answering",
+                 ["S-CSCF", "BGCF", "MGCF", "Trunk"], [
+                     ("S-CSCF", "BGCF", "INVITE tel:+15550123456", "sip"),
+                     ("note", "BGCF", "route ^\\+1555: MGCF, then trunk"),
+                     ("BGCF", "MGCF", "INVITE (Route: MGCF)", "sip"),
+                     ("note", "BGCF", "no response within target_timeout"),
+                     ("BGCF", "Trunk", "INVITE (Route: trunk)", "sip"),
+                     ("Trunk", "BGCF", "180 / 200", "sip"),
+                     ("BGCF", "S-CSCF", "180 / 200", "sip"),
+                     ("S-CSCF", "Trunk", "ACK, BYE (BGCF not in the dialog)", "sip"),
+                 ], "TS 23.228 §4.6.4, TS 24.229 §5.6.2. The BGCF matches the number against its routes, first match "
+                    "wins, and tries that route's exits in order with the Request-URI unchanged. It does not "
+                    "Record-Route, so later requests of the call go straight between the S-CSCF and the exit. If the "
+                    "exit given up answers after all, it gets the call and the exit tried since is cancelled. Tested end "
+                    "to end with the real P-CSCF, I-CSCF, S-CSCF and BGCF and fake exits; not yet in a lab.")]
 
 story += [ladder_h(H("8.5  Emergency call", 1), "911 with a failover from a SIP PSAP to a phone number",
                  ["Phone", "P-CSCF", "E-CSCF", "PSAP", "BGCF"], [
@@ -1101,7 +1142,8 @@ story += [PageBreak()]
 # Appendix -------------------------------------------------------------
 story += [H("Appendix: example config files", 0)]
 story += [P("The example files as shipped in `config/`. Copy one, replace every address and name, and adjust the timers.")]
-for role, name in [("pcscf", "P-CSCF"), ("icscf", "I-CSCF"), ("scscf", "S-CSCF"), ("ecscf", "E-CSCF"), ("lrf", "LRF")]:
+for role, name in [("pcscf", "P-CSCF"), ("icscf", "I-CSCF"), ("scscf", "S-CSCF"), ("bgcf", "BGCF"), ("ecscf", "E-CSCF"),
+                   ("lrf", "LRF")]:
     story += [H(f"{name}: config/{role}.example.yaml", 1)]
     lines = ex_file(role).read_text().splitlines()
     for k in range(0, len(lines), 40):

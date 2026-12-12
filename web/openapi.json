@@ -826,7 +826,8 @@
               "pcscf",
               "icscf",
               "scscf",
-              "ecscf"
+              "ecscf",
+              "bgcf"
             ],
             "type": "string"
           },
