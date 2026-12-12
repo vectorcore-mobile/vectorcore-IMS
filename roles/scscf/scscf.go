@@ -231,7 +231,11 @@ func New(set Settings, hss HSS, dns resolve.DNS, log *slog.Logger) (*SCSCF, erro
 	s := &SCSCF{hss: hss, dns: dns, log: log, host: u.Host, subs: map[string]*subscriber{},
 		public: map[string]string{}, watches: map[string]*watch{}, visits: map[string]*visit{}, down: map[string][]netip.Addr{}, dialogs: map[string]*dialog{}, unreg: map[string]*unregistered{}}
 	// OPEN: §5.4.3.2 step 10 — pres:, im: and service URNs are not routed.
-	px, err := proxy.New(proxy.Config{TimerC: set.TimerC, Schemes: []string{"sip", "tel"}}, s, log)
+	// The S-CSCF forks to a user's contacts (routing.go, toContacts): TS 24.229
+	// table A.162 items 6 and 81 — RFC 5393 then applies; RFC 6228 §6 and
+	// §5.4.3.3 — 199 for early dialogs ended while the response is held.
+	px, err := proxy.New(proxy.Config{TimerC: set.TimerC, Schemes: []string{"sip", "tel"},
+		MaxBreadth: maxBreadth, EarlyDialogTerminated: true}, s, log)
 	if err != nil {
 		return nil, err
 	}

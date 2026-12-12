@@ -468,10 +468,18 @@ func (s *SCSCF) toContacts(m *sip.Message, ch *chain) proxy.Decision {
 	m.Del("P-User-Database") // step 13A
 	m.Del("P-Served-User")
 	m.Set("P-Called-Party-ID", "<"+m.RequestURI+">") // step 10 c)
-	// Step 10 a) — several contacts: "the S-CSCF shall decide locally whether
-	// to fork or perform sequential search". Sequential search, highest q
-	// first (RFC 3261 §16.6; RFC 3841 is not applied: step 9 "if necessary").
-	// OPEN: parallel forking needs a forking proxy core.
+	// Step 10 a) — several contacts: fork or perform sequential search "based
+	// on the relative preference indicated by the qvalue parameter ... as
+	// described in RFC 3261": RFC 3261 §16.6 — highest q first, equal q in
+	// parallel (decided 2026-12-12: forking is how several contacts are
+	// reached; no setting). Without q values the choice is local: all in
+	// parallel. RFC 3841 caller preferences are not applied (step 9 "if
+	// necessary").
+	// OPEN: TS 23.228 §5.2.1 items 10 and 12 — a public identity shared by
+	// several UEs (several private identities) is not supported: s.public
+	// maps a public identity to one private identity, so only that one's
+	// contacts are found here. Until it is, one public identity has one
+	// contact, and forking does not happen.
 	slices.SortStableFunc(routes, func(a, b route) int {
 		switch {
 		case a.q > b.q:
@@ -481,13 +489,25 @@ func (s *SCSCF) toContacts(m *sip.Message, ch *chain) proxy.Decision {
 		}
 		return 0
 	})
+	if noFork(m) {
+		// Step 10 a) — "no-fork": the contact with the highest q; without q
+		// values, decided locally: the first registered of those.
+		routes = routes[:1]
+	}
 	if method == RestorePCRF && imsi != "" {
 		// Step 13F — the IMSI from the user profile, as a quoted string
 		// (table 7.2.11-1).
 		m.Set("Restoration-Info", `IMSI="`+imsi+`"`)
 	}
-	var hops []proxy.Hop
-	for _, r := range routes {
+	var hops []proxy.Hop // every hop, for restoration
+	var targets []proxy.Target
+	waveOf := make([]int, len(routes)) // by route
+	wave := 0
+	for i, r := range routes {
+		if i > 0 && r.q != routes[i-1].q {
+			wave++ // RFC 3261 §16.6 — the next q value is tried after
+		}
+		waveOf[i] = wave
 		path := r.path
 		if method == RestorePCRF && s.isDown(r.pcscf) {
 			// Step 13G — Route set to the alternative P-CSCF only.
@@ -499,9 +519,12 @@ func (s *SCSCF) toContacts(m *sip.Message, ch *chain) proxy.Decision {
 				h[i].Wait = s.cfg().Restoration.Wait // after step 14, b)
 			}
 		}
+		if len(h) > 0 {
+			targets = append(targets, proxy.Target{Hops: h, Wave: wave})
+		}
 		hops = append(hops, h...)
 	}
-	if len(hops) == 0 {
+	if len(targets) == 0 {
 		return proxy.Decision{Reject: 480, Why: "no address for any contact"}
 	}
 	s.log.Info("terminating request routed", "method", m.Method, "served", c, "contacts", len(routes), "call_id", m.Get("Call-ID"))
@@ -525,12 +548,15 @@ func (s *SCSCF) toContacts(m *sip.Message, ch *chain) proxy.Decision {
 		for _, r := range routes {
 			contacts = append(contacts, r.contact)
 		}
-		recover = s.restoration(m, ch, c, key, ics, imsi != "", hops, contacts, rr, s.track(m, ch, rr))
+		recover = s.restoration(m, ch, c, key, ics, imsi != "", hops, contacts, waveOf, rr, s.track(m, ch, rr))
 	}
-	return proxy.Decision{Hops: hops, RecordRoute: rr, Recover: recover, OnResponse: s.track(m, ch, rr),
-		// Sequential search: a failure from one contact tries the next
-		// (RFC 3261 §16.7 item 6 — not after a 6xx).
-		TryNext: func(code int) bool { return code >= 300 && code < 600 }}
+	return proxy.Decision{Targets: targets, RecordRoute: rr, Recover: recover, OnResponse: s.track(m, ch, rr)}
+}
+
+// noFork reports a "no-fork" directive in Request-Disposition (RFC 3841 §9.1).
+func noFork(m *sip.Message) bool {
+	list, _ := m.List("Request-Disposition")
+	return slices.ContainsFunc(list, func(d string) bool { return strings.EqualFold(strings.TrimSpace(d), "no-fork") })
 }
 
 func containsID(sv service, c string) bool {
@@ -660,3 +686,7 @@ func withoutParams(v string, names ...string) string {
 	}
 	return strings.Join(keep, ";")
 }
+
+// maxBreadth is RFC 5393 §5.3.3: the maximum Incoming Max-Breadth, and the
+// value added to a request without one; "RECOMMENDED to be 60".
+const maxBreadth = 60

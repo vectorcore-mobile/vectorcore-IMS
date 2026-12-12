@@ -194,7 +194,7 @@ func (s *SCSCF) restore(private, public, key string) {
 // restoration is the Decision.Recover of a request to the served user's
 // contacts, all behind the P-CSCF key (TS 24.229 §5.4.3.3, after step 14).
 func (s *SCSCF) restoration(m *sip.Message, ch *chain, public, key string, ics, haveIMSI bool, hops []proxy.Hop,
-	contacts []string, rr string, track func(*sip.Message, bool)) func(*sip.Message, bool) (*sip.Message, proxy.Decision, bool) {
+	contacts []string, waveOf []int, rr string, track func(*sip.Message, bool)) func(*sip.Message, bool) (*sip.Message, proxy.Decision, bool) {
 	orig := m.Clone() // before the proxy readies it
 	viaAlt := false
 	var rec func(*sip.Message, bool) (*sip.Message, proxy.Decision, bool)
@@ -226,16 +226,18 @@ func (s *SCSCF) restoration(m *sip.Message, ch *chain, public, key string, ics, 
 			// the request goes to the alternative P-CSCF, which starts the
 			// restoration towards the PCRF (TS 23.380 §5.5.2 steps 2a, 3, 5).
 			s.pcscfDown(key, hops)
-			var alt []proxy.Hop
-			for _, c := range contacts {
-				alt = append(alt, s.contactHops(c, []string{"<" + s.cfg().Restoration.Alternative + ">"})...)
+			// The contacts are forked to as before (routing.go, toContacts).
+			var alt []proxy.Target
+			for i, c := range contacts {
+				if h := s.contactHops(c, []string{"<" + s.cfg().Restoration.Alternative + ">"}); len(h) > 0 {
+					alt = append(alt, proxy.Target{Hops: h, Wave: waveOf[i]})
+				}
 			}
 			if len(alt) == 0 {
 				return nil, proxy.Decision{}, false
 			}
 			viaAlt = true
-			return orig.Clone(), proxy.Decision{Hops: alt, RecordRoute: rr, Recover: rec, OnResponse: track,
-				TryNext: func(code int) bool { return code >= 300 && code < 600 }}, true
+			return orig.Clone(), proxy.Decision{Targets: alt, RecordRoute: rr, Recover: rec, OnResponse: track}, true
 		}
 		return nil, proxy.Decision{}, false
 	}

@@ -91,6 +91,9 @@ IETF documents used so far:
 | RFC 3539 | Diameter watchdog; REOPEN carries no requests (§3.4.1 [5]) |
 | RFC 4566, 3605, 5761 | Session descriptions |
 | RFC 2045, 2046, 5621 | Multipart bodies: the SDP part next to a location object |
-| RFC 3326 | Reason header |
+| RFC 3326 | Reason header; on CANCELs of a forked request (TS 24.229 §5.4.3.3) |
+| RFC 5393 | Max-Breadth: forking proxy (S-CSCF) |
+| RFC 6228 | 199 Early Dialog Terminated (S-CSCF forking) |
+| RFC 3841 | Request-Disposition "no-fork" only (S-CSCF); caller preferences not applied |
 | RFC 5627 | GRUU: the "gr" parameter, public GRUU (I-CSCF) |
 | RFC 3966 | tel URI: visual separators (I-CSCF) |

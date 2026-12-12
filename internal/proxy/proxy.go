@@ -1,6 +1,7 @@
 // Package proxy is a transaction-stateful SIP proxy core (RFC 3261 §16 as
-// changed by RFC 6026 and RFC 4320). It forwards each request to one target
-// and may try several addresses for it in turn. It does not fork.
+// changed by RFC 6026 and RFC 4320). It forwards a request to one target, or
+// forks it to several (RFC 3261 §16.6): in parallel, in waves tried in turn,
+// or both. Each target may have several addresses, tried in turn.
 package proxy
 
 import (
@@ -49,6 +50,15 @@ type Hop struct {
 	Waited func() bool
 }
 
+// Target is one destination of a forked request: its hops are tried in turn,
+// as Decision.Hops are. Targets with the same Wave are tried in parallel; the
+// next Wave (by value) starts when every target of the one before has failed
+// (RFC 3261 §16.6, §16.7).
+type Target struct {
+	Hops []Hop
+	Wave int
+}
+
 // Request is a received request, after RFC 3261 §16.4.
 type Request struct {
 	Src transport.Source
@@ -61,9 +71,14 @@ type Request struct {
 
 // Decision says what to do with a request.
 type Decision struct {
-	Reject      int    // answer with this code instead of forwarding
-	Why         string // reason for Reject, for the log only
-	Hops        []Hop  // addresses to try, in order
+	Reject int    // answer with this code instead of forwarding
+	Why    string // reason for Reject, for the log only
+	Hops   []Hop  // addresses to try, in order
+	// Targets, if not empty, are used instead of Hops: the request is forked.
+	// After a 2xx (INVITE) the other targets get a CANCEL with the Reason
+	// "Call completed elsewhere"; after a 6xx, one with the 6xx (TS 24.229
+	// §5.4.3.3, RFC 3326). A non-INVITE returns the first 2xx only.
+	Targets     []Target
 	RecordRoute string // full value to add, or ""
 	// OnResponse may change a response before it is sent. local is true for one
 	// made here. A repeated 2xx to INVITE reaches it again, even after OnDone.
@@ -82,15 +97,16 @@ type Decision struct {
 	// nothing once the request has finished. reason, if not empty, is the Reason
 	// (RFC 3326) of the CANCEL.
 	Started func(abort func(code int, reason string))
-	// TryNext reports whether a final response means: try the next hop.
-	// A 503 always does.
+	// TryNext reports whether a final response means: try the next hop of
+	// the same target. A 503 always does.
 	TryNext func(code int) bool
 	// NoAnswer, if not 0, is sent when no hop answered, instead of 408 or 500.
 	NoAnswer int
 	// Recover, if set, is asked before a failure is passed on: when a hop
 	// answered with a final response that is not tried further, or no hop is
-	// left. last is that response (nil after an error or timeout); heard tells
-	// whether the last hop sent any provisional response. With ok it returns a
+	// left. last is that response (the best of every target's, RFC 3261 §16.7
+	// step 6; nil after errors or timeouts only); heard tells whether the last
+	// hop of any target sent a provisional response. With ok it returns a
 	// new request (as Route would leave it) and decision to go on with; that
 	// decision replaces this one, Started excepted. Not asked once the request
 	// is being cancelled.
@@ -106,11 +122,18 @@ type Router interface {
 	Route(req *Request) Decision
 }
 
-// Config configures a Proxy. Every field except Supported is required.
+// Config configures a Proxy. TimerC and Schemes are required.
 type Config struct {
 	TimerC    time.Duration
 	Supported []string // option tags allowed in Proxy-Require
 	Schemes   []string // Request-URI schemes understood, lower case
+	// MaxBreadth, if not 0, applies RFC 5393 to every request with a
+	// context: the maximum Incoming Max-Breadth, and the value added when a
+	// request has none. A forking proxy must apply it.
+	MaxBreadth int
+	// EarlyDialogTerminated sends 199 responses (RFC 6228 §6) for early
+	// dialogs ended by a final response that is not passed on at once.
+	EarlyDialogTerminated bool
 }
 
 // Proxy implements txn.Core.
@@ -133,6 +156,9 @@ func New(cfg Config, router Router, log *slog.Logger) (*Proxy, error) {
 	}
 	if len(cfg.Schemes) == 0 || router == nil {
 		return nil, errors.New("proxy: schemes and router are required")
+	}
+	if cfg.MaxBreadth < 0 {
+		return nil, errors.New("proxy: max_breadth must not be negative")
 	}
 	return &Proxy{cfg: cfg, router: router, log: log, contexts: map[*txn.Server]*respContext{}}, nil
 }
@@ -352,7 +378,11 @@ func (p *Proxy) stateless(src transport.Source, in *sip.Message) {
 	if d.OnDone != nil {
 		defer d.OnDone()
 	}
-	if d.Reject != 0 || len(d.Hops) == 0 {
+	hops := d.Hops
+	if len(d.Targets) > 0 {
+		hops = d.Targets[0].Hops // a request without a context is not forked
+	}
+	if d.Reject != 0 || len(hops) == 0 {
 		return
 	}
 	prepare(req.Msg, d.RecordRoute)
@@ -369,9 +399,9 @@ func (p *Proxy) stateless(src transport.Source, in *sip.Message) {
 		seed = strings.Join([]string{top.String(), to.Tag(), from.Tag(), in.Get("Call-ID"), strconv.Itoa(int(n)), in.RequestURI}, "|")
 	}
 	sum := sha256.Sum256([]byte(seed))
-	via := p.layer.Via(d.Hops[0].Dest, sip.BranchCookie+hex.EncodeToString(sum[:16]))
+	via := p.layer.Via(hops[0].Dest, sip.BranchCookie+hex.EncodeToString(sum[:16]))
 	req.Msg.Prepend("Via", via.String())
-	p.send.Send(d.Hops[0].Dest, req.Msg.Bytes(), func(err error) {
+	p.send.Send(hops[0].Dest, req.Msg.Bytes(), func(err error) {
 		p.log.Debug("stateless forward failed", "method", in.Method, "err", err)
 	})
 }

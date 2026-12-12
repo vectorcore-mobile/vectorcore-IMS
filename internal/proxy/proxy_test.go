@@ -71,11 +71,21 @@ func (r *rig) Send(d transport.Dest, b []byte, fail func(error)) {
 
 func test(t *testing.T, f func(r *rig)) {
 	t.Helper()
+	testCfg(t, nil, f)
+}
+
+// testCfg is test with a changed Config.
+func testCfg(t *testing.T, change func(*Config), f func(r *rig)) {
+	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
 		r := &rig{t: t}
 		r.d.Hops = []Hop{{Dest: transport.Dest{Network: "udp", Addr: hopA}, Timers: timers}, {Dest: transport.Dest{Network: "udp", Addr: hopB}, Timers: timers}}
 		log := slog.New(slog.DiscardHandler)
-		p, err := New(Config{TimerC: timerC, Schemes: []string{"sip", "tel"}, Supported: []string{"sec-agree"}}, r, log)
+		cfg := Config{TimerC: timerC, Schemes: []string{"sip", "tel"}, Supported: []string{"sec-agree"}}
+		if change != nil {
+			change(&cfg)
+		}
+		p, err := New(cfg, r, log)
 		if err != nil {
 			t.Fatal(err)
 		}
