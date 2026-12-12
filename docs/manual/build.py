@@ -288,7 +288,7 @@ def restart_set(role):
     paths = set(re.findall(r'"([a-z_.0-9]+)"', common))
     m = re.search(r"var RestartPaths = (.*?)\n\n", src, re.S)
     paths |= set(re.findall(r'"([a-z_.0-9]+)"', m.group(1)))
-    if role in ("ecscf", "bgcf"):
+    if role in ("ecscf", "bgcf", "ibcf"):
         paths.discard("diameter")
     return paths
 
@@ -350,6 +350,9 @@ def simple_table(head, rows, widths, mono_first=False):
 KIND = {"sip": (BLUE, None), "dia": (AMBER, None), "http": (GREEN, None), "media": (GREY, (3, 2)), "ctl": (MUTE, (1, 2))}
 
 
+CORE = ("P-CSCF", "I-CSCF", "S-CSCF", "E-CSCF", "LRF", "BGCF", "IBCF")
+
+
 class Ladder(Flowable):
     """A SIP ladder diagram. msgs: (from, to, label, kind) or ("note", col, text)."""
 
@@ -371,8 +374,8 @@ class Ladder(Flowable):
         c.setFont("Sans-Bold", 7.6)
         for x, name in zip(xs, self.cols):
             bw = min(gap - 6, 78)
-            c.setFillColor(colors.HexColor("#e9eef6") if name in ("P-CSCF", "I-CSCF", "S-CSCF", "E-CSCF", "LRF", "BGCF") else TINT)
-            c.setStrokeColor(BLUE if name in ("P-CSCF", "I-CSCF", "S-CSCF", "E-CSCF", "LRF", "BGCF") else RULE)
+            c.setFillColor(colors.HexColor("#e9eef6") if name in CORE else TINT)
+            c.setStrokeColor(BLUE if name in CORE else RULE)
             c.roundRect(x - bw / 2, top - 20, bw, 18, 3, stroke=1, fill=1)
             c.setFillColor(INK)
             c.drawCentredString(x, top - 14, name)
@@ -567,7 +570,11 @@ story += [simple_table(["Program", "Does", "Talks to"], [
      "P-CSCF, PSAPs, IBCF, BGCF, LRF"],
     ["BGCF", "Exit for telephone numbers the S-CSCF cannot place (its `default_route`): a static route table by number "
              "prefix, exits tried in order. Not in the call after the first request (no Record-Route).",
-     "S-CSCF, E-CSCF, MGCF, trunks, other networks"],
+     "S-CSCF, E-CSCF, MGCF, IBCF, trunks"],
+    ["IBCF", "Border to carriers and other IP networks, as a B2BUA: an inside and an outside address, peers known by "
+             "address, topology hiding, screening of headers by trust, privacy, media through rtpengine (with "
+             "transcoding). Calls out come from the BGCF; calls in go to a pool of I-CSCFs.",
+     "BGCF, I-CSCF, E-CSCF, carriers, rtpengine"],
     ["LRF", "Lab only, optional. The location retrieval function: the E-CSCF asks it first; it answers 300 with the "
             "PSAPs to use and the caller's position from the GMLC as a PIDF-LO. No web UI or API: logs only.",
      "E-CSCF, GMLC"],
@@ -583,6 +590,9 @@ story += [simple_table(["Interface", "Between", "Protocol", "Carries"], [
     ["ng", "P-CSCF and rtpengine", "bencode over UDP", "Offer, answer and delete per call"],
     ["Mi", "S-CSCF and BGCF", "SIP", "Calls to numbers outside our users"],
     ["Mj, Mk, Mm", "BGCF and MGCF, other BGCF, other IP network", "SIP", "The same, to the exit the BGCF chose"],
+    ["Mx", "BGCF, I-CSCF, E-CSCF and IBCF", "SIP", "Calls to and from other networks, inside our network"],
+    ["Ici, Izi", "IBCF and another network's IBCF or a carrier", "SIP; RTP through rtpengine",
+     "The same calls, outside: a separate dialog, our addresses hidden"],
     ["E-CSCF to PSAP", "E-CSCF and PSAP, IBCF or BGCF", "SIP; HTTPS (RFC 7852)", "Emergency calls and heartbeats"],
     ["Ml", "E-CSCF and LRF", "SIP", "The emergency request; a 300 with the PSAPs and the location"],
     ["Le", "LRF and GMLC", "OMA MLP 3.5 over HTTP", "The caller's position (eme_lir, eme_lia)"],
@@ -592,9 +602,9 @@ story += [PageBreak()]
 # 2 Installing and running -------------------------------------------
 story += [H("2  Installing and running", 0)]
 story += [H("Building", 1)]
-story += [Preformatted("make build      # bin/pcscf, bin/icscf, bin/scscf, bin/ecscf, bin/lrf (rebuilds the web UI; needs Node)\n"
+story += [Preformatted("make build      # bin/pcscf ... bin/bgcf, bin/ibcf, bin/lrf (rebuilds the web UI; needs Node)\n"
                        "make test       # gofmt, go vet, tests with the race detector\n"
-                       "go build ./cmd/pcscf ./cmd/icscf ./cmd/scscf ./cmd/ecscf ./cmd/lrf   # without Node", st["code"])]
+                       "go build ./cmd/...   # without Node", st["code"])]
 story += [P("Go 1.26 is needed. Each binary takes `-c <file>` (config), `-d` (also log to the console), `-v` (version) "
             "and `-openapi` (print the API description).")]
 story += [H("systemd", 1)]
@@ -630,7 +640,8 @@ story += [simple_table(["Path", "Programs", "What"], [
     ["/api/v1/settings", "all", "GET reads the config file, PUT saves it"],
     ["/api/v1/registrations", "P-CSCF, S-CSCF", "Phones (P-CSCF) or users (S-CSCF); on the S-CSCF DELETE deregisters a "
                                                 "user when registration.admin_deregister is on"],
-    ["/api/v1/calls", "P-CSCF, S-CSCF, E-CSCF", "Active calls; on the E-CSCF DELETE releases one when calls.admin_release is on"],
+    ["/api/v1/calls", "P-CSCF, S-CSCF, E-CSCF, IBCF", "Active calls; on the E-CSCF DELETE releases one when "
+                                                       "calls.admin_release is on; on the IBCF DELETE releases one"],
     ["/metrics", "all", "Prometheus metrics"],
 ], [1.6 * inch, 1.45 * inch, FW - 3.05 * inch], mono_first=True)]
 story += [PageBreak()]
@@ -639,7 +650,7 @@ story += [PageBreak()]
 pc_rows = parse_yaml(ex_file("pcscf"), "pcscf")
 story += [H("3  Settings common to all programs", 0)]
 story += [P("These sections have the same meaning in every config file. Only the example values differ (the I-CSCF and "
-            "S-CSCF ports, for one). The E-CSCF and the BGCF have no `diameter` section; the LRF has no `api` and no "
+            "S-CSCF ports, for one). The E-CSCF, BGCF and IBCF have no `diameter` section; the LRF has no `api` and no "
             "`log.recent`. The Restart column shows settings put in use "
             "only at start.")]
 common_rows = [r for r in pc_rows if r["path"].split(".")[0] in COMMON]
@@ -718,6 +729,35 @@ ROLE_NOTES = {
         "that; the BGCF does not look numbers up itself (number portability is not built).",
         "Numbers in local format (no +) never go to another network (TS 24.229 §5.6.2): `routing.local_numbers` or 404.",
         "P-Served-User is removed unless the exit has `bgcf: true` (another network's BGCF, §5.6.2).",
+        "An exit in another network reached through our IBCF gets `ibcf` (the IBCF's SIP URI with lr): the request then "
+        "carries Route: <ibcf>, <exit>. The exit's `uri` must be one of the IBCF's `peers` (its `uri`).",
+    ],
+    "ibcf": [
+        "The IBCF is a B2BUA (TS 24.229 §5.10.5): each call is two dialogs, one inside and one outside, with their own "
+        "Call-ID, tags, Via, Contact and CSeq. No Via, Route, Record-Route or Contact of our network reaches a peer, and "
+        "with rtpengine no media address either.",
+        "`sip.listen` is the inside address, `outside.listen` the outside one; in a lab they may share a subnet. Both "
+        "listen on UDP and TCP. `ims.trusted` lists the BGCFs (and E-CSCFs) that send calls out; requests over TCP come "
+        "from the sender's host address.",
+        "Calls out: the BGCF sends Route: <ibcf>, <peer uri;lr>. Exactly one Route must be left after our own, and it "
+        "must be a peer's `uri`; otherwise 404. With `tel_to_sip` a tel: Request-URI becomes "
+        "`sip:+number@<peer host>;user=phone`. With `auth` the IBCF answers the peer's 401/407 once (MD5 or SHA-256).",
+        "Calls in: a peer is known by the source address of its requests (`addresses`); anything else on the outside gets "
+        "403. Requests with `orig` in the Route get 403 (§5.10.3.2). The I-CSCFs of `inbound.icscf` are tried in order; "
+        "no response within `inbound.target_timeout`, a transport error, 408, 500, 503 or 504 tries the next.",
+        "Emergency calls (urn:service:sos...) from a peer get 403 unless the peer has `emergency: true`; they then go to "
+        "`inbound.ecscf` in order. A carrier routes its own subscribers' emergency calls: leave it false.",
+        "With `trusted: false` (the usual case for a carrier), P-Asserted-Identity, P-Charging-Vector, "
+        "P-Charging-Function-Addresses, P-Access-Network-Info, P-Served-User and the other trust-domain header fields of "
+        "§4.4 are removed both ways; History-Info too toward the peer. Privacy: id, user and header requests are "
+        "carried out toward an untrusted peer (RFC 3323). `remove_headers` removes more, both ways.",
+        "With `rtpengine.enabled` every call's media goes through rtpengine (the TrGW). A peer's `codecs` are added to "
+        "offers sent to it, `rtpengine.codecs` to offers sent inside; a call is transcoded only when the answer has none "
+        "of the codecs first offered (§6.7.1.3, annex T.2). SRTP at the border is not built.",
+        "OPTIONS to the IBCF itself are answered 200 on both sides, for peers that check the link. REGISTER gets 403. "
+        "SUBSCRIBE, NOTIFY and REFER inside a call get 501; registration to a peer (`register: true`) is not built.",
+        "The Peers page shows each peer's calls in and out, active calls and the last refusal; the Calls page lists the "
+        "calls with both dialogs and has a Release button (BYE both ways, or 480 before the answer).",
     ],
     "lrf": [
         "Lab only. The LRF has no web UI or API: each request gives one log line (number masked); `log.level: debug` adds "
@@ -747,6 +787,13 @@ for role in ["pcscf", "icscf", "scscf", "ecscf"]:
                                            "chapter 3, without `diameter`.")]
         story += [settings_table([r for r in rows if r["path"].split(".")[0] not in COMMON], restart_set("bgcf"))]
         story += [H("BGCF notes", 1)] + B(ROLE_NOTES["bgcf"])
+        rows = parse_yaml(ex_file("ibcf"), "ibcf")
+        story += [H("IBCF settings", 1), P("File `ibcf.yaml` (program `ibcf`). It has its own web UI and API (the "
+                                           "example uses port 8085); the common sections are as in chapter 3, "
+                                           "without `diameter`. `sip` is the inside interface; its limits apply to "
+                                           "`outside` too.")]
+        story += [settings_table([r for r in rows if r["path"].split(".")[0] not in COMMON], restart_set("ibcf"))]
+        story += [H("IBCF notes", 1)] + B(ROLE_NOTES["ibcf"])
     if role == "ecscf":
         rows = parse_yaml(ex_file("lrf"), "lrf")
         story += [H("LRF settings", 1), P("File `lrf.yaml` (program `lrf`, lab only). The common sections are as in "
@@ -930,6 +977,38 @@ story += [ladder("Through the BGCF (default_route), first exit not answering",
                     "Record-Route, so later requests of the call go straight between the S-CSCF and the exit. If the "
                     "exit given up answers after all, it gets the call and the exit tried since is cancelled. Tested end "
                     "to end with the real P-CSCF, I-CSCF, S-CSCF and BGCF and fake exits; not yet in a lab.")]
+story += [ladder("To a carrier through the IBCF",
+                 ["S-CSCF", "BGCF", "IBCF", "rtpengine", "Carrier"], [
+                     ("S-CSCF", "BGCF", "INVITE tel:+15550123456", "sip"),
+                     ("note", "BGCF", "exit: carrier1, ibcf"),
+                     ("BGCF", "IBCF", "INVITE (Route: IBCF, peer)", "sip"),
+                     ("note", "IBCF", "peer carrier1; screening"),
+                     ("IBCF", "rtpengine", "offer", "ctl"),
+                     ("IBCF", "Carrier", "INVITE sip:+1555...;user=phone (new dialog)", "sip"),
+                     ("Carrier", "IBCF", "180 / 200 (SDP)", "sip"),
+                     ("IBCF", "rtpengine", "answer", "ctl"),
+                     ("IBCF", "S-CSCF", "180 / 200 (SDP: rtpengine)", "sip"),
+                     ("S-CSCF", "IBCF", "ACK", "sip"),
+                     ("IBCF", "Carrier", "ACK", "sip"),
+                     ("rtpengine", "Carrier", "RTP", "media"),
+                 ], "TS 24.229 §5.10.2, §5.10.5. The IBCF answers the inside dialog itself and starts a new one to the "
+                    "carrier from `outside.listen`: own Call-ID, tags, Via and Contact, no Route or Record-Route. The "
+                    "carrier sees only the IBCF and rtpengine. The IBCF ends the inside dialog (its Contact), so the S-CSCF sends the "
+                    "ACK and BYE to it; the BGCF is not in the call. Tested end to end with the real P-CSCF, I-CSCF, "
+                    "S-CSCF, BGCF, IBCF and rtpengine and a fake carrier; not yet in a lab.")]
+story += [ladder("From a carrier through the IBCF",
+                 ["Carrier", "IBCF", "I-CSCF", "S-CSCF", "P-CSCF"], [
+                     ("Carrier", "IBCF", "INVITE sip:+1555...;user=phone", "sip"),
+                     ("note", "IBCF", "peer by source address; screening"),
+                     ("IBCF", "I-CSCF", "INVITE (Route: first I-CSCF)", "sip"),
+                     ("note", "I-CSCF", "LIR to the HSS"),
+                     ("I-CSCF", "S-CSCF", "INVITE", "sip"),
+                     ("S-CSCF", "P-CSCF", "INVITE (to the phone)", "sip"),
+                     ("P-CSCF", "IBCF", "180 / 200 (back the same way)", "sip"),
+                     ("IBCF", "Carrier", "180 / 200 (SDP: rtpengine)", "sip"),
+                 ], "TS 24.229 §5.10.3. A request from an address of no peer gets 403, and so does an emergency call "
+                    "from a peer without `emergency: true`. The I-CSCFs in `inbound.icscf` are tried in order. From an "
+                    "untrusted peer, P-Asserted-Identity, charging and the other trust-domain headers are removed.")]
 
 story += [ladder_h(H("8.5  Emergency call", 1), "911 with a failover from a SIP PSAP to a phone number",
                  ["Phone", "P-CSCF", "E-CSCF", "PSAP", "BGCF"], [
@@ -1142,7 +1221,8 @@ story += [PageBreak()]
 # Appendix -------------------------------------------------------------
 story += [H("Appendix: example config files", 0)]
 story += [P("The example files as shipped in `config/`. Copy one, replace every address and name, and adjust the timers.")]
-for role, name in [("pcscf", "P-CSCF"), ("icscf", "I-CSCF"), ("scscf", "S-CSCF"), ("bgcf", "BGCF"), ("ecscf", "E-CSCF"),
+for role, name in [("pcscf", "P-CSCF"), ("icscf", "I-CSCF"), ("scscf", "S-CSCF"), ("bgcf", "BGCF"), ("ibcf", "IBCF"),
+                   ("ecscf", "E-CSCF"),
                    ("lrf", "LRF")]:
     story += [H(f"{name}: config/{role}.example.yaml", 1)]
     lines = ex_file(role).read_text().splitlines()

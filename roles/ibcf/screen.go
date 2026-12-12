@@ -27,7 +27,8 @@ var boundary = []string{
 	"P-Charging-Vector",
 	"P-Charging-Function-Addresses",
 	// Local policy ("will need to determine"): removed, as information of
-	// one operator's network or not meaningful across it.
+	// one operator's network or not meaningful across it (operator decision
+	// 2026-12-12).
 	"P-Asserted-Service",  // §4.4.5, RFC 6050
 	"P-Profile-Key",       // §4.4.8
 	"P-Served-User",       // §4.4.9
@@ -45,10 +46,10 @@ var boundary = []string{
 
 // OPEN: §4.4.4 / RFC 7044 §10.1.2 — History-Info entries should be checked
 // one by one at the boundary. Until then the whole header field is removed
-// toward an untrusted peer (local choice: nothing private leaks) and kept
-// from one.
-// OPEN: §4.4.11 — P-Early-Media is passed both ways (RFC 5009 gate
-// control is not done here).
+// toward an untrusted peer (nothing private leaks) and kept from one
+// (operator decision 2026-12-12).
+// §4.4.11 — P-Early-Media is passed both ways (operator decision 2026-12-12).
+// OPEN: RFC 5009 gate control is not done here.
 
 // screenOut changes a message sent to an untrusted peer.
 func screenOut(m *sip.Message) {

@@ -42,6 +42,13 @@ BGCF (2026-12-12): TS 23.228 §4.6.4; TS 24.229 §5.6.1 (3xx: not recursed), §5
 local numbers, P-Served-User, no Record-Route); RFC 4694 §4 (rn); RFC 3966 §5.1.1, §5.1.4, §5.1.5
 (`roles/bgcf`).
 
+IBCF (2026-12-12): TS 23.228 §4.14; TS 24.229 §4.4 (trust domain), §5.10.1, §5.10.2 (exit:
+§5.10.2.1, §5.10.2.2 steps 1A, 8, 9, §5.10.2.4), §5.10.3 (entry: §5.10.3.1, §5.10.3.2 steps 1A, 2C,
+4, 9, §5.10.3.3 steps 5, 6, §5.10.3.4), §5.10.4, §5.10.5 (IMS-ALG as B2BUA), §5.10.6.2 (screening),
+§5.10.8 (privacy), §5.10.10, §6.7.1.3 and annex T.2 (transcoding), §6.7.2 (media); RFC 3261 §12-15,
+§19.1.6, §22.2; RFC 3262, 3263, 3264 §4, 3311 §5, 3323 §4.1.1.3, 3325 §5-7, 4028, 5031, 7315,
+8760 (SHA-256 digest) (`internal/b2bua`, `roles/ibcf`, `roles/imsalg`).
+
 LRF (lab, 2026-12-12): TS 24.229 §5.11.3 (E-CSCF), §5.12.1, §5.12.2 items 1-3 and 6 b) (location by
 value); TS 23.167 §6.2.3; RFC 4119, RFC 4479, RFC 5491 §3.4, §5.2.3 (PIDF-LO); RFC 6442 §4.1
 (Geolocation); RFC 3261 §19.1.1, §19.1.5, §25.1 (header fields in a URI); RFC 2046 §5.1.1;
