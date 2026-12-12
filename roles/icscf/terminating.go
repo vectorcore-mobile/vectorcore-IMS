@@ -48,6 +48,9 @@ func (i *ICSCF) terminating(req *proxy.Request) proxy.Decision {
 		return proxy.Decision{Reject: 500, Why: "HSS did not answer the LIR"}
 	}
 	if !a.Result.Success() {
+		if a.Result == (cx.Result{Code: cx.UserUnknown, Experimental: true}) && u.Scheme == "tel" && i.cfg().Transit != "" {
+			return i.transit(m, public)
+		}
 		code, why := lirRefusal(a.Result)
 		return proxy.Decision{Reject: code, Why: why + ": " + a.Result.String()}
 	}
@@ -134,8 +137,8 @@ func (i *ICSCF) terminating(req *proxy.Request) proxy.Decision {
 // not registered and has no services for that: "may be a 480".
 // TS 24.229 §5.3.2.2 — any other negative answer: 404.
 //
-// OPEN: TS 24.229 §5.3.2.1 — for a tel URI of an unknown user, routeing to the
-// transit function, ENUM or a BGCF is a local option; not done yet, so 404.
+// A tel URI of an unknown user goes to the transit route instead, when one is
+// configured (transit).
 func lirRefusal(r cx.Result) (int, string) {
 	switch {
 	case r == cx.Result{Code: cx.UserUnknown, Experimental: true}:
@@ -149,4 +152,31 @@ func lirRefusal(r cx.Result) (int, string) {
 		return 500, "HSS could not answer the LIR"
 	}
 	return 404, "HSS refused the LIR"
+}
+
+// transit is TS 24.229 §5.3.2.1 for a tel URI the HSS does not know, with
+// request routeing attempted: option 1), "forward the request to the transit
+// functionality for subsequent routeing" (Settings.Transit, normally the
+// BGCF). The Request-URI stays the tel URI (step 1b already made it one).
+//
+// Option 2) (our own ENUM lookup, and number portability data) is not done:
+// the operator's policy chooses one of the two, and the BGCF has the routes.
+// Overlap signalling (multiple INVITEs) is not supported.
+func (i *ICSCF) transit(m *sip.Message, public string) proxy.Decision {
+	tu, _ := sip.ParseURI(i.cfg().Transit) // checked in Validate
+	addrs := i.resolve(tu)
+	i.log.Info("terminating", "method", m.Method, "public", public, "result", "user unknown", "transit", i.cfg().Transit)
+	if len(addrs) == 0 {
+		// As for an S-CSCF that cannot be found: RFC 3261 §16.9 and §16.7
+		// item 6.
+		return proxy.Decision{Reject: 500, Why: "transit route not found"}
+	}
+	// Every IM CN subsystem entity is a loose router (TS 24.229 §4.3).
+	route := []string{"<" + withFlag(tu, "lr").String() + ">"}
+	var hops []proxy.Hop
+	for _, a := range addrs {
+		// RFC 3263 §4.3 — the next address when one fails.
+		hops = append(hops, i.hop(a, route))
+	}
+	return proxy.Decision{Hops: hops}
 }

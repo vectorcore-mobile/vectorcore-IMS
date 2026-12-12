@@ -28,7 +28,8 @@ transactions:
 ims:
   host: bgcf.ims.example.net  # our name, resolves to sip.listen
   # Who may send to us, one by one or as ranges in CIDR notation: the S-CSCFs (their
-  # routing.default_route) and E-CSCFs (their tel targets' bgcf). Anything else gets 403.
+  # routing.default_route), E-CSCFs (their tel targets' bgcf) and I-CSCFs (their
+  # ims.transit_route). Anything else gets 403.
   # The exits answer, but never send requests to us.
   trusted: ["192.0.2.10", "192.0.2.20"]
   dns_server: 192.0.2.53:53   # for exits given by name

@@ -135,7 +135,8 @@ func (c *Config) Validate() error {
 type Settings struct {
 	Addr netip.AddrPort // our SIP address
 	Host string         // our name: a Route with it names us
-	// Trusted lists who may send to us: the S-CSCFs and E-CSCFs.
+	// Trusted lists who may send to us: the S-CSCFs, E-CSCFs and I-CSCFs (a
+	// transit route, TS 24.229 §5.3.2.1).
 	Trusted []netip.Prefix
 	// TargetTimeout: an exit that has sent no response at all by then is
 	// given up and the next tried (local policy, operator decision
@@ -183,7 +184,7 @@ func (s Settings) Validate() error {
 		}
 	}
 	bad(s.Host == "", "ims.host is required")
-	bad(len(s.Trusted) == 0, "ims.trusted must list the S-CSCFs and E-CSCFs that send to us")
+	bad(len(s.Trusted) == 0, "ims.trusted must list the S-CSCFs, E-CSCFs and I-CSCFs that send to us")
 	// Longer than timer B (RFC 3261 §17.1.1.2: 64*T1) would never fire.
 	bad(s.TargetTimeout <= 0 || s.TargetTimeout >= 64*s.Timers.T1, "routing.target_timeout must be positive and less than 64 times transactions.t1")
 	bad(s.LocalNumbers != "" && !looseSIP(s.LocalNumbers), "routing.local_numbers must be \"\" or a sip: URI with lr")

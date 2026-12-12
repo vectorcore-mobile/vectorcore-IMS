@@ -40,8 +40,11 @@ type Config struct {
 		// RegisterTimeout is how long an S-CSCF has to answer a REGISTER
 		// before the next one is tried (TS 24.229 §5.3.1.3 NOTE 2).
 		RegisterTimeout config.Duration `yaml:"scscf_register_timeout"`
-		DNSServer       string          `yaml:"dns_server"`
-		DNSTimeout      config.Duration `yaml:"dns_timeout"`
+		// Transit is where a tel URI goes when the HSS does not know the
+		// user (TS 24.229 §5.3.2.1): normally the BGCF. Empty: 404.
+		Transit    string          `yaml:"transit_route"`
+		DNSServer  string          `yaml:"dns_server"`
+		DNSTimeout config.Duration `yaml:"dns_timeout"`
 	} `yaml:"ims"`
 	Cx struct {
 		AnswerTimeout config.Duration `yaml:"answer_timeout"`
@@ -59,7 +62,7 @@ type SCSCFConfig struct {
 // Settings returns the I-CSCF settings, or an error for a bad value.
 func (c *Config) Settings() (Settings, error) {
 	s := Settings{Host: c.IMS.Host, Timers: c.Transactions.Timers(), DNSTimeout: time.Duration(c.IMS.DNSTimeout),
-		RegisterTimeout: time.Duration(c.IMS.RegisterTimeout)}
+		RegisterTimeout: time.Duration(c.IMS.RegisterTimeout), Transit: c.IMS.Transit}
 	var err error
 	if s.Addr, err = netip.ParseAddrPort(c.SIP.Listen); err != nil {
 		return s, fmt.Errorf("sip.listen: %w", err)
@@ -160,8 +163,13 @@ type Settings struct {
 	// given up, and the next one tried (TS 24.229 §5.3.1.3 NOTE 2 allows a
 	// local timer shorter than the transaction's).
 	RegisterTimeout time.Duration
-	Timers          txn.Timers
-	DNSTimeout      time.Duration
+	// Transit: a SIP URI, or empty. TS 24.229 §5.3.2.1 — for a tel URI the
+	// HSS does not know, "a local configuration option that indicates whether
+	// or not request routeing is to be attempted", and if so option 1),
+	// "forward the request to the transit functionality". Empty: not attempted.
+	Transit    string
+	Timers     txn.Timers
+	DNSTimeout time.Duration
 }
 
 // SCSCF is one S-CSCF and the capabilities it has (TS 29.228 §6.7: their
@@ -186,6 +194,11 @@ func (s Settings) Validate() error {
 	for _, x := range s.SCSCF {
 		if u, err := sip.ParseURI(x.URI); err != nil || u.Scheme != "sip" {
 			errs = append(errs, fmt.Errorf("ims.scscf: %q is not a sip URI", x.URI))
+		}
+	}
+	if s.Transit != "" {
+		if u, err := sip.ParseURI(s.Transit); err != nil || u.Scheme != "sip" {
+			errs = append(errs, fmt.Errorf("ims.transit_route: %q is not a sip URI", s.Transit))
 		}
 	}
 	if err := s.Timers.Validate(); err != nil {

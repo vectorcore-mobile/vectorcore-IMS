@@ -507,3 +507,37 @@ func TestSettingsValidate(t *testing.T) {
 		t.Error("no HSS accepted")
 	}
 }
+
+// TS 24.229 §5.3.2.1 — a tel URI the HSS does not know goes to the transit
+// route when one is configured, with the Request-URI unchanged; a SIP URI, or
+// no transit route, gets 404.
+func TestTransit(t *testing.T) {
+	unknown := cx.Answer{Result: cx.Result{Code: cx.UserUnknown, Experimental: true}}
+	bgcf := func(s *Settings) { s.Transit = "sip:198.51.100.30:5060" }
+	r := req(t, pcscf, invite)
+	d := newICSCF(t, &fakeHSS{lia: unknown}, bgcf).Route(r)
+	if d.Reject != 0 || len(d.Hops) != 1 || d.Hops[0].Dest.Addr.String() != "198.51.100.30:5060" ||
+		len(d.Hops[0].Route) != 1 || d.Hops[0].Route[0] != "<sip:198.51.100.30:5060;lr>" {
+		t.Fatalf("%+v", d)
+	}
+	if r.Msg.RequestURI != "tel:+15550002222" {
+		t.Errorf("Request-URI %q", r.Msg.RequestURI)
+	}
+	sipURI := func(m *sip.Message) { m.RequestURI = "sip:bob@ims.example.net" }
+	if d := newICSCF(t, &fakeHSS{lia: unknown}, bgcf).Route(req(t, pcscf, invite, sipURI)); d.Reject != 404 {
+		t.Errorf("SIP URI: %d", d.Reject)
+	}
+	if d := newICSCF(t, &fakeHSS{lia: unknown}).Route(req(t, pcscf, invite)); d.Reject != 404 {
+		t.Errorf("no transit route: %d", d.Reject)
+	}
+	// Not registered is not "does not exist": still 480.
+	notReg := cx.Answer{Result: cx.Result{Code: cx.IdentityNotRegistered, Experimental: true}}
+	if d := newICSCF(t, &fakeHSS{lia: notReg}, bgcf).Route(req(t, pcscf, invite)); d.Reject != 480 {
+		t.Errorf("not registered: %d", d.Reject)
+	}
+	s := settings()
+	s.Transit = "tel:+1"
+	if s.Validate() == nil {
+		t.Error("tel transit route accepted")
+	}
+}

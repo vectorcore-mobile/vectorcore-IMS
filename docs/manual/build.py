@@ -689,6 +689,8 @@ ROLE_NOTES = {
     "icscf": [
         "The S-CSCF URIs in `ims.scscf` must be exactly the Server-Name the HSS has for each S-CSCF (their `ims.name`).",
         "`scscf_register_timeout` must be less than 64 × `transactions.t1` (32 s with t1 500 ms).",
+        "`transit_route` (normally the BGCF) takes calls to telephone numbers the HSS does not know, such as ported-out "
+        "numbers; the BGCF's routes then place them. The BGCF must list the I-CSCF in its `ims.trusted`. Empty: 404.",
     ],
     "scscf": [
         "`ims.name` must match the S-CSCF name that the HSS and the I-CSCF use (`ims.scscf` there), with no user part.",
@@ -724,7 +726,7 @@ ROLE_NOTES = {
     "bgcf": [
         "Point the S-CSCF's `routing.default_route` at the BGCF (a SIP URI with lr). Numbers the S-CSCF's static rules "
         "or ENUM place never reach it.",
-        "`ims.trusted` lists the S-CSCFs and E-CSCFs that send to it. Requests over TCP come from the sender's host address, "
+        "`ims.trusted` lists the S-CSCFs, E-CSCFs and I-CSCFs that send to it. Requests over TCP come from the sender's host address, "
         "not always its `sip.listen`: trust the host address too where a host has several.",
         "A route's exits are tried in order. No response at all within `routing.target_timeout` (not even 100 Trying), a "
         "transport error, 408, 500, 503 or 504 gives the exit up and tries the next; any other answer (486, 404, 6xx) goes "
