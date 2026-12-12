@@ -54,6 +54,7 @@ type Config struct {
 		MaxRedirects *int              `yaml:"max_redirects"`
 		Heartbeat    *config.Duration  `yaml:"heartbeat"`
 		Routes       []RouteConfig     `yaml:"routes"`
+		LRF          LRFConfig         `yaml:"lrf"`
 	} `yaml:"emergency"`
 	AdditionalData AdditionalDataConfig `yaml:"additional_data"`
 	Calls          struct {
@@ -77,6 +78,15 @@ type TargetConfig struct {
 	PlainURN bool   `yaml:"plain_urn"`
 	Tel      string `yaml:"tel"`
 	BGCF     string `yaml:"bgcf"`
+}
+
+// LRFConfig is the emergency.lrf section (TS 24.229 §5.11.3). With enabled
+// false the rest may be left out.
+type LRFConfig struct {
+	Enabled         *bool           `yaml:"enabled"`
+	URI             string          `yaml:"uri"`
+	Timeout         config.Duration `yaml:"timeout"`
+	LocationByValue *bool           `yaml:"location_by_value"`
 }
 
 // AdditionalDataConfig is the additional_data section (RFC 7852). With
@@ -127,6 +137,17 @@ func (c *Config) Settings() (Settings, error) {
 		return s, errors.New("emergency.max_redirects and emergency.heartbeat are required")
 	}
 	s.MaxRedirects, s.Heartbeat = *c.Emergency.MaxRedirects, time.Duration(*c.Emergency.Heartbeat)
+	l := c.Emergency.LRF
+	if l.Enabled == nil {
+		return s, errors.New("emergency.lrf.enabled must be true or false")
+	}
+	s.LRF = LRF{Enabled: *l.Enabled, URI: l.URI, Timeout: time.Duration(l.Timeout)}
+	if s.LRF.Enabled {
+		if l.LocationByValue == nil {
+			return s, errors.New("emergency.lrf.location_by_value must be true or false")
+		}
+		s.LRF.ByValue = *l.LocationByValue
+	}
 	a := c.AdditionalData
 	if a.Enabled == nil {
 		return s, errors.New("additional_data.enabled must be true or false")
@@ -214,10 +235,23 @@ type Settings struct {
 	// Heartbeat: how often each PSAP route's first hop is sent an OPTIONS
 	// (as 911 service providers ask); 0 sends none.
 	Heartbeat time.Duration
+	// LRF: whether, and how, an LRF is asked first (§5.11.2 step 1D).
+	LRF LRF
 	// AdditionalData: RFC 7852 blocks offered to the PSAP by reference.
 	AdditionalData AdditionalData
 	Timers         txn.Timers
 	DNSTimeout     time.Duration
+}
+
+// LRF is §5.11.3: with Enabled, emergency requests go to the LRF first and
+// on to the PSAPs of its 3xx; the routes are then the "default URI value".
+type LRF struct {
+	Enabled bool
+	URI     string        // SIP URI with lr, put in the Route
+	Timeout time.Duration // the "operator settable timeout" for its 3xx
+	// ByValue is the policy of §5.11.3 f): a location by value in the 3xx
+	// Contact replaces the request's body and location header fields.
+	ByValue bool
 }
 
 // Target is one PSAP (§5.11.2 step 6): a SIP URI, a) — with an IBCF in
@@ -290,6 +324,10 @@ func (s Settings) Validate() error {
 	bad(s.ForgetAfter <= 0, "calls.forget_after must be positive")
 	bad(s.MaxRedirects < 0 || s.MaxRedirects > 10, "emergency.max_redirects must be 0 to 10")
 	bad(s.Heartbeat < 0, "emergency.heartbeat must be 0s or positive")
+	if s.LRF.Enabled {
+		bad(!looseSIP(s.LRF.URI), "emergency.lrf.uri must be a sip: URI with lr")
+		bad(s.LRF.Timeout <= 0 || s.LRF.Timeout >= 64*s.Timers.T1, "emergency.lrf.timeout must be positive and less than 64 times transactions.t1")
+	}
 	if err := s.AdditionalData.validate(); err != nil {
 		errs = append(errs, err)
 	}

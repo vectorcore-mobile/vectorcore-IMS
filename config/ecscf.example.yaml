@@ -79,6 +79,19 @@ emergency:
     - urn: urn:service:sos.police
       targets:
         - {psap: "sip:police.psap.example.net;lr", ibcf: "sip:ibcf.ims.example.net;lr"}
+  # The LRF (location retrieval function, TS 24.229 5.11.3): with enabled true every
+  # emergency request goes to the LRF first; it answers 300 with the PSAPs to use and
+  # may add the caller's location from the network. Its PSAPs are tried first, then
+  # the routes above (the "default"). No 3xx within timeout, or any other answer: the
+  # routes above at once. With enabled false the rest may be left out.
+  lrf:
+    enabled: false
+    uri: "sip:lrf.ims.example.net;lr"   # with lr; ;transport=tcp for large answers
+    timeout: 6s            # less than 64 x transactions.t1
+    # true: a location the LRF gives by value (Geolocation, Geolocation-Routing and a
+    # body in its Contact) replaces the request's body and location header fields
+    # (TS 24.229 5.11.3 f). false: only the PSAP is taken from the LRF.
+    location_by_value: true
 
 # Information about us that the PSAP can fetch for each call (RFC 7852 "additional
 # data": the Data Provider and Service Information blocks). 911 service providers ask

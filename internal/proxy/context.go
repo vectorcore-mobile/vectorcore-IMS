@@ -146,7 +146,8 @@ func (c *respContext) tryNext(last *sip.Message, lastLocal bool) {
 		}
 		if c.invite {
 			c.resetTimerC()
-		} else if hop.Timeout > 0 {
+		}
+		if hop.Timeout > 0 {
 			c.hopTimer = time.AfterFunc(hop.Timeout, func() { c.hopTimedOut(n) })
 		}
 		c.mu.Unlock()
@@ -255,13 +256,29 @@ func (c *respContext) sendCancel() {
 }
 
 // hopTimedOut is Hop.Timeout: hop n is given up as if it never answered.
+// An INVITE hop is kept as with Hop.Wait, so its late responses are handled
+// (late); one that sent a provisional gets its CANCEL now (RFC 3261 §9.1).
 func (c *respContext) hopTimedOut(n int) {
 	c.mu.Lock()
-	if n != c.next || c.done || c.finalFor == n || c.client == nil {
+	if n != c.next || c.done || c.finalFor == n || c.client == nil || c.wantCancel {
 		c.mu.Unlock()
 		return
 	}
-	c.client.Destroy()
+	if c.invite {
+		if c.stale == nil {
+			c.stale = map[int]*txn.Client{}
+		}
+		c.stale[n] = c.client
+		if c.provisional {
+			if c.staleCancel == nil {
+				c.staleCancel = map[int]bool{}
+			}
+			c.staleCancel[n] = true
+			c.cancelClient(c.client)
+		}
+	} else {
+		c.client.Destroy()
+	}
 	c.lastErr = txn.ErrTimeout
 	c.mu.Unlock()
 	c.tryNext(nil, false)
@@ -432,7 +449,7 @@ func (c *respContext) drain() {
 		}
 		r, n := c.held[0], c.heldFor[0]
 		c.held, c.heldFor = c.held[1:], c.heldFor[1:]
-		ask := n == c.next && !c.aborted && r.StatusCode > 100 && r.StatusCode < 300
+		ask := n == c.next && c.stale[n] == nil && !c.aborted && r.StatusCode > 100 && r.StatusCode < 300
 		c.mu.Unlock()
 		if ask {
 			if code := c.d.Hold(r); code != 0 {
@@ -452,7 +469,8 @@ func (c *respContext) drain() {
 func (c *respContext) handle(n int, r *sip.Message) {
 	code := r.StatusCode
 	c.mu.Lock()
-	if n != c.next {
+	// A hop given up is stale even when no other hop came after it.
+	if n != c.next || c.stale[n] != nil {
 		c.late(n, r)
 		return
 	}

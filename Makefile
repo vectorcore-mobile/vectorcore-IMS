@@ -9,6 +9,7 @@ build: web
 	go build -ldflags "$(LDFLAGS)" -o bin/icscf ./cmd/icscf
 	go build -ldflags "$(LDFLAGS)" -o bin/scscf ./cmd/scscf
 	go build -ldflags "$(LDFLAGS)" -o bin/ecscf ./cmd/ecscf
+	go build -ldflags "$(LDFLAGS)" -o bin/lrf ./cmd/lrf
 
 # Go types -> OpenAPI -> TypeScript types -> web/dist (committed).
 web:
@@ -24,7 +25,7 @@ test:
 	go test -race ./...
 
 fuzz:
-	for f in FuzzParse FuzzURI FuzzVia FuzzNameAddr FuzzSessionExpires; do go test -run xxx -fuzz "^$$f$$" -fuzztime 30s ./internal/sip || exit 1; done
+	for f in FuzzParse FuzzURI FuzzURIHeaderFields FuzzVia FuzzNameAddr FuzzSessionExpires; do go test -run xxx -fuzz "^$$f$$" -fuzztime 30s ./internal/sip || exit 1; done
 	go test -run xxx -fuzz FuzzHeaders -fuzztime 30s ./roles/pcscf
 	go test -run xxx -fuzz FuzzMedia -fuzztime 30s ./roles/pcscf
 	go test -run xxx -fuzz FuzzReginfo -fuzztime 30s ./roles/pcscf
@@ -38,6 +39,7 @@ fuzz:
 	go test -run xxx -fuzz FuzzServerParse -fuzztime 30s ./internal/cx
 	go test -run xxx -fuzz FuzzHeaders -fuzztime 30s ./roles/icscf
 	go test -run xxx -fuzz FuzzMatch -fuzztime 30s ./roles/ecscf
+	go test -run xxx -fuzz FuzzParseEmeLIA -fuzztime 30s ./roles/lrf
 	go test -run xxx -fuzz FuzzSave -fuzztime 30s ./internal/config
 	go test -run xxx -fuzz FuzzMerge -fuzztime 30s ./internal/sdp
 	go test -run xxx -fuzz FuzzDecode -fuzztime 30s ./internal/rtpengine

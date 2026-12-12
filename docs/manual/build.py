@@ -371,8 +371,8 @@ class Ladder(Flowable):
         c.setFont("Sans-Bold", 7.6)
         for x, name in zip(xs, self.cols):
             bw = min(gap - 6, 78)
-            c.setFillColor(colors.HexColor("#e9eef6") if name in ("P-CSCF", "I-CSCF", "S-CSCF", "E-CSCF") else TINT)
-            c.setStrokeColor(BLUE if name in ("P-CSCF", "I-CSCF", "S-CSCF", "E-CSCF") else RULE)
+            c.setFillColor(colors.HexColor("#e9eef6") if name in ("P-CSCF", "I-CSCF", "S-CSCF", "E-CSCF", "LRF") else TINT)
+            c.setStrokeColor(BLUE if name in ("P-CSCF", "I-CSCF", "S-CSCF", "E-CSCF", "LRF") else RULE)
             c.roundRect(x - bw / 2, top - 20, bw, 18, 3, stroke=1, fill=1)
             c.setFillColor(INK)
             c.drawCentredString(x, top - 14, name)
@@ -549,7 +549,7 @@ story += [P("VectorCore IMS is an IMS core for VoLTE and VoNR, written in Go. Ea
 story += [overview_drawing(),
           P("The core as deployed: SIP (blue) passes through our four programs (shaded); the HSS, PCRF and PCF are asked "
             "over Diameter (amber) or HTTP/2 (green); voice (dashed) goes through rtpengine, never through a CSCF.", "cap")]
-story += [H("The four programs", 1)]
+story += [H("The programs", 1)]
 story += [simple_table(["Program", "Does", "Talks to"], [
     ["P-CSCF", "The phone's first hop. IPsec with the phone (sec-agree), Path and Service-Route handling, emergency call "
                "detection, policy for voice bearers (Rx to the PCRF for LTE, N5 to the PCF for 5G), media through rtpengine "
@@ -564,7 +564,10 @@ story += [simple_table(["Program", "Does", "Talks to"], [
      "I-CSCF, P-CSCF, HSS, TAS, SMSC, BGCF or trunk"],
     ["E-CSCF", "Emergency calls. Chooses a PSAP by service URN, tries the next on no answer or failure, follows 302s, sends "
                "OPTIONS heartbeats, passes location on and serves RFC 7852 additional data.",
-     "P-CSCF, PSAPs, IBCF, BGCF"],
+     "P-CSCF, PSAPs, IBCF, BGCF, LRF"],
+    ["LRF", "Lab only, optional. The location retrieval function: the E-CSCF asks it first; it answers 300 with the "
+            "PSAPs to use and the caller's position from the GMLC as a PIDF-LO. No web UI or API: logs only.",
+     "E-CSCF, GMLC"],
 ], [0.8 * inch, FW - 0.8 * inch - 1.9 * inch, 1.9 * inch])]
 story += [H("Interfaces", 1)]
 story += [simple_table(["Interface", "Between", "Protocol", "Carries"], [
@@ -577,15 +580,17 @@ story += [simple_table(["Interface", "Between", "Protocol", "Carries"], [
     ["ng", "P-CSCF and rtpengine", "bencode over UDP", "Offer, answer and delete per call"],
     ["Mi/Mg, Mm", "S-CSCF and BGCF or trunk", "SIP", "Calls to numbers outside our users"],
     ["E-CSCF to PSAP", "E-CSCF and PSAP, IBCF or BGCF", "SIP; HTTPS (RFC 7852)", "Emergency calls and heartbeats"],
+    ["Ml", "E-CSCF and LRF", "SIP", "The emergency request; a 300 with the PSAPs and the location"],
+    ["Le", "LRF and GMLC", "OMA MLP 3.5 over HTTP", "The caller's position (eme_lir, eme_lia)"],
 ], [1.0 * inch, 1.75 * inch, 1.35 * inch, FW - 4.1 * inch], mono_first=True)]
 story += [PageBreak()]
 
 # 2 Installing and running -------------------------------------------
 story += [H("2  Installing and running", 0)]
 story += [H("Building", 1)]
-story += [Preformatted("make build      # bin/pcscf, bin/icscf, bin/scscf, bin/ecscf (rebuilds the web UI; needs Node)\n"
+story += [Preformatted("make build      # bin/pcscf, bin/icscf, bin/scscf, bin/ecscf, bin/lrf (rebuilds the web UI; needs Node)\n"
                        "make test       # gofmt, go vet, tests with the race detector\n"
-                       "go build ./cmd/pcscf ./cmd/icscf ./cmd/scscf ./cmd/ecscf   # without Node", st["code"])]
+                       "go build ./cmd/pcscf ./cmd/icscf ./cmd/scscf ./cmd/ecscf ./cmd/lrf   # without Node", st["code"])]
 story += [P("Go 1.26 is needed. Each binary takes `-c <file>` (config), `-d` (also log to the console), `-v` (version) "
             "and `-openapi` (print the API description).")]
 story += [H("systemd", 1)]
@@ -691,6 +696,21 @@ ROLE_NOTES = {
         "`additional_data` serves RFC 7852 data over HTTPS; the links work for `keep` and only from addresses in "
         "`ims.trusted`. With `provider_id_series: NENA`, `provider_id` is `urn:nena:companyid:<ID>`.",
         "`calls.admin_release: true` lets the API and web UI end an emergency call; leave it off where others reach the API.",
+        "`emergency.lrf` (TS 24.229 §5.11.3), off by default: every emergency request goes to the LRF first. Its PSAPs are "
+        "tried first, then the routes; no 3xx within `lrf.timeout`, or any other answer, sends the call to the routes at "
+        "once. With `location_by_value` the LRF's PIDF-LO and Geolocation replace the request's body and location fields.",
+    ],
+    "lrf": [
+        "Lab only. The LRF has no web UI or API: each request gives one log line (number masked); `log.level: debug` adds "
+        "the coordinates. Its `log` section has no `recent`.",
+        "`ims.trusted` lists the E-CSCFs; nothing else is answered. `routes` are SIP URIs with lr, given to the E-CSCF in "
+        "order (q 1.0, 0.9, ...); up to 10 per service.",
+        "`location.enabled` asks the GMLC (OMA MLP eme_lir, low delay as TS 23.271 §9.1.5A.1) by the number in P-Asserted-Identity. A call that "
+        "already has a Geolocation header gets no second location unless `add_when_present` (RFC 6442 §4.1). With no "
+        "number, no answer or an error from the GMLC, the PSAPs are still given, without location.",
+        "The GMLC needs a client with `gmlc.client_id`, `gmlc.password` and `lcs_client_type: emergency_services`. Keep "
+        "`gmlc.timeout` below the E-CSCF's `emergency.lrf.timeout`. The 300 with a location is large: use "
+        "`;transport=tcp` in the E-CSCF's `emergency.lrf.uri`.",
     ],
 }
 for role in ["pcscf", "icscf", "scscf", "ecscf"]:
@@ -701,6 +721,12 @@ for role in ["pcscf", "icscf", "scscf", "ecscf"]:
     story += [H(title, 0), P(intro)]
     story += [settings_table(specific, rs)]
     story += [H("Notes", 1)] + B(ROLE_NOTES[role])
+    if role == "ecscf":
+        rows = parse_yaml(ex_file("lrf"), "lrf")
+        story += [H("LRF settings", 1), P("File `lrf.yaml` (program `lrf`, lab only). The common sections are as in "
+                                          "chapter 3, except `log`, which has only `level` and `file`.")]
+        story += [settings_table([r for r in rows if r["path"].split(".")[0] not in COMMON], restart_set("lrf"))]
+        story += [H("LRF notes", 1)] + B(ROLE_NOTES["lrf"])
     story += [PageBreak()]
 
 # 8 Call flows ----------------------------------------------------------
@@ -883,6 +909,21 @@ story += [ladder_h(H("8.5  Emergency call", 1), "911 with a failover from a SIP 
                     "Call-Info links to RFC 7852 data. Location (cell ID, PIDF-LO) is passed on. Bearer and media are "
                     "handled as for any call (`emergency.rx_no_answer` decides when the PCRF does not answer). Tested end "
                     "to end with fakes; not yet in a lab.")]
+story += [ladder("911 through the LRF (emergency.lrf on)",
+                 ["P-CSCF", "E-CSCF", "LRF", "GMLC", "PSAP"], [
+                     ("P-CSCF", "E-CSCF", "INVITE urn:service:sos", "sip"),
+                     ("E-CSCF", "LRF", "INVITE (Route: LRF)", "sip"),
+                     ("LRF", "GMLC", "eme_lir (MSISDN)", "http"),
+                     ("GMLC", "LRF", "eme_lia (circle)", "http"),
+                     ("LRF", "E-CSCF", "300 (PSAP, location)", "sip"),
+                     ("E-CSCF", "PSAP", "INVITE + PIDF-LO", "sip"),
+                     ("PSAP", "E-CSCF", "200 OK", "sip"),
+                     ("E-CSCF", "P-CSCF", "200 (PAI 911)", "sip"),
+                 ], "TS 24.229 §5.11.3 and §5.12.2. The LRF asks the GMLC (OMA MLP) where the phone is and answers 300: the "
+                    "PSAP in Contact, with the location by value as header fields of that URI (Geolocation, "
+                    "Geolocation-Routing, the new multipart body). The E-CSCF puts the PSAP on top of the Route list and "
+                    "applies the location. No 3xx within `emergency.lrf.timeout`, or any other answer: the E-CSCF's own "
+                    "routes. Lab only; tested end to end with a fake GMLC and PSAP.")]
 story += [PageBreak()]
 
 # 9 iFC --------------------------------------------------------------
@@ -1060,7 +1101,7 @@ story += [PageBreak()]
 # Appendix -------------------------------------------------------------
 story += [H("Appendix: example config files", 0)]
 story += [P("The example files as shipped in `config/`. Copy one, replace every address and name, and adjust the timers.")]
-for role, name in [("pcscf", "P-CSCF"), ("icscf", "I-CSCF"), ("scscf", "S-CSCF"), ("ecscf", "E-CSCF")]:
+for role, name in [("pcscf", "P-CSCF"), ("icscf", "I-CSCF"), ("scscf", "S-CSCF"), ("ecscf", "E-CSCF"), ("lrf", "LRF")]:
     story += [H(f"{name}: config/{role}.example.yaml", 1)]
     lines = ex_file(role).read_text().splitlines()
     for k in range(0, len(lines), 40):

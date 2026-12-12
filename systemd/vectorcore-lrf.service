@@ -1,0 +1,26 @@
+# Example unit for the LRF. Install the binary as /opt/vectorcore/bin/lrf and the
+# config as /opt/vectorcore/etc/lrf.yaml. It has no web UI or API: it logs (log.file, or
+# the journal with -d).
+# `systemctl reload vectorcore-lrf` re-reads the file.
+[Unit]
+Description=VectorCore LRF
+Documentation=https://github.com/vectorcore-mobile/vectorcore-IMS
+# sip.listen is one address: it must exist before we start.
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/opt/vectorcore/bin/lrf -c /opt/vectorcore/etc/lrf.yaml
+ExecReload=/bin/kill -HUP $MAINPID
+User=root
+# The LRF needs no privilege (its ports are above 1024).
+AmbientCapabilities=
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+# For log.file: systemd makes /var/log/vectorcore (/var/log/vectorcore/lrf.log).
+LogsDirectory=vectorcore
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

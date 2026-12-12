@@ -30,9 +30,11 @@ type Hop struct {
 	// Route and RequestURI are applied and before Via is added.
 	Edit func(m *sip.Message)
 	// Timeout, if not 0, is how long to wait for a final response from this hop
-	// before giving it up and trying the next, like a transport timeout. Only
-	// for requests other than INVITE, which are dropped without a CANCEL
-	// (RFC 3261 §9.1 cancels only INVITE); an INVITE ignores it.
+	// before giving it up and trying the next, like a transport timeout. A
+	// request other than INVITE is dropped without a CANCEL (RFC 3261 §9.1
+	// cancels only INVITE). An INVITE hop gets a CANCEL if it sent a
+	// provisional, or else when it does, and its late responses are handled
+	// as for Wait.
 	Timeout time.Duration
 	// Wait, if not 0, is how long to wait for any response from this hop, a
 	// 100 included. Without one the hop is given up and the next tried, for an

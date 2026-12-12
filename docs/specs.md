@@ -22,6 +22,7 @@
 | TS 29.510 | V17.16.0 (added 2026-12-07, NF types only) |
 | TS 29.513 | V17.14.0 (added 2026-12-07, N5) |
 | TS 29.571 | V17.13.0 (added 2026-12-07, N5 data types) |
+| TS 23.271 | V17.0.0 (added 2026-12-12, LRF: location QoS) |
 
 Implemented for Rx: TS 29.214 §4.4.1, §4.4.2, §4.4.4, §4.4.5, §4.4.6.1, §4.4.6.2, §4.4.6.3, §5.3, §5.5, §5.6 and Annex A.1, A.2.0, A.3, A.4 (TS 29.213 §B.1);
 TS 29.213 §6.2 (UDP media); TS 24.229 §5.2.7.2, §5.2.8.1 (release by the P-CSCF).
@@ -36,6 +37,12 @@ IPsec: TS 33.203 §7.1, §7.2, §7.4, Annex H and I; TS 24.229 §5.2.2.2; RFC 33
 Implemented without IPsec: TS 33.203 Annex N.2.1 (IP address check table).
 
 Also used: TS 32.260 V17.5.0 (charging ID).
+
+LRF (lab, 2026-12-12): TS 24.229 §5.11.3 (E-CSCF), §5.12.1, §5.12.2 items 1-3 and 6 b) (location by
+value); TS 23.167 §6.2.3; RFC 4119, RFC 4479, RFC 5491 §3.4, §5.2.3 (PIDF-LO); RFC 6442 §4.1
+(Geolocation); RFC 3261 §19.1.1, §19.1.5, §25.1 (header fields in a URI); RFC 2046 §5.1.1;
+OMA MLP 3.5 (OMA-TS-MLP-V3_5) §5.2.3.3, §5.2.3.7, §5.3.107, §5.3.144, §5.6 (`roles/lrf`,
+`roles/ecscf/lrf.go`, `internal/sip/uriheaders.go`).
 
 P-CSCF restoration: TS 23.380 §5.5.2 step 5; TS 24.229 §4.14.2, §5.2.6.4.1, §7.2.11;
 TS 29.214 §4.4.7, §5.4.1 (Supported-Features, TS 29.229 §6.3.29-31). RFC 7155 §4.2.5

@@ -365,14 +365,45 @@ func TestHopTimeout(t *testing.T) {
 		r.want(hopB, "")
 		r.want(ue, "200")
 	})
-	test(t, func(r *rig) { // INVITE ignores it
+	test(t, func(r *rig) { // INVITE: a 100 does not stop it; the hop gets a CANCEL (RFC 3261 §9.1)
+		r.d.Hops[0].Timeout = 5 * time.Second
+		r.in(ue, msg("INVITE", ""))
+		r.answer(hopA, "INVITE", 100)
+		time.Sleep(5*time.Second + time.Millisecond)
+		synctest.Wait()
+		r.find(hopB, "INVITE")
+		if got, _ := r.to(hopA); !strings.HasSuffix(got, "CANCEL") {
+			t.Errorf("sent to hopA: %q", got)
+		}
+		r.answer(hopA, "INVITE", 302) // late: not passed on
+		r.answer(hopA, "INVITE", 487)
+		r.answer(hopB, "INVITE", 486)
+		r.want(ue, "100 486")
+		r.in(ue, msg("ACK", ""))
+	})
+	test(t, func(r *rig) { // INVITE: silent hop, CANCEL on its late provisional; no hop left: 408
+		r.d.Hops = r.d.Hops[:1]
+		r.d.Hops[0].Timeout = 5 * time.Second
+		r.in(ue, msg("INVITE", ""))
+		time.Sleep(5*time.Second + time.Millisecond)
+		synctest.Wait()
+		r.want(ue, "100 408")
+		r.answer(hopA, "INVITE", 180)
+		if got, _ := r.to(hopA); strings.Count(got, "CANCEL") != 1 {
+			t.Errorf("sent to hopA: %q", got)
+		}
+		r.answer(hopA, "INVITE", 487)
+		r.in(ue, msg("ACK", ""))
+	})
+	test(t, func(r *rig) { // INVITE: a final response in time stops it
 		r.d.Hops[0].Timeout = 5 * time.Second
 		r.in(ue, msg("INVITE", ""))
 		r.answer(hopA, "INVITE", 180)
+		r.answer(hopA, "INVITE", 486)
+		r.in(ue, msg("ACK", ""))
 		time.Sleep(5*time.Second + time.Millisecond)
 		synctest.Wait()
 		r.want(hopB, "")
-		r.answer(hopA, "INVITE", 486)
 		r.want(ue, "100 180 486")
 	})
 }

@@ -144,6 +144,28 @@
             },
             "type": "array"
           },
+          "lrf": {
+            "description": "Whether emergency requests go to the LRF first (emergency.lrf.enabled).",
+            "type": "boolean"
+          },
+          "lrf_fallbacks": {
+            "description": "Requests sent to the configured routes because the LRF gave no usable redirect in time.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "lrf_queries": {
+            "description": "Requests sent to the LRF.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "lrf_redirects": {
+            "description": "Redirects (3xx) from the LRF used.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "redirects": {
             "description": "Redirects (3xx) from the PSAP side followed.",
             "format": "int64",
@@ -201,6 +223,10 @@
           "rejected",
           "released",
           "redirects",
+          "lrf",
+          "lrf_queries",
+          "lrf_redirects",
+          "lrf_fallbacks",
           "calls",
           "admin_release",
           "routes",

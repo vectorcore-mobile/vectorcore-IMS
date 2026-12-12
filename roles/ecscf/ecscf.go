@@ -13,8 +13,8 @@
 //
 // Not built:
 //   - OPEN: §5.11.2 step 1 — the EATF (emergency session transfer, SRVCC).
-//   - OPEN: §5.11.2 step 1D, §5.11.3 — an LRF. The PSAP comes from local
-//     configuration only.
+//   - §5.11.2 step 1D, §5.11.3 — an LRF, when emergency.lrf.enabled (lrf.go);
+//     otherwise the PSAP comes from local configuration only.
 //   - OPEN: §5.11.2 steps 5, 5A, 6 — the PSAP is chosen by service URN only,
 //     not by location. The location (PIDF-LO, P-Access-Network-Info,
 //     Geolocation) is passed on unchanged. A national 911 service provider
@@ -59,6 +59,9 @@ type Counters struct {
 	Failed    atomic.Uint64 // emergency requests no PSAP accepted
 	Released  atomic.Uint64 // calls released through the API
 	Redirects atomic.Uint64 // 3xx from a PSAP side followed
+	// §5.11.3: requests sent to the LRF, 3xx from it used, and requests
+	// that went to the default routes instead (no LRF answer, or no usable 3xx).
+	LRFQueries, LRFRedirects, LRFFallbacks atomic.Uint64
 }
 
 // sender sends our own requests (the BYEs of a release). *txn.Layer
@@ -249,6 +252,9 @@ func (e *ECSCF) initial(m *sip.Message, urn string) proxy.Decision {
 		},
 	}
 	d.Recover = e.redirect(m.Clone(), d, rest, 0, map[string]bool{})
+	if e.cfg().LRF.Enabled {
+		return e.lrfFirst(m, d, rest, pcv) // step 1D
+	}
 	return d
 }
 
@@ -263,48 +269,24 @@ func (e *ECSCF) initial(m *sip.Message, urn string) proxy.Decision {
 // does not say which hop sent the 3xx). OPEN: whether they should be, if the
 // redirected-to PSAPs fail, is a question for the 911 service provider.
 //
-// OPEN: §5.11.3 a) puts the Contact of an LRF's 3xx in the topmost Route and
-// keeps the service URN as Request-URI. No clause covers a 3xx from a PSAP;
-// RFC 3261 retargeting is used, as the provider specification cites.
+// A 3xx from an LRF is handled by lrfFirst (§5.11.3 a)). No clause covers a
+// 3xx from a PSAP; RFC 3261 retargeting is used, as the provider
+// specification cites.
 func (e *ECSCF) redirect(orig *sip.Message, d proxy.Decision, rest []string, depth int, tried map[string]bool) func(*sip.Message, bool) (*sip.Message, proxy.Decision, bool) {
 	return func(last *sip.Message, _ bool) (*sip.Message, proxy.Decision, bool) {
 		if last == nil || last.StatusCode < 300 || last.StatusCode >= 400 || depth >= e.cfg().MaxRedirects {
 			return nil, proxy.Decision{}, false
 		}
-		type target struct {
-			uri string
-			q   float64
-		}
+		type target struct{ uri string }
 		var list []target
-		contacts, _ := last.List("Contact")
-		for _, c := range contacts {
-			n, err := sip.ParseNameAddr(c)
-			if err != nil {
-				continue
-			}
-			u, err := sip.ParseURI(n.URI)
-			if err != nil || !u.IsSIP() || tried[u.String()] {
-				continue
-			}
+		for _, u := range contactsByQ(last) {
 			// RFC 3261 §19.1.5 — headers in the URI are not used here.
 			u.Headers = ""
-			q := 1.0
-			if v, ok := n.Params.Get("q"); ok {
-				if f, err := strconv.ParseFloat(v, 64); err == nil {
-					q = f
-				}
+			if !u.IsSIP() || tried[u.String()] {
+				continue
 			}
-			list = append(list, target{u.String(), q})
+			list = append(list, target{u.String()})
 		}
-		slices.SortStableFunc(list, func(a, b target) int {
-			switch {
-			case a.q > b.q:
-				return -1
-			case a.q < b.q:
-				return 1
-			}
-			return 0
-		})
 		var hops []proxy.Hop
 		for _, t := range list {
 			tried[t.uri] = true
@@ -326,6 +308,49 @@ func (e *ECSCF) redirect(orig *sip.Message, d proxy.Decision, rest []string, dep
 		next.Recover = e.redirect(orig, d, rest, depth+1, tried)
 		return orig.Clone(), next, true
 	}
+}
+
+// contactsByQ returns the Contact URIs of a 3xx, highest q-value first
+// (RFC 3261 §16.6 item 2, §8.1.3.4), in order of appearance among equals.
+// Contacts that do not parse are left out.
+func contactsByQ(m *sip.Message) []sip.URI {
+	type contact struct {
+		u sip.URI
+		q float64
+	}
+	var list []contact
+	values, _ := m.List("Contact")
+	for _, v := range values {
+		n, err := sip.ParseNameAddr(v)
+		if err != nil {
+			continue
+		}
+		u, err := sip.ParseURI(n.URI)
+		if err != nil {
+			continue
+		}
+		q := 1.0
+		if v, ok := n.Params.Get("q"); ok {
+			if f, err := strconv.ParseFloat(v, 64); err == nil {
+				q = f
+			}
+		}
+		list = append(list, contact{u, q})
+	}
+	slices.SortStableFunc(list, func(a, b contact) int {
+		switch {
+		case a.q > b.q:
+			return -1
+		case a.q < b.q:
+			return 1
+		}
+		return 0
+	})
+	out := make([]sip.URI, len(list))
+	for i, c := range list {
+		out[i] = c.u
+	}
+	return out
 }
 
 // toPSAPEdit is steps 2, 3 for a PSAP as next hop: the icid-value is kept

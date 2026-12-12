@@ -181,6 +181,23 @@ export interface components {
             failed: number;
             /** @description OPTIONS heartbeat of each first hop; empty when emergency.heartbeat is 0s. */
             heartbeat: components["schemas"]["ECSCFBeat"][];
+            /** @description Whether emergency requests go to the LRF first (emergency.lrf.enabled). */
+            lrf: boolean;
+            /**
+             * Format: int64
+             * @description Requests sent to the configured routes because the LRF gave no usable redirect in time.
+             */
+            lrf_fallbacks: number;
+            /**
+             * Format: int64
+             * @description Requests sent to the LRF.
+             */
+            lrf_queries: number;
+            /**
+             * Format: int64
+             * @description Redirects (3xx) from the LRF used.
+             */
+            lrf_redirects: number;
             /**
              * Format: int64
              * @description Redirects (3xx) from the PSAP side followed.

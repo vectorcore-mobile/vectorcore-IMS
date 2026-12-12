@@ -1,0 +1,63 @@
+# LRF (location retrieval function) example. Every field is required; there are no
+# hidden defaults. Limits and timeouts here are local choices, not values from a 3GPP
+# spec. The E-CSCF sends each emergency request here first (its emergency.lrf); the LRF
+# answers 300 with the PSAPs to use and the caller's location from the GMLC
+# (TS 24.229 5.11.3, 5.12). It has no web UI or API: it logs.
+log:
+  level: info             # debug, info, warn, error; debug adds the coordinates found
+  file: ""                # path of a log file (JSON lines), or "" for none
+shutdown_timeout: 5s
+
+sip:
+  listen: 127.0.0.1:5070   # UDP and TCP; one address, not 0.0.0.0
+  max_message_bytes: 65535 # 1-65535
+  max_tcp_connections: 1000
+  tcp_idle_timeout: 300s
+  tcp_connect_timeout: 3s
+  tcp_write_timeout: 5s
+  tcp_queue: 100           # messages waiting on one connection
+  trace: false             # true logs whole messages: they hold phone numbers and locations
+
+transactions:
+  max: 100000
+  # TS 24.229 table 7.7.1, the column for IM CN subsystem elements.
+  t1: 500ms
+  t2: 4s
+  t4: 5s
+  timer_d: 33s             # more than 32s
+  timer_c: 181s            # more than 3 minutes
+
+ims:
+  host: lrf.ims.example.net  # our name, resolves to sip.listen
+  # Who may ask us: the E-CSCFs, one by one or as ranges in CIDR notation. Anything
+  # else gets 403.
+  trusted: ["192.0.2.20"]
+  ioi: ims.example.net     # names this network in the term-ioi of our answers
+
+# The PSAPs for each emergency service, in order (the E-CSCF tries them in that order,
+# then its own routes). SIP URIs with lr. urn:service:sos is required; a service
+# without a route uses the one above it (urn:service:sos.fire uses urn:service:sos).
+# Up to 10 per service.
+routes:
+  - urn: urn:service:sos
+    psaps: ["sip:sos.psap.example.net;lr"]
+
+location:
+  # true asks the GMLC where the caller is and gives the PSAP that location (a
+  # PIDF-LO, by value). false: only the PSAPs are given.
+  enabled: true
+  # A call that already carries the phone's own location (a Geolocation header) gets
+  # no second one: RFC 6442 4.1 says an intermediary SHOULD NOT add one. true adds the
+  # network's location anyway, after the phone's.
+  add_when_present: false
+
+# The GMLC's MLP server (OMA MLP 3.5 over HTTP). The GMLC needs a client with this id
+# and password and lcs_client_type emergency_services. With location.enabled false
+# this section may be left out.
+gmlc:
+  url: http://192.0.2.30:9210/
+  client_id: lrf
+  password: CHANGE-ME
+  # The longest wait for a location; also sent to the GMLC as resp_timer. Keep it below
+  # the E-CSCF's emergency.lrf.timeout, so that a slow GMLC still leaves time to answer.
+  timeout: 5s

@@ -32,6 +32,10 @@ type ECSCFStatus struct {
 	Rejected     uint64 `json:"rejected" doc:"Requests answered here with an error (non-emergency requests included)."`
 	Released     uint64 `json:"released" doc:"Calls released through this API."`
 	Redirects    uint64 `json:"redirects" doc:"Redirects (3xx) from the PSAP side followed."`
+	LRF          bool   `json:"lrf" doc:"Whether emergency requests go to the LRF first (emergency.lrf.enabled)."`
+	LRFQueries   uint64 `json:"lrf_queries" doc:"Requests sent to the LRF."`
+	LRFRedirects uint64 `json:"lrf_redirects" doc:"Redirects (3xx) from the LRF used."`
+	LRFFallbacks uint64 `json:"lrf_fallbacks" doc:"Requests sent to the configured routes because the LRF gave no usable redirect in time."`
 	Calls        int    `json:"calls" doc:"Emergency calls held."`
 	AdminRelease bool   `json:"admin_release" doc:"Whether this API may release calls (calls.admin_release)."`
 
@@ -89,6 +93,8 @@ func (p ECSCF) status() ECSCFStatus {
 		s.Emergency, s.Answered, s.Failed, s.Rejected, s.Released = c.Emergency.Load(), c.Answered.Load(), c.Failed.Load(),
 			c.Rejected.Load(), c.Released.Load()
 		s.Redirects = c.Redirects.Load()
+		s.LRF = p.Core.LRFEnabled()
+		s.LRFQueries, s.LRFRedirects, s.LRFFallbacks = c.LRFQueries.Load(), c.LRFRedirects.Load(), c.LRFFallbacks.Load()
 		for _, b := range p.Core.Beats() {
 			x := ECSCFBeat{URI: b.URI, Up: b.Up, Code: b.Code}
 			if !b.LastSent.IsZero() {
@@ -184,6 +190,9 @@ func (p ECSCF) Metrics(w io.Writer) {
 	one("ecscf_released_total", "counter", "Calls released through the API.", "", s.Released)
 	one("ecscf_calls", "gauge", "Emergency calls held.", "", s.Calls)
 	one("ecscf_redirects_total", "counter", "Redirects from the PSAP side followed.", "", s.Redirects)
+	one("ecscf_lrf_queries_total", "counter", "Requests sent to the LRF.", "", s.LRFQueries)
+	one("ecscf_lrf_redirects_total", "counter", "Redirects from the LRF used.", "", s.LRFRedirects)
+	one("ecscf_lrf_fallbacks_total", "counter", "Requests sent to the configured routes for want of a usable LRF redirect.", "", s.LRFFallbacks)
 	if len(s.Heartbeat) > 0 {
 		fmt.Fprintf(w, "# HELP ecscf_heartbeat_up Whether the last OPTIONS to a first hop was answered.\n# TYPE ecscf_heartbeat_up gauge\n")
 		for _, b := range s.Heartbeat {
