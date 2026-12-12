@@ -8,12 +8,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"vectorcore-ims/internal/multipart"
 	"vectorcore-ims/internal/proxy"
 	"vectorcore-ims/internal/rtpengine"
 	"vectorcore-ims/internal/rx"
 	"vectorcore-ims/internal/sdp"
 	"vectorcore-ims/internal/sip"
+	"vectorcore-ims/roles/imsalg"
 )
 
 // What to do with a call when no PCRF gives a decision. TS 29.214 §4.4.1 and
@@ -36,9 +36,9 @@ const (
 
 // callMedia is what one call has negotiated and told the PCRF or PCF.
 type callMedia struct {
-	session policySession   // Rx or N5; nil without either
-	relay   *rtpengine.Call // nil without rtpengine
-	codecs  *transcoding    // with relay
+	session policySession       // Rx or N5; nil without either
+	relay   *rtpengine.Call     // nil without rtpengine
+	codecs  *imsalg.Transcoding // with relay
 	appID   string
 
 	mu                   sync.Mutex
@@ -73,75 +73,14 @@ func (p *PCSCF) startMedia(d *dialog) {
 	}
 	if p.relay != nil {
 		// Not the Call-ID alone: a call between two phones here passes twice.
-		d.media.codecs = newTranscoding()
+		d.media.codecs = imsalg.NewTranscoding()
 		d.media.relay = p.relay.NewCall(d.callID + "/" + d.token)
 	}
 }
 
-func isSDP(m *sip.Message) bool {
-	ct, _, _ := strings.Cut(m.Get("Content-Type"), ";")
-	return len(m.Body) > 0 && strings.EqualFold(strings.TrimSpace(ct), "application/sdp")
-}
-
-// sessionPart finds the session description in m: the whole body, or one part
-// of a multipart body. put writes a changed description back into m. With no
-// description, desc is nil; skip then says why a multipart body is left alone.
-//
-// RFC 5621 §4.1 — e.g. an INVITE with a session description and a location
-// object (TS 24.229 §5.1.6.8: emergency INVITE with PIDF-LO). §4.2: an unknown
-// multipart subtype is treated as multipart/mixed.
-// RFC 3261 §20.11 — with no Content-Disposition, application/sdp is "session".
-//
-// OPEN: TS 24.229 §6.7.2.1 / RFC 5621 — these are passed on unchanged, so the
-// media bypasses rtpengine and gets no Rx: multipart/alternative and
-// multipart/related (which description is used?), a nested multipart body,
-// more than one session description, a description with another disposition
-// (TS 29.214 A.7: early-session), and a part with a transfer encoding other
-// than 7bit, 8bit or binary (RFC 5621 §3.2: SIP uses binary).
-func sessionPart(m *sip.Message) (desc []byte, put func([]byte), skip string) {
-	if isSDP(m) {
-		return m.Body, func(b []byte) { m.Body = b }, ""
-	}
-	ct := m.Get("Content-Type")
-	if len(m.Body) == 0 || !multipart.IsMultipart(ct) {
-		return nil, nil, ""
-	}
-	body, err := multipart.Parse(ct, m.Body)
-	if err != nil {
-		return nil, nil, err.Error()
-	}
-	if body.Subtype == "alternative" || body.Subtype == "related" {
-		return nil, nil, "multipart/" + body.Subtype
-	}
-	at := -1
-	for i, part := range body.Parts {
-		t := part.ContentType()
-		if strings.HasPrefix(t, "multipart/") {
-			return nil, nil, "nested multipart body"
-		}
-		if t != "application/sdp" {
-			continue
-		}
-		if d := part.Disposition(); d != "" && d != "session" {
-			return nil, nil, "session description with disposition " + d
-		}
-		if e := strings.ToLower(part.Header["content-transfer-encoding"]); e != "" && e != "7bit" && e != "8bit" && e != "binary" {
-			return nil, nil, "session description with transfer encoding " + e
-		}
-		if at >= 0 {
-			return nil, nil, "more than one session description"
-		}
-		at = i
-	}
-	if at < 0 {
-		return nil, nil, ""
-	}
-	return body.Parts[at].Content, func(b []byte) { m.Body = body.Replace(at, b) }, ""
-}
-
 // body returns the session description in m, or nil.
 func (p *PCSCF) body(m *sip.Message) []sdp.Media {
-	desc, _, _ := sessionPart(m)
+	desc, _, _ := imsalg.SessionPart(m)
 	if desc == nil {
 		return nil
 	}

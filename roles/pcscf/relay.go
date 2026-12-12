@@ -8,6 +8,7 @@ import (
 	"vectorcore-ims/internal/rtpengine"
 	"vectorcore-ims/internal/sdp"
 	"vectorcore-ims/internal/sip"
+	"vectorcore-ims/roles/imsalg"
 )
 
 // The P-CSCF as IMS-ALG, with rtpengine as IMS-AGW (TS 24.229 §6.7.2.1): media
@@ -17,7 +18,7 @@ import (
 //
 // A description inside a multipart body is handled like any other (§6.7.2.1
 // makes no exception; an emergency INVITE with the phone's location is SDP plus
-// PIDF-LO, §5.1.6.8). Only the SDP part changes; see sessionPart for the cases
+// PIDF-LO, §5.1.6.8). Only the SDP part changes; see imsalg.SessionPart for the cases
 // still left alone. Operator decision 2026-12-05.
 // OPEN: RFC 3264 §8 — a refused change leaves the session as it was. The ng
 // protocol has no way back, so the server keeps the refused offer. What to send?
@@ -69,7 +70,7 @@ func (p *PCSCF) relayed(d *dialog, m *sip.Message, answer, fromUE bool, offerer,
 		return before, nil
 	}
 	plain := func() {
-		if v := firstSpeech(before); answer && v != "" {
+		if v := imsalg.FirstSpeech(before); answer && v != "" {
 			c.agreed(v, v, false)
 		}
 	}
@@ -77,7 +78,7 @@ func (p *PCSCF) relayed(d *dialog, m *sip.Message, answer, fromUE bool, offerer,
 		plain()
 		return before, nil
 	}
-	desc, put, skip := sessionPart(m)
+	desc, put, skip := imsalg.SessionPart(m)
 	if before == nil {
 		if desc != nil {
 			return nil, errSDP
@@ -112,15 +113,15 @@ func (p *PCSCF) relayed(d *dialog, m *sip.Message, answer, fromUE bool, offerer,
 		// edits the others: 13.2.1.1 removes EVS from an answer with hf-only=1.
 		// TS 24.229 §6.7.2.1 — the address and port come from the IMS-AGW.
 		if !answer {
-			return c.codecs.offer(t, desc, before, offerer, other, p.cfg().Transcode)
+			return c.codecs.Offer(t, desc, before, offerer, other, p.cfg().Transcode)
 		}
-		out, used, err := c.codecs.answer(t, desc, before, offerer, other)
+		out, used, err := c.codecs.Answer(t, desc, before, offerer, other)
 		if err != nil {
 			return nil, err
 		}
 		if used[0] == "" {
 			if list, err := sdp.Parse(out); err == nil {
-				if v := firstSpeech(list); v != "" {
+				if v := imsalg.FirstSpeech(list); v != "" {
 					c.agreed(v, v, false)
 				}
 			}

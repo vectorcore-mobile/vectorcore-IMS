@@ -108,9 +108,6 @@ type Config struct {
 	// Resolve finds where a request inside a dialog goes: the first Route
 	// entry or the remote target (RFC 3261 §12.2.1.1, RFC 3263).
 	Resolve func(side *Side, u sip.URI) []transport.Dest
-	// AckWait: no ACK for a 2xx by then ends the call (RFC 3261 §13.3.1.4:
-	// 64*T1).
-	AckWait time.Duration
 }
 
 // Engine is the B2BUA. It implements txn.Core through Core.
@@ -279,6 +276,9 @@ type Leg struct {
 	reliableOut map[uint32]rseqMap // A leg: our RSeq → the B leg's
 	nextRSeq    uint32
 }
+
+// IsA reports whether l is the A leg: toward whoever sent the first request.
+func (l *Leg) IsA() bool { return l.isA }
 
 type rseqMap struct {
 	rseq, cseq uint32

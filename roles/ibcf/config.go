@@ -1,0 +1,292 @@
+package ibcf
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+	"time"
+
+	"vectorcore-ims/internal/config"
+	"vectorcore-ims/internal/resolve"
+	"vectorcore-ims/internal/rtpengine"
+	"vectorcore-ims/internal/sip"
+	"vectorcore-ims/internal/txn"
+)
+
+// RestartPaths are the settings put in use only at start (the rest apply when
+// the file is saved or re-read): the addresses and name, DNS and rtpengine.
+var RestartPaths = append(slices.DeleteFunc(slices.Clone(config.CommonRestart), func(p string) bool { return p == "diameter" }),
+	"outside.listen", "ims.host", "ims.dns_server", "ims.dns_timeout", "rtpengine")
+
+// Config is the IBCF configuration file. Every field is required.
+type Config struct {
+	Log             config.Log      `yaml:"log"`
+	ShutdownTimeout config.Duration `yaml:"shutdown_timeout"`
+	// SIP is the inside interface, toward our network; its limits apply to
+	// the outside one too.
+	SIP     config.SIP `yaml:"sip"`
+	Outside struct {
+		Listen string `yaml:"listen"`
+	} `yaml:"outside"`
+	Transactions config.Transactions `yaml:"transactions"`
+	IMS          struct {
+		Host       string          `yaml:"host"`
+		Trusted    []string        `yaml:"trusted"`
+		DNSServer  string          `yaml:"dns_server"`
+		DNSTimeout config.Duration `yaml:"dns_timeout"`
+	} `yaml:"ims"`
+	Inbound struct {
+		ICSCF         []string        `yaml:"icscf"`
+		ECSCF         []string        `yaml:"ecscf"`
+		TargetTimeout config.Duration `yaml:"target_timeout"`
+	} `yaml:"inbound"`
+	Peers     []PeerConfig `yaml:"peers"`
+	RTPEngine struct {
+		Enabled      *bool           `yaml:"enabled"`
+		Servers      []string        `yaml:"servers"`
+		Timeout      config.Duration `yaml:"timeout"`
+		Retransmit   config.Duration `yaml:"retransmit"`
+		PingInterval config.Duration `yaml:"ping_interval"`
+		Codecs       []string        `yaml:"codecs"`
+	} `yaml:"rtpengine"`
+	API config.API `yaml:"api"`
+}
+
+// PeerConfig is one interconnected network.
+type PeerConfig struct {
+	Name      string   `yaml:"name"`
+	Addresses []string `yaml:"addresses"`
+	URI       string   `yaml:"uri"`
+	Trusted   *bool    `yaml:"trusted"`
+	Emergency *bool    `yaml:"emergency"`
+	Register  *bool    `yaml:"register"`
+	TelToSIP  *bool    `yaml:"tel_to_sip"`
+	Auth      *struct {
+		User     string `yaml:"user"`
+		Password string `yaml:"password"`
+	} `yaml:"auth"`
+	Remove []string `yaml:"remove_headers"`
+	Codecs []string `yaml:"codecs"`
+}
+
+// ApplyConfig puts the settings of a re-read file in use.
+func (x *IBCF) ApplyConfig(c *Config) error {
+	set, err := c.Settings()
+	if err != nil {
+		return err
+	}
+	return x.Apply(set)
+}
+
+// Settings returns the IBCF settings, or an error for a bad value.
+func (c *Config) Settings() (Settings, error) {
+	s := Settings{Host: c.IMS.Host, TargetTimeout: time.Duration(c.Inbound.TargetTimeout),
+		Timers: c.Transactions.Timers(), DNSTimeout: time.Duration(c.IMS.DNSTimeout),
+		Media: c.RTPEngine.Enabled != nil && *c.RTPEngine.Enabled, Codecs: c.RTPEngine.Codecs}
+	var err error
+	if s.Inside, err = netip.ParseAddrPort(c.SIP.Listen); err != nil {
+		return s, fmt.Errorf("sip.listen: %w", err)
+	}
+	if s.Outside, err = netip.ParseAddrPort(c.Outside.Listen); err != nil {
+		return s, fmt.Errorf("outside.listen: %w", err)
+	}
+	for _, v := range c.IMS.Trusted {
+		p, err := config.ParsePrefix(v)
+		if err != nil {
+			return s, fmt.Errorf("ims.trusted: %w", err)
+		}
+		s.Trusted = append(s.Trusted, p)
+	}
+	s.ICSCF, s.ECSCF = c.Inbound.ICSCF, c.Inbound.ECSCF
+	for i, p := range c.Peers {
+		peer := Peer{Name: p.Name, URI: p.URI, Remove: p.Remove, Codecs: p.Codecs}
+		where := fmt.Sprintf("peers[%d] (%s)", i, p.Name)
+		for _, v := range p.Addresses {
+			a, err := config.ParsePrefix(v)
+			if err != nil {
+				return s, fmt.Errorf("%s.addresses: %w", where, err)
+			}
+			peer.Addresses = append(peer.Addresses, a)
+		}
+		for name, v := range map[string]*bool{"trusted": p.Trusted, "emergency": p.Emergency, "register": p.Register, "tel_to_sip": p.TelToSIP} {
+			if v == nil {
+				return s, fmt.Errorf("%s.%s must be true or false", where, name)
+			}
+		}
+		peer.Trusted, peer.Emergency, peer.TelToSIP = *p.Trusted, *p.Emergency, *p.TelToSIP
+		// OPEN: TS 24.229 §5.10.5 — "The IBCF, although acting as a UA, does
+		// not initiate any registration of its associated addresses. These
+		// are assumed to be known by peer-to-peer arrangements within the IM
+		// CN subsystem." Whether that also rules out registering to a peer
+		// outside the IM CN subsystem (a SIP trunk) is not said. Registration
+		// is not built until a peer needs it (operator decision 2026-12-12).
+		if *p.Register {
+			return s, fmt.Errorf("%s.register: registering to a peer is not built yet; must be false", where)
+		}
+		if p.Auth != nil {
+			peer.Auth = &Credentials{User: p.Auth.User, Password: p.Auth.Password}
+		}
+		s.Peers = append(s.Peers, peer)
+	}
+	return s, s.Validate()
+}
+
+// RTPEngineConfig returns the rtpengine settings.
+func (c *Config) RTPEngineConfig() (rtpengine.Config, error) {
+	x := c.RTPEngine
+	out := rtpengine.Config{Timeout: time.Duration(x.Timeout), Retransmit: time.Duration(x.Retransmit),
+		PingInterval: time.Duration(x.PingInterval), Codecs: c.allCodecs()}
+	for _, v := range x.Servers {
+		a, err := netip.ParseAddrPort(v)
+		if err != nil {
+			return out, fmt.Errorf("rtpengine.servers: %w", err)
+		}
+		out.Servers = append(out.Servers, a)
+	}
+	return out, out.Validate()
+}
+
+// allCodecs are the codecs any offer may get: tested at each server.
+func (c *Config) allCodecs() []string {
+	var out []string
+	add := func(list []string) {
+		for _, n := range list {
+			if !slices.ContainsFunc(out, func(v string) bool { return strings.EqualFold(v, n) }) {
+				out = append(out, n)
+			}
+		}
+	}
+	add(c.RTPEngine.Codecs)
+	for _, p := range c.Peers {
+		add(p.Codecs)
+	}
+	return out
+}
+
+// Resolver returns the DNS client.
+func (c *Config) Resolver() resolve.DNS {
+	return resolve.NewClient(c.IMS.DNSServer, time.Duration(c.IMS.DNSTimeout))
+}
+
+// Validate reports every problem at once.
+func (c *Config) Validate() error {
+	errs := []error{c.Log.Validate(), c.SIP.Validate(), c.Transactions.Validate(), c.API.Validate()}
+	if c.ShutdownTimeout <= 0 {
+		errs = append(errs, errors.New("shutdown_timeout must be positive"))
+	}
+	if _, err := c.Settings(); err != nil {
+		errs = append(errs, err)
+	}
+	if _, err := netip.ParseAddrPort(c.IMS.DNSServer); err != nil {
+		errs = append(errs, fmt.Errorf("ims.dns_server: %w", err))
+	}
+	if c.RTPEngine.Enabled == nil {
+		errs = append(errs, errors.New("rtpengine.enabled must be true or false"))
+	} else if *c.RTPEngine.Enabled {
+		if _, err := c.RTPEngineConfig(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// Settings are the IBCF's own settings.
+type Settings struct {
+	Inside  netip.AddrPort // our address toward our network
+	Outside netip.AddrPort // our address toward the peers
+	Host    string         // our name inside: a Route with it names us
+	// Trusted lists who inside may send new requests to us: the BGCFs (and
+	// any other exit toward a peer).
+	Trusted []netip.Prefix
+	// ICSCF and ECSCF are the entry pools, tried in order (TS 24.229
+	// §5.10.3.2 step 4 and 2C; NOTE 4 of §5.10.3.1: "provisioned in the
+	// IBCF").
+	ICSCF, ECSCF []string
+	// TargetTimeout: a pool entry that has sent no response at all by then
+	// is given up and the next tried (local policy).
+	TargetTimeout time.Duration
+	Peers         []Peer
+	Media         bool     // rtpengine is used
+	Codecs        []string // codecs added to offers sent inside (annex T.2)
+	Timers        txn.Timers
+	DNSTimeout    time.Duration
+}
+
+// Peer is one interconnected network (TS 23.228 §4.14).
+type Peer struct {
+	Name      string
+	Addresses []netip.Prefix // requests from these come from the peer
+	URI       string         // where requests to the peer go
+	// Trusted: inside our trust domain (TS 24.229 §4.4.1 NOTE 1: "dependent
+	// on operator policy"). An untrusted peer gets the trust boundary
+	// screening of screen.go.
+	Trusted bool
+	// Emergency: the peer may send emergency calls, which go to an E-CSCF
+	// (§5.10.3.2 step 2C). Without it they are refused (operator decision
+	// 2026-12-12: a carrier routes its own subscribers' emergency calls).
+	Emergency bool
+	// TelToSIP: a tel URI in the Request-URI is sent to the peer as a SIP
+	// URI at the peer's host (RFC 3261 §19.1.6), for peers that take no
+	// tel URIs.
+	TelToSIP bool
+	Auth     *Credentials // answers the peer's digest challenges
+	Remove   []string     // header fields removed in both directions
+	Codecs   []string     // codecs added to offers sent to the peer
+}
+
+// Credentials answer a peer's challenges (RFC 3261 §22.2).
+type Credentials struct{ User, Password string }
+
+// maxPool bounds a pool: each entry is tried in turn.
+const maxPool = 10
+
+// Validate reports every problem at once.
+func (s Settings) Validate() error {
+	var errs []error
+	bad := func(cond bool, text string) {
+		if cond {
+			errs = append(errs, errors.New(text))
+		}
+	}
+	bad(s.Host == "", "ims.host is required")
+	bad(s.Inside == s.Outside, "outside.listen must differ from sip.listen (another address, or another port)")
+	bad(len(s.Trusted) == 0, "ims.trusted must list the BGCFs that send to us")
+	bad(len(s.ICSCF) == 0 || len(s.ICSCF) > maxPool, fmt.Sprintf("inbound.icscf needs 1 to %d I-CSCFs", maxPool))
+	bad(len(s.ECSCF) > maxPool, fmt.Sprintf("inbound.ecscf takes at most %d E-CSCFs", maxPool))
+	for _, list := range [][]string{s.ICSCF, s.ECSCF} {
+		for _, u := range list {
+			bad(!looseSIP(u), fmt.Sprintf("inbound: %q must be a sip: URI with lr and no header fields", u))
+		}
+	}
+	bad(s.TargetTimeout <= 0 || s.TargetTimeout >= 64*s.Timers.T1, "inbound.target_timeout must be positive and less than 64 times transactions.t1")
+	names := map[string]bool{}
+	for i, p := range s.Peers {
+		where := fmt.Sprintf("peers[%d] (%s)", i, p.Name)
+		bad(p.Name == "" || names[p.Name], where+": a name is required, one per peer")
+		names[p.Name] = true
+		bad(len(p.Addresses) == 0, where+": addresses must list where the peer sends from")
+		u, err := sip.ParseURI(p.URI)
+		bad(err != nil || !u.IsSIP() || u.Host == "" || u.Headers != "" || u.HasUser, where+": uri must be a sip: URI of a host, without user or header fields")
+		bad(p.Emergency && len(s.ECSCF) == 0, where+": emergency needs inbound.ecscf")
+		bad(p.Auth != nil && (p.Auth.User == "" || p.Auth.Password == ""), where+": auth needs user and password")
+		for _, h := range p.Remove {
+			bad(ownHeader(h), where+": remove_headers cannot name "+h+": it is built here")
+		}
+		bad(len(p.Codecs) > 0 && !s.Media, where+": codecs need rtpengine")
+	}
+	bad(len(s.Codecs) > 0 && !s.Media, "rtpengine.codecs need rtpengine")
+	if err := s.Timers.Validate(); err != nil {
+		errs = append(errs, fmt.Errorf("transactions: %w", err))
+	}
+	bad(s.DNSTimeout <= 0, "ims.dns_timeout must be positive")
+	return errors.Join(errs...)
+}
+
+// looseSIP checks a SIP URI used as a Route entry (RFC 3261 §16.12).
+func looseSIP(v string) bool {
+	u, err := sip.ParseURI(v)
+	_, lr := u.Params.Get("lr")
+	return err == nil && u.IsSIP() && u.Host != "" && lr && u.Headers == ""
+}

@@ -199,7 +199,7 @@ func tcp(a string) transport.Dest {
 func newRig(t *testing.T) *rig {
 	n := &network{t: t, layers: map[netip.AddrPort]*txn.Layer{}, uas: map[netip.Addr]*ua{}}
 	r := &rig{t: t, n: n, h: &handler{}}
-	r.e = New(Config{AckWait: 64 * timers.T1, Resolve: func(_ *Side, u sip.URI) []transport.Dest {
+	r.e = New(Config{Resolve: func(_ *Side, u sip.URI) []transport.Dest {
 		port := u.Port
 		if port == 0 {
 			port = 5060

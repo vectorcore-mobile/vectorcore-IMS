@@ -1,0 +1,530 @@
+// Package ibcf is the Interconnection Border Control Function: the border of
+// our network toward other networks (TS 23.228 §4.14, TS 24.229 §5.10). It
+// is a B2BUA (IMS-ALG, §5.10.5, §6.7.1) between an inside interface (our
+// network) and an outside one (the peers), so nothing of our network's
+// routing reaches a peer (topology hiding, §5.10.4, by construction), with
+// rtpengine as the TrGW for the media.
+//
+// Exit point (§5.10.2): a BGCF sends Route: <ibcf>, <peer URI>; the call goes
+// to that peer. Entry point (§5.10.3): a request from a peer's address goes to
+// the first I-CSCF of the pool that answers (step 4), an emergency call from a
+// peer allowed to send them to an E-CSCF (step 2C).
+//
+// OPEN, not built (operator decision 2026-12-12 for the first build):
+//   - registration through the IBCF (§5.10.2.1, §5.10.3.1, roaming): REGISTER
+//     gets 403;
+//   - SUBSCRIBE/NOTIFY and REFER: refused by the B2BUA;
+//   - STIR/SHAKEN (§5.10.3.2 step 9), Ms (§5.10.10), annex I routing;
+//   - §5.10.1: a B2BUA between visited and home network keeps Call-ID and
+//     tags; no roaming peer exists here;
+//   - "orig" toward the I-CSCF (§5.10.3.2 steps 5, 7), "received-realm"
+//     (step 6), P-Private-Network-Indication (steps 1A, 1B, 2C): no peer
+//     sends private network traffic; charging (fe-identifier, steps 6 to 9
+//     of §5.10.2.2 and 8 of §5.10.3.2);
+//   - RFC 4028 session timers run by the IBCF (§5.10.2.2 "may");
+//   - THIG encryption (§5.10.4.2): the B2BUA hides by building its own
+//     headers instead;
+//   - 3xx: not recursed (§5.10.2.2), passed back.
+package ibcf
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/netip"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"vectorcore-ims/internal/b2bua"
+	"vectorcore-ims/internal/resolve"
+	"vectorcore-ims/internal/rtpengine"
+	"vectorcore-ims/internal/sip"
+	"vectorcore-ims/internal/transport"
+)
+
+// Counters count requests outside a dialog.
+type Counters struct {
+	Requests atomic.Uint64
+	Refused  atomic.Uint64
+}
+
+// IBCF is the role: the B2BUA's Handler.
+type IBCF struct {
+	Counters Counters
+
+	set     atomic.Pointer[Settings]
+	dns     resolve.DNS
+	log     *slog.Logger
+	rtp     *rtpengine.Client
+	inside  *b2bua.Side
+	outside *b2bua.Side
+	engine  *b2bua.Engine
+
+	mu    sync.Mutex
+	peers map[string]*PeerStats   // by peer name
+	pool  map[string]*TargetStats // by pool URI
+}
+
+// PeerStats count one peer's calls.
+type PeerStats struct {
+	In, Out, Refused, Active uint64
+	LastRefusal              string
+	LastRefusalAt            time.Time
+}
+
+// TargetStats count one entry of an inbound pool.
+type TargetStats struct {
+	Tried, Answered, Rejected, Failed uint64
+	LastFailure                       string
+	LastFailureAt                     time.Time
+}
+
+// New creates the IBCF. rtp is nil when media does not use rtpengine.
+func New(set Settings, dns resolve.DNS, rtp *rtpengine.Client, log *slog.Logger) (*IBCF, error) {
+	if (rtp == nil) == set.Media {
+		return nil, errors.New("ibcf: rtpengine must be given exactly when it is enabled")
+	}
+	x := &IBCF{dns: dns, log: log, rtp: rtp, peers: map[string]*PeerStats{}, pool: map[string]*TargetStats{}}
+	if err := x.Apply(set); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// Apply puts new settings in use.
+func (x *IBCF) Apply(set Settings) error {
+	if err := set.Validate(); err != nil {
+		return err
+	}
+	if old := x.set.Load(); old != nil && old.Media != set.Media {
+		return errors.New("rtpengine.enabled changes only at restart")
+	}
+	x.set.Store(&set)
+	return nil
+}
+
+// Settings returns the settings in use.
+func (x *IBCF) Settings() Settings { return *x.set.Load() }
+
+// Attach joins the IBCF to its engine and the two sides.
+func (x *IBCF) Attach(e *b2bua.Engine, inside, outside *b2bua.Side) {
+	x.engine, x.inside, x.outside = e, inside, outside
+}
+
+// call is the IBCF's state of one call (b2bua.Call.Data).
+type call struct {
+	peer  string
+	in    bool // from the peer into our network
+	media *media
+}
+
+// Route implements b2bua.Handler.
+func (x *IBCF) Route(r *b2bua.Incoming) b2bua.Decision {
+	x.Counters.Requests.Add(1)
+	set := x.set.Load()
+	m := r.Msg
+	var d b2bua.Decision
+	if m.Method == "OPTIONS" && x.toUs(set, m) {
+		// RFC 3261 §11.2 — OPTIONS to us (a peer's keep-alive) is answered.
+		return b2bua.Decision{Reject: 200, Why: "OPTIONS to us"}
+	}
+	if m.Method == "REGISTER" {
+		d = b2bua.Decision{Reject: 403, Why: "registration through the IBCF is not supported"}
+	} else if r.Side == x.inside {
+		d = x.exit(set, r)
+	} else {
+		d = x.entry(set, r)
+	}
+	if d.Reject >= 300 {
+		x.Counters.Refused.Add(1)
+		x.log.Info("request refused", "side", r.Side.Name, "from", r.Src.Remote, "method", m.Method, "code", d.Reject, "why", d.Why)
+	}
+	return d
+}
+
+// toUs reports whether a request is for the IBCF itself: no Route past us
+// and a Request-URI without user part naming us.
+func (x *IBCF) toUs(set *Settings, m *sip.Message) bool {
+	routes, _ := m.List("Route")
+	if len(routes) > 1 || len(routes) == 1 && !x.isUs(set, routes[0]) {
+		return false
+	}
+	u, err := sip.ParseURI(m.RequestURI)
+	return err == nil && u.IsSIP() && !u.HasUser && x.hostIsUs(set, u)
+}
+
+func (x *IBCF) hostIsUs(set *Settings, u sip.URI) bool {
+	if strings.EqualFold(u.Host, set.Host) {
+		return true
+	}
+	a, err := netip.ParseAddr(u.Host)
+	if err != nil {
+		return false
+	}
+	port := uint16(u.Port)
+	if port == 0 {
+		port = 5060
+	}
+	ap := netip.AddrPortFrom(a.Unmap(), port)
+	return ap == set.Inside || ap == set.Outside
+}
+
+func (x *IBCF) isUs(set *Settings, route string) bool {
+	n, err := sip.ParseNameAddr(route)
+	if err != nil {
+		return false
+	}
+	u, err := sip.ParseURI(n.URI)
+	return err == nil && x.hostIsUs(set, u)
+}
+
+// exit is §5.10.2.2: a request from our network to a peer.
+func (x *IBCF) exit(set *Settings, r *b2bua.Incoming) b2bua.Decision {
+	m := r.Msg
+	if !trusted(set.Trusted, r.Src.Remote.Addr()) {
+		return b2bua.Decision{Reject: 403, Why: "inside source not in ims.trusted"}
+	}
+	routes, err := m.List("Route")
+	if err != nil {
+		return b2bua.Decision{Reject: 400, Why: "bad Route"}
+	}
+	// Step 1A — our own entry is removed; the next one names the peer.
+	if len(routes) > 0 && x.isUs(set, routes[0]) {
+		routes = routes[1:]
+	}
+	if len(routes) != 1 {
+		// OPEN: a request with no peer named, or with more than one Route
+		// entry left: forwarding on the Request-URI alone (§5.10.2.2 NOTE 3)
+		// is not done.
+		return b2bua.Decision{Reject: 404, Why: "no single peer named after our Route entry"}
+	}
+	p := x.peerByURI(set, routes[0])
+	if p == nil {
+		return b2bua.Decision{Reject: 404, Why: "the Route entry after ours is no configured peer"}
+	}
+	target := b2bua.Target{Dests: x.resolve(p.URI)}
+	if p.TelToSIP {
+		target.RequestURI = telToSIP(m.RequestURI, p.URI)
+	}
+	if !p.Trusted {
+		// §4.4.12, §4.4.15 — as screenOut, for the Request-URI set here.
+		if target.RequestURI == "" {
+			target.RequestURI = m.RequestURI
+		}
+		target.RequestURI = withoutParams(target.RequestURI)
+	}
+	if p.Auth != nil {
+		target.Auth = &b2bua.Credentials{User: p.Auth.User, Password: p.Auth.Password}
+	}
+	x.count(p.Name, func(s *PeerStats) { s.Out++; s.Active++ })
+	return b2bua.Decision{Side: x.outside, Targets: []b2bua.Target{target},
+		Data: &call{peer: p.Name, media: newMedia(x.rtp)}}
+}
+
+// entry is §5.10.3.2: a request from a peer into our network.
+func (x *IBCF) entry(set *Settings, r *b2bua.Incoming) b2bua.Decision {
+	m := r.Msg
+	p := peerByAddr(set, r.Src.Remote.Addr())
+	if p == nil {
+		// §5.10.1 — "may reject the SIP request based on local policy".
+		return b2bua.Decision{Reject: 403, Why: "source is no configured peer"}
+	}
+	refuse := func(code int, why string) b2bua.Decision {
+		x.count(p.Name, func(s *PeerStats) { s.Refused++; s.LastRefusal, s.LastRefusalAt = why, time.Now() })
+		return b2bua.Decision{Reject: code, Why: why}
+	}
+	routes, err := m.List("Route")
+	if err != nil {
+		return refuse(400, "bad Route")
+	}
+	if !p.Trusted && len(routes) > 0 && hasParam(routes[0], "orig") {
+		return refuse(403, `"orig" from an untrusted peer`) // §5.10.3.2
+	}
+	// Steps 1C and 4: our entry is removed and the request goes to an
+	// I-CSCF. Other Route entries from a peer are not followed (local
+	// policy: a peer does not steer requests inside our network).
+	pool, what := set.ICSCF, "I-CSCF"
+	if emergencyURN(m.RequestURI) {
+		// Step 2C. A peer not allowed emergency calls is refused (operator
+		// decision 2026-12-12).
+		if !p.Emergency {
+			return refuse(403, "emergency call from a peer not allowed to send them")
+		}
+		pool, what = set.ECSCF, "E-CSCF"
+	}
+	var targets []b2bua.Target
+	for _, u := range pool {
+		targets = append(targets, b2bua.Target{Route: []string{"<" + u + ">"}, Dests: x.resolve(u), Wait: set.TargetTimeout})
+	}
+	x.count(p.Name, func(s *PeerStats) { s.In++; s.Active++ })
+	x.log.Debug("call from a peer", "peer", p.Name, "to", what)
+	return b2bua.Decision{Side: x.inside, Targets: targets, Data: &call{peer: p.Name, in: true, media: newMedia(x.rtp)},
+		// As the BGCF's exits: 408, 500, 504 (and 503, always) try the next.
+		TryNext: func(code int) bool { return code == 408 || code == 500 || code == 504 },
+		Tried:   func(i, code int) { x.tried(pool[i], code) }}
+}
+
+// Relay implements b2bua.Handler: screening and media for each message
+// crossing.
+func (x *IBCF) Relay(c *b2bua.Call, in, out *sip.Message, toward *b2bua.Leg) int {
+	set := x.set.Load()
+	st, _ := c.Data.(*call)
+	if st == nil {
+		return 0
+	}
+	p := peerByName(set, st.peer)
+	if p == nil {
+		// The peer was removed from the configuration during the call.
+		return 0
+	}
+	toPeer := toward.Side == x.outside
+	if !p.Trusted {
+		if toPeer {
+			screenOut(out)
+		} else {
+			screenIn(out)
+		}
+	} else if !toPeer && !out.IsRequest() {
+		out.Del("P-Charging-Function-Addresses") // §5.10.3.2, response to an initial request
+	}
+	if toPeer && out.IsRequest() {
+		out.Del("P-Charging-Function-Addresses") // §5.10.2.2 step 9
+	}
+	removeHeaders(out, p.Remove)
+	if st.media != nil {
+		all := set.Codecs
+		if toPeer {
+			all = p.Codecs
+		}
+		if err := st.media.relay(in, out, toward, all); err != nil {
+			x.log.Error("media not handled", "peer", p.Name, "err", err)
+			if out.IsRequest() {
+				if errors.Is(err, errMultipart) {
+					return 488
+				}
+				return 500 // RFC 3261 §21.5.1
+			}
+			// A response cannot be refused: the call is ended rather than
+			// show one side the other's media address.
+			out.Body = nil
+			c.Release("media not handled")
+		}
+	}
+	return 0
+}
+
+// Ended implements b2bua.Handler: the one end path of a call.
+func (x *IBCF) Ended(c *b2bua.Call, why string) {
+	st, _ := c.Data.(*call)
+	if st == nil {
+		return
+	}
+	st.media.end()
+	x.count(st.peer, func(s *PeerStats) {
+		if s.Active > 0 {
+			s.Active--
+		}
+	})
+	x.log.Info("call ended", "peer", st.peer, "from_peer", st.in, "why", why)
+}
+
+func (x *IBCF) count(peer string, f func(*PeerStats)) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	s := x.peers[peer]
+	if s == nil {
+		s = &PeerStats{}
+		x.peers[peer] = s
+	}
+	f(s)
+}
+
+// tried records the outcome of one pool entry: 0 is no response or a
+// transport error.
+func (x *IBCF) tried(uri string, code int) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	s := x.pool[uri]
+	if s == nil {
+		s = &TargetStats{}
+		x.pool[uri] = s
+	}
+	s.Tried++
+	switch {
+	case code >= 200 && code < 300:
+		s.Answered++
+	case code == 0 || code == 408 || code == 500 || code == 503 || code == 504:
+		s.Failed++
+		s.LastFailure, s.LastFailureAt = failure(code), time.Now()
+	default:
+		s.Rejected++
+	}
+}
+
+func failure(code int) string {
+	if code == 0 {
+		return "no response or transport error"
+	}
+	return itoa(code)
+}
+
+// PeerStats returns a copy of one peer's counters.
+func (x *IBCF) PeerStats(name string) PeerStats {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if s := x.peers[name]; s != nil {
+		return *s
+	}
+	return PeerStats{}
+}
+
+// PoolStats returns a copy of one pool entry's counters.
+func (x *IBCF) PoolStats(uri string) TargetStats {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if s := x.pool[uri]; s != nil {
+		return *s
+	}
+	return TargetStats{}
+}
+
+// Calls returns the calls in progress, with their peer.
+func (x *IBCF) Calls() []CallInfo {
+	var out []CallInfo
+	for _, c := range x.engine.Calls() {
+		st, _ := c.Data.(*call)
+		if st == nil {
+			continue
+		}
+		out = append(out, CallInfo{Info: c.Info(), Peer: st.peer, FromPeer: st.in, call: c})
+	}
+	return out
+}
+
+// CallInfo is one call for the API.
+type CallInfo struct {
+	b2bua.Info
+	Peer     string
+	FromPeer bool
+	call     *b2bua.Call
+}
+
+// Release ends the call (§5.10.2.4, §5.10.3.4: BYE on both sides).
+func (c CallInfo) Release(why string) { c.call.Release(why) }
+
+// resolve finds the addresses of a SIP URI (RFC 3263).
+func (x *IBCF) resolve(uri string) []transport.Dest {
+	u, err := sip.ParseURI(uri)
+	if err != nil {
+		return nil
+	}
+	return x.Resolve(nil, u)
+}
+
+// Resolve implements b2bua.Config.Resolve.
+func (x *IBCF) Resolve(_ *b2bua.Side, u sip.URI) []transport.Dest {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*x.set.Load().DNSTimeout)
+	defer cancel()
+	list, err := resolve.URI(ctx, x.dns, u)
+	if err != nil {
+		x.log.Warn("no address for a URI", "uri", u.String(), "err", err)
+		return nil
+	}
+	out := make([]transport.Dest, 0, len(list))
+	for _, a := range list {
+		out = append(out, transport.Dest{Network: a.Network, Addr: a.Addr})
+	}
+	return out
+}
+
+func trusted(list []netip.Prefix, a netip.Addr) bool {
+	a = a.Unmap()
+	for _, p := range list {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+func peerByAddr(set *Settings, a netip.Addr) *Peer {
+	for i := range set.Peers {
+		if trusted(set.Peers[i].Addresses, a) {
+			return &set.Peers[i]
+		}
+	}
+	return nil
+}
+
+func peerByName(set *Settings, name string) *Peer {
+	for i := range set.Peers {
+		if set.Peers[i].Name == name {
+			return &set.Peers[i]
+		}
+	}
+	return nil
+}
+
+// peerByURI finds the peer a Route entry names: same scheme, host and port.
+func (x *IBCF) peerByURI(set *Settings, route string) *Peer {
+	n, err := sip.ParseNameAddr(route)
+	if err != nil {
+		return nil
+	}
+	u, err := sip.ParseURI(n.URI)
+	if err != nil {
+		return nil
+	}
+	for i := range set.Peers {
+		v, err := sip.ParseURI(set.Peers[i].URI)
+		if err == nil && v.Scheme == u.Scheme && strings.EqualFold(v.Host, u.Host) && v.Port == u.Port {
+			return &set.Peers[i]
+		}
+	}
+	return nil
+}
+
+func hasParam(route, name string) bool {
+	n, err := sip.ParseNameAddr(route)
+	if err != nil {
+		return false
+	}
+	u, err := sip.ParseURI(n.URI)
+	if err != nil {
+		return false
+	}
+	_, ok := u.Params.Get(name)
+	return ok
+}
+
+// emergencyURN: a service URN with top-level service "sos" (RFC 5031).
+func emergencyURN(s string) bool {
+	l := strings.ToLower(s)
+	return l == "urn:service:sos" || strings.HasPrefix(l, "urn:service:sos.")
+}
+
+// telToSIP turns tel:+15551234;x=y into sip:+15551234;x=y@host;user=phone
+// (RFC 3261 §19.1.6) at the peer's host and port. Other URIs are kept.
+func telToSIP(ruri, peer string) string {
+	u, err := sip.ParseURI(ruri)
+	if err != nil || u.Scheme != "tel" {
+		return ""
+	}
+	p, err := sip.ParseURI(peer)
+	if err != nil {
+		return ""
+	}
+	host := p.Host
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if p.Port != 0 {
+		host += ":" + itoa(p.Port)
+	}
+	return p.Scheme + ":" + u.Opaque + "@" + host + ";user=phone"
+}
+
+func itoa(n int) string { return strconv.Itoa(n) }

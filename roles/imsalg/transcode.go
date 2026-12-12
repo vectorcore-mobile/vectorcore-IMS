@@ -1,4 +1,6 @@
-package pcscf
+// Package imsalg is IMS-ALG behaviour shared by the roles that act as one:
+// the P-CSCF (TS 24.229 §6.7.2) and the IBCF (§6.7.1).
+package imsalg
 
 import (
 	"errors"
@@ -8,7 +10,8 @@ import (
 	"vectorcore-ims/internal/sdp"
 )
 
-// Transcoding: TS 24.229 §6.7.2.8 with the policy of annex T.2. Codecs are added
+// Transcoding: TS 24.229 §6.7.2.8 (P-CSCF) and §6.7.1.3 (IBCF), both with the
+// policy of annex T.2. Codecs are added
 // to the first offer (decision 2026-12-04), at its end (T.2 NOTE 1), and used
 // only if the answer has none of those that were offered.
 //
@@ -17,11 +20,11 @@ import (
 // TS 24.229 §6.7.2.8 nor annex T.2 says; TS 26.114 is not pinned or read.) It is passed on unchanged, and
 // so is what Rx gets from it (TS 29.213 table 6.2.1).
 
-var errNoCodec = errors.New("no codec left after transcoding")
+var ErrNoCodec = errors.New("no codec left after transcoding")
 
-// transcoding is what one call has agreed. It is used only inside Call.Do, one
+// Transcoding is what one call has agreed. It is used only inside Call.Do, one
 // description at a time.
-type transcoding struct {
+type Transcoding struct {
 	offers map[string]*madeOffer // by the tag of the side that made it
 	legs   map[[2]string]string  // codec toward the first tag, in the dialog with the second
 	agreed map[[2]string]bool    // an answer was seen
@@ -34,12 +37,12 @@ type madeOffer struct {
 	to    string // the other side's tag when it was made, "" if not yet known
 }
 
-func newTranscoding() *transcoding {
-	return &transcoding{offers: map[string]*madeOffer{}, legs: map[[2]string]string{}, agreed: map[[2]string]bool{}}
+func NewTranscoding() *Transcoding {
+	return &Transcoding{offers: map[string]*madeOffer{}, legs: map[[2]string]string{}, agreed: map[[2]string]bool{}}
 }
 
 // wanted returns the codecs to add to an offer.
-func (x *transcoding) wanted(media []sdp.Media, offerer, other string, all []string) (tr rtpengine.Transcode) {
+func (x *Transcoding) wanted(media []sdp.Media, offerer, other string, all []string) (tr rtpengine.Transcode) {
 	have := map[string]bool{}
 	for _, m := range media {
 		if strings.Contains(strings.ToUpper(m.Proto), "SAVP") {
@@ -70,8 +73,8 @@ func (x *transcoding) wanted(media []sdp.Media, offerer, other string, all []str
 	return tr
 }
 
-// offer handles an offer.
-func (x *transcoding) offer(t *rtpengine.Turn, body []byte, media []sdp.Media, offerer, other string, all []string) ([]byte, error) {
+// Offer handles an offer.
+func (x *Transcoding) Offer(t *rtpengine.Turn, body []byte, media []sdp.Media, offerer, other string, all []string) ([]byte, error) {
 	reply, err := t.Offer(body, x.wanted(media, offerer, other, all))
 	if err != nil {
 		return nil, err
@@ -114,8 +117,8 @@ func needed(offer, answer sdp.Media) bool {
 	return speech
 }
 
-// answer handles an answer. It returns the codecs on both sides of a transcoder.
-func (x *transcoding) answer(t *rtpengine.Turn, body []byte, media []sdp.Media, offerer, other string) (out []byte, used [2]string, err error) {
+// Answer handles an answer. It returns the codecs on both sides of a transcoder.
+func (x *Transcoding) Answer(t *rtpengine.Turn, body []byte, media []sdp.Media, offerer, other string) (out []byte, used [2]string, err error) {
 	made := x.offers[offerer]
 	if made == nil || !made.added || len(made.media) != len(media) {
 		out, err = t.Answer(body)
@@ -173,9 +176,9 @@ func (x *transcoding) answer(t *rtpengine.Turn, body []byte, media []sdp.Media, 
 		if how[i] != sdp.Replace {
 			continue
 		}
-		a, b := speech(sent[i]), speech(media[i])
+		a, b := Speech(sent[i]), Speech(media[i])
 		if a == "" {
-			return nil, used, errNoCodec
+			return nil, used, ErrNoCodec
 		}
 		used = [2]string{a, b}
 	}
@@ -183,7 +186,7 @@ func (x *transcoding) answer(t *rtpengine.Turn, body []byte, media []sdp.Media, 
 	return out, used, nil
 }
 
-func (x *transcoding) note(offerer, other string, used [2]string, err error) {
+func (x *Transcoding) note(offerer, other string, used [2]string, err error) {
 	if err != nil {
 		return
 	}
@@ -192,8 +195,8 @@ func (x *transcoding) note(offerer, other string, used [2]string, err error) {
 	x.legs[a], x.legs[b] = used[0], used[1]
 }
 
-// speech returns the first speech codec of a media.
-func speech(m sdp.Media) string {
+// Speech returns the first speech codec of a media.
+func Speech(m sdp.Media) string {
 	for _, f := range m.Formats() {
 		if f.Speech() {
 			return f.Name
@@ -202,10 +205,10 @@ func speech(m sdp.Media) string {
 	return ""
 }
 
-// firstSpeech returns the first speech codec of the media in use.
-func firstSpeech(list []sdp.Media) string {
+// FirstSpeech returns the first speech codec of the media in use.
+func FirstSpeech(list []sdp.Media) string {
 	for _, m := range list {
-		if v := speech(m); m.Type == "audio" && m.Port != 0 && v != "" {
+		if v := Speech(m); m.Type == "audio" && m.Port != 0 && v != "" {
 			return v
 		}
 	}

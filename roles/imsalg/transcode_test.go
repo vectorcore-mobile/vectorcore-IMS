@@ -1,4 +1,4 @@
-package pcscf
+package imsalg
 
 import (
 	"context"
@@ -25,9 +25,11 @@ type coder struct {
 }
 
 var (
-	addRE = regexp.MustCompile(`9:transcodel(.*?)ee`)
-	toRE  = regexp.MustCompile(`6:to-tag(\d+):`)
-	ptRE  = regexp.MustCompile(`m=audio \d+ RTP/AVP ([0-9 ]+)`)
+	cmdRE  = regexp.MustCompile(`7:command\d+:(offer|answer|delete)`)
+	connRE = regexp.MustCompile(`(?m)^c=IN IP4 [0-9.]+`)
+	addRE  = regexp.MustCompile(`9:transcodel(.*?)ee`)
+	toRE   = regexp.MustCompile(`6:to-tag(\d+):`)
+	ptRE   = regexp.MustCompile(`m=audio \d+ RTP/AVP ([0-9 ]+)`)
 )
 
 func (e *coder) Exchange(_ context.Context, _ netip.AddrPort, b []byte) ([]byte, error) {
@@ -153,7 +155,7 @@ func TestTranscoding(t *testing.T) {
 			defer cancel()
 			c.Start(ctx)
 			synctest.Wait()
-			x, call := newTranscoding(), c.NewCall("a")
+			x, call := NewTranscoding(), c.NewCall("a")
 			offeredTo := map[string]string{} // the to-tag of each side's last offer
 			for i, s := range steps {
 				var used [2]string
@@ -164,10 +166,10 @@ func TestTranscoding(t *testing.T) {
 				}
 				out, err := call.Do(rtpengine.Media{Answer: s.answer, From: s.from, To: s.to, Trans: strconv.Itoa(i), SDP: body}, func(tn *rtpengine.Turn) (b []byte, err error) {
 					if s.answer {
-						b, used, err = x.answer(tn, body, media, s.from, s.to)
+						b, used, err = x.Answer(tn, body, media, s.from, s.to)
 						return b, err
 					}
-					return x.offer(tn, body, media, s.from, s.to, all)
+					return x.Offer(tn, body, media, s.from, s.to, all)
 				})
 				if err != nil {
 					t.Fatalf("%s, step %d: %v", name, i, err)
@@ -202,7 +204,7 @@ func TestTranscoding(t *testing.T) {
 
 func TestNoCodecsForEncrypted(t *testing.T) {
 	media, _ := sdp.Parse([]byte(strings.Replace(desc("104 96"), "RTP/AVP", "RTP/SAVP", 1)))
-	if tr := newTranscoding().wanted(media, "p", "", []string{"PCMU"}); tr.Add != nil { // T.2 F)
+	if tr := NewTranscoding().wanted(media, "p", "", []string{"PCMU"}); tr.Add != nil { // T.2 F)
 		t.Error("codecs added to encrypted media")
 	}
 }

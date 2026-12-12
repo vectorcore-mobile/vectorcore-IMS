@@ -7,6 +7,7 @@ import (
 	"testing/synctest"
 
 	"vectorcore-ims/internal/sip"
+	"vectorcore-ims/roles/imsalg"
 )
 
 // A location object as an emergency INVITE carries it next to the SDP
@@ -36,7 +37,7 @@ func TestMultipartRelayed(t *testing.T) {
 		if !strings.HasPrefix(s, "--b1\r\nContent-Type: application/sdp\r\n\r\nv=0") || !strings.HasSuffix(s, "\r\n--b1\r\n"+locPart+"\r\n--b1--\r\n") {
 			t.Errorf("framing or location changed:\n%s", s)
 		}
-		sdpOut, _, _ := sessionPart(inv)
+		sdpOut, _, _ := imsalg.SessionPart(inv)
 		if d := string(sdpOut); !strings.Contains(d, "c=IN IP4 198.18.9.9") || !strings.Contains(d, "m=audio 30002 ") || !strings.Contains(d, "a=rtpmap:104 AMR-WB") {
 			t.Errorf("SDP part does not use rtpengine:\n%s", d)
 		}
@@ -46,7 +47,7 @@ func TestMultipartRelayed(t *testing.T) {
 		ok := okFor(inv)
 		withLocation(ok) // a multipart answer is read the same way
 		out := r.to(r.in(sAddr, "tcp", ok), phone)
-		if a, _, _ := sessionPart(out); !strings.Contains(string(a), "c=IN IP4 198.18.9.9") {
+		if a, _, _ := imsalg.SessionPart(out); !strings.Contains(string(a), "c=IN IP4 198.18.9.9") {
 			t.Errorf("answer does not use rtpengine:\n%s", out.Body)
 		}
 		e.expect(t, "offer answer")
@@ -100,7 +101,7 @@ func TestSessionPartLeftAlone(t *testing.T) {
 	} {
 		m := &sip.Message{Body: []byte(c.body)}
 		m.Set("Content-Type", c.ct)
-		desc, put, skip := sessionPart(m)
+		desc, put, skip := imsalg.SessionPart(m)
 		if (desc != nil) != c.found || skip != c.skip {
 			t.Errorf("%s: found %v skip %q", name, desc != nil, skip)
 			continue
