@@ -563,7 +563,8 @@ story += [simple_table(["Program", "Does", "Talks to"], [
      "P-CSCF, S-CSCF, HSS"],
     ["S-CSCF", "Registrar and session controller. IMS AKA authentication (MAR), user profile (SAR), reg event, iFCs and "
                "ISC to application servers, routing of calls (static rules, ENUM, default route), network-initiated "
-               "deregistration (RTR), profile updates (PPR), session release, P-CSCF restoration.",
+               "deregistration (RTR), profile updates (PPR), session release, P-CSCF restoration; forks calls to every "
+               "phone of a shared number.",
      "I-CSCF, P-CSCF, HSS, TAS, SMSC, BGCF or trunk"],
     ["E-CSCF", "Emergency calls. Chooses a PSAP by service URN, tries the next on no answer or failure, follows 302s, sends "
                "OPTIONS heartbeats, passes location on and serves RFC 7852 additional data.",
@@ -698,6 +699,9 @@ ROLE_NOTES = {
         "`isc.as_response_timeout` must be less than 64 × `transactions.t1`. `isc.record_route: true` is needed for "
         "session release and charging.",
         "`registration.admin_deregister: true` lets the API and the Users page deregister users; the API has no login yet.",
+        "A number may be shared by several SIMs (private identities); a call to it rings all their phones at once "
+        "(phones that send q values: highest first). There is no setting. The HSS must allow one number on several "
+        "private identities.",
         "`restoration.method` is `none`, `hss` or `pcrf` (TS 23.380 §5.4, §5.5). It needs support in the MME and PGW and "
         "is unit-tested only.",
     ],

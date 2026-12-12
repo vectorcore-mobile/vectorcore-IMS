@@ -114,7 +114,7 @@ func (s *SCSCF) originating(req *proxy.Request) proxy.Decision {
 	// P-Served-User, so any received is removed.
 	// OPEN: a P-CSCF that does would need a setting.
 	m.Del("P-Served-User")
-	served, d := s.servedFromPAI(m) // step 1 b)
+	served, d := s.servedFromPAI(m, req.OwnRoute) // step 1 b)
 	if d != nil {
 		return *d
 	}
@@ -231,8 +231,11 @@ type served struct {
 	svc *service
 }
 
-// servedFromPAI is §5.4.3.2 step 1 b) and step 9.
-func (s *SCSCF) servedFromPAI(m *sip.Message) (served, *proxy.Decision) {
+// servedFromPAI is §5.4.3.2 step 1 b) and step 9. own is our Route entry
+// the request came with (our Service-Route): it names the registration, so
+// it picks the user among several sharing the identity (TS 24.229
+// §5.4.1.2.2F c) NOTE 2; as for SUBSCRIBE, §5.4.2.1.1 4) a)).
+func (s *SCSCF) servedFromPAI(m *sip.Message, own string) (served, *proxy.Decision) {
 	list, _ := m.List("P-Asserted-Identity")
 	var out served
 	for _, v := range list {
@@ -241,7 +244,7 @@ func (s *SCSCF) servedFromPAI(m *sip.Message) (served, *proxy.Decision) {
 			continue
 		}
 		c := canonical(n.URI)
-		private := s.privateOf(c)
+		private := s.originOf(c, own)
 		if private == "" {
 			continue
 		}
@@ -294,6 +297,47 @@ func (s *SCSCF) servedFromPAI(m *sip.Message) (served, *proxy.Decision) {
 	// OPEN: §5.4.3.2 — a served user that is not registered (and not an AS
 	// acting for an unregistered user, which needs step 2 of routing).
 	return out, &proxy.Decision{Reject: 403, Why: "P-Asserted-Identity is not a registered user"}
+}
+
+// liveOf returns, of the private identities registered with c, the first
+// with a contact bound to it, else the first. Its user is the served user for
+// the filters (the service profile is the public identity's, the same for
+// every user sharing it); toContacts reaches the contacts of all.
+func (s *SCSCF) liveOf(c string) string {
+	list := s.privatesOf(c)
+	if len(list) < 2 {
+		return s.privateOf(c)
+	}
+	for _, p := range list {
+		sub := s.subscriber(p)
+		_, _, live := sub.identity(c)
+		s.release(sub)
+		if live {
+			return p
+		}
+	}
+	return list[0]
+}
+
+// originOf returns, of the private identities registered with c, the one
+// whose registration has the Service-Route own; else the first.
+func (s *SCSCF) originOf(c, own string) string {
+	list := s.privatesOf(c)
+	if len(list) < 2 || own == "" {
+		return s.privateOf(c)
+	}
+	for _, p := range list {
+		sub := s.subscriber(p)
+		found := false
+		for _, r := range sub.regs {
+			found = found || sameRoute(r.route, own)
+		}
+		s.release(sub)
+		if found {
+			return p
+		}
+	}
+	return list[0]
 }
 
 func nameAddr(display, uri string) string {
@@ -357,7 +401,7 @@ func (s *SCSCF) terminating(req *proxy.Request) proxy.Decision {
 	}
 	private := ""
 	if c != "" {
-		private = s.privateOf(c)
+		private = s.liveOf(c)
 	}
 	if c == "" {
 		return proxy.Decision{Reject: 480, Why: "user not registered"}
@@ -412,35 +456,45 @@ func (s *SCSCF) toContacts(m *sip.Message, ch *chain) proxy.Decision {
 	// hop is not an AS" (after step 7 and step 7A).
 	s.requestIOI(m, ioiType1)
 	c := canonical(ch.ruri)
-	sub := s.subscriber(ch.private)
-	id, _, live := sub.identity(c)
 	type route struct {
 		contact string
 		path    []string
 		q       float64
 		pcscf   string // pcscfKey of path
 		ics     bool   // registered with +g.3gpp.ics="server"
+		private string // the user whose contact it is
+		imsi    string // from that user's profile, if valid
 	}
 	var routes []route
-	imsi := ""
-	if id != nil && !id.Barred && live {
-		for _, r := range sub.regs {
-			if !slices.ContainsFunc(r.services, func(x service) bool { return containsID(x, c) }) {
-				continue
-			}
-			if r.profile != nil && validIMSI(r.profile.IMSI) {
-				imsi = r.profile.IMSI
-			}
-			for _, b := range r.bindings {
-				ics := false
-				for _, p := range b.contact.Params {
-					ics = ics || strings.EqualFold(p.Name, "+g.3gpp.ics") && strings.EqualFold(strings.Trim(p.Value, `"`), "server")
+	// Step 8 — the contacts of every user registered with the identity
+	// (TS 23.228 §5.2.1 items 10, 12), the served user's first.
+	users := s.privatesOf(c)
+	if i := slices.Index(users, ch.private); i > 0 {
+		users = append([]string{ch.private}, slices.Delete(slices.Clone(users), i, i+1)...)
+	}
+	for _, p := range users {
+		sub := s.subscriber(p)
+		id, _, live := sub.identity(c)
+		if id != nil && !id.Barred && live {
+			for _, r := range sub.regs {
+				if !slices.ContainsFunc(r.services, func(x service) bool { return containsID(x, c) }) {
+					continue
 				}
-				routes = append(routes, route{b.contact.URI, append([]string(nil), b.path...), b.q, pcscfKey(b.path), ics})
+				imsi := ""
+				if r.profile != nil && validIMSI(r.profile.IMSI) {
+					imsi = r.profile.IMSI
+				}
+				for _, b := range r.bindings {
+					ics := false
+					for _, p := range b.contact.Params {
+						ics = ics || strings.EqualFold(p.Name, "+g.3gpp.ics") && strings.EqualFold(strings.Trim(p.Value, `"`), "server")
+					}
+					routes = append(routes, route{b.contact.URI, append([]string(nil), b.path...), b.q, pcscfKey(b.path), ics, p, imsi})
+				}
 			}
 		}
+		s.release(sub)
 	}
-	s.release(sub)
 	if len(routes) == 0 {
 		return proxy.Decision{Reject: 480, Why: "no contact registered"} // step 10 a)
 	}
@@ -449,17 +503,18 @@ func (s *SCSCF) toContacts(m *sip.Message, ch *chain) proxy.Decision {
 		// Step 13E — a P-CSCF not reachable: 480 and restoration. TS 23.380
 		// §5.4.2.2.1 — it is not contacted again until it sends a request.
 		var up []route
-		var down []string
 		for _, r := range routes {
-			if s.isDown(r.pcscf) {
-				down = append(down, r.pcscf)
-			} else {
+			if !s.isDown(r.pcscf) {
 				up = append(up, r)
 			}
 		}
 		if len(up) == 0 {
-			for _, k := range down {
-				go s.restore(ch.private, c, k)
+			done := map[string]bool{}
+			for _, r := range routes {
+				if k := r.private + "\x00" + r.pcscf; !done[k] {
+					done[k] = true
+					go s.restore(r.private, c, r.pcscf)
+				}
 			}
 			return proxy.Decision{Reject: 480, Why: "P-CSCF not reachable; restoration started"}
 		}
@@ -475,11 +530,6 @@ func (s *SCSCF) toContacts(m *sip.Message, ch *chain) proxy.Decision {
 	// reached; no setting). Without q values the choice is local: all in
 	// parallel. RFC 3841 caller preferences are not applied (step 9 "if
 	// necessary").
-	// OPEN: TS 23.228 §5.2.1 items 10 and 12 — a public identity shared by
-	// several UEs (several private identities) is not supported: s.public
-	// maps a public identity to one private identity, so only that one's
-	// contacts are found here. Until it is, one public identity has one
-	// contact, and forking does not happen.
 	slices.SortStableFunc(routes, func(a, b route) int {
 		switch {
 		case a.q > b.q:
@@ -493,11 +543,6 @@ func (s *SCSCF) toContacts(m *sip.Message, ch *chain) proxy.Decision {
 		// Step 10 a) — "no-fork": the contact with the highest q; without q
 		// values, decided locally: the first registered of those.
 		routes = routes[:1]
-	}
-	if method == RestorePCRF && imsi != "" {
-		// Step 13F — the IMSI from the user profile, as a quoted string
-		// (table 7.2.11-1).
-		m.Set("Restoration-Info", `IMSI="`+imsi+`"`)
 	}
 	var hops []proxy.Hop // every hop, for restoration
 	var targets []proxy.Target
@@ -517,6 +562,13 @@ func (s *SCSCF) toContacts(m *sip.Message, ch *chain) proxy.Decision {
 		if method == RestoreHSS {
 			for i := range h {
 				h[i].Wait = s.cfg().Restoration.Wait // after step 14, b)
+			}
+		}
+		if method == RestorePCRF && r.imsi != "" {
+			// Step 13F — the IMSI from the user profile, as a quoted string
+			// (table 7.2.11-1): each contact's own user's.
+			for i := range h {
+				h[i].Edit = restorationInfo(r.imsi)
 			}
 		}
 		if len(h) > 0 {
@@ -544,13 +596,20 @@ func (s *SCSCF) toContacts(m *sip.Message, ch *chain) proxy.Decision {
 		for _, r := range routes {
 			ics = ics || r.ics
 		}
-		var contacts []string
-		for _, r := range routes {
-			contacts = append(contacts, r.contact)
+		var contacts []restorable
+		haveIMSI := true
+		for i, r := range routes {
+			contacts = append(contacts, restorable{r.contact, r.private, r.imsi, waveOf[i]})
+			haveIMSI = haveIMSI && r.imsi != ""
 		}
-		recover = s.restoration(m, ch, c, key, ics, imsi != "", hops, contacts, waveOf, rr, s.track(m, ch, rr))
+		recover = s.restoration(m, ch, c, key, ics, haveIMSI, hops, contacts, rr, s.track(m, ch, rr))
 	}
 	return proxy.Decision{Targets: targets, RecordRoute: rr, Recover: recover, OnResponse: s.track(m, ch, rr)}
+}
+
+// restorationInfo sets Restoration-Info (§5.4.3.3 step 13F) on a hop's copy.
+func restorationInfo(imsi string) func(*sip.Message) {
+	return func(m *sip.Message) { m.Set("Restoration-Info", `IMSI="`+imsi+`"`) }
 }
 
 // noFork reports a "no-fork" directive in Request-Disposition (RFC 3841 §9.1).

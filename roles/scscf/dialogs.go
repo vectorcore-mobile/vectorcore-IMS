@@ -106,11 +106,21 @@ func (s *SCSCF) dialogUp(req, r *sip.Message, ch *chain, leg string, started tim
 		return
 	}
 	key := dialogKey(req.Get("Call-ID"), from.Tag(), to.Tag(), leg)
+	private := ch.private
+	if terminatingCase(ch.session) {
+		// The user whose contact answered, of those sharing the identity
+		// (routing.go, toContacts): its sessions are its own to release.
+		if c, err := sip.ParseNameAddr(r.Get("Contact")); err == nil {
+			if p := s.ownerOf(canonical(ch.ruri), c.URI); p != "" {
+				private = p
+			}
+		}
+	}
 	s.dlgMu.Lock()
 	defer s.dlgMu.Unlock()
 	d := s.dialogs[key]
 	if d == nil {
-		d = &dialog{key: key, session: ch.session, private: ch.private, callID: req.Get("Call-ID"),
+		d = &dialog{key: key, session: ch.session, private: private, callID: req.Get("Call-ID"),
 			from: req.Get("From"), to: r.Get("To"), ch: ch, pass: passOf(leg), started: started, answered: time.Now(),
 			info: farSide(req, ch.session)}
 		seq, _, _ := req.CSeq()

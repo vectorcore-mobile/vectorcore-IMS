@@ -4,6 +4,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"hash/fnv"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -52,6 +53,10 @@ type change struct {
 	reg   *registration
 	gone  []*binding
 	event string // RFC 3680 §4.7.1: unregistered, expired, ...
+	// foreign are the bindings of other users sharing a public identity
+	// (Cx form) that ended; their event is "unregistered" (the cause is
+	// theirs, not known here).
+	foreign map[string][]binding
 }
 
 // isRegEvent reports a SUBSCRIBE for the reg event package.
@@ -94,7 +99,7 @@ func (s *SCSCF) subscribe(tx *txn.Server) {
 	aor := publicIdentity(u)
 	private := ""
 	if err == nil && aor != "" {
-		private = s.privateOf(aor)
+		private = s.applicablePrivate(aor, m)
 	}
 	if private == "" {
 		s.refuse(tx, 480, "no binding for the Request-URI") // §5.4.2.1.1 0)
@@ -124,6 +129,72 @@ func (s *SCSCF) subscribe(tx *txn.Server) {
 	s.keep(w, life)
 	s.log.Info("reg-event subscription", "aor", aor, "expires", secs(life))
 	go s.sendNotify(s.notifyFor(w, nil, ""))
+}
+
+// applicablePrivate is §5.4.2.1.1 4): of the private identities registered
+// with aor, the one whose Service-Route is the top Route of the SUBSCRIBE (a)),
+// else the one with a Path URI in its P-Asserted-Identity (b)).
+// OPEN: when neither determines it (an AS, or NOTE 4) the clause says
+// nothing; the first registered with a binding for aor is taken, and the
+// subscription is to that user's registration state (which lists the other
+// users' contacts for the shared identities, §5.4.2.1.2 3)).
+func (s *SCSCF) applicablePrivate(aor string, m *sip.Message) string {
+	list := s.privatesOf(aor)
+	if len(list) < 2 {
+		return s.privateOf(aor)
+	}
+	route := ""
+	if routes, _ := m.List("Route"); len(routes) > 0 {
+		if n, err := sip.ParseNameAddr(routes[0]); err == nil {
+			route = n.URI
+		}
+	}
+	pais, _ := m.List("P-Asserted-Identity")
+	byRoute, byPath, first := "", "", ""
+	for _, p := range list {
+		sub := s.subscriber(p)
+		if sub.bound(aor) {
+			if first == "" {
+				first = p
+			}
+			for _, r := range sub.regs {
+				if route != "" && byRoute == "" && sameRoute(r.route, route) {
+					byRoute = p
+				}
+				for _, b := range r.bindings {
+					for _, x := range b.path {
+						pn, err := sip.ParseNameAddr(x)
+						for _, v := range pais {
+							if an, err2 := sip.ParseNameAddr(v); err == nil && err2 == nil && byPath == "" && sameEntity(pn.URI, an.URI) {
+								byPath = p
+							}
+						}
+					}
+				}
+			}
+		}
+		s.release(sub)
+	}
+	switch {
+	case byRoute != "":
+		return byRoute
+	case byPath != "":
+		return byPath
+	}
+	return first
+}
+
+// sameRoute compares our Service-Route entry with a Route URI: user, host,
+// port and the "orig" token (registrar.go, serviceRoute).
+func sameRoute(ours, got string) bool {
+	a, err1 := sip.ParseURI(ours)
+	b, err2 := sip.ParseURI(got)
+	if err1 != nil || err2 != nil || !sameEntity(ours, got) {
+		return false
+	}
+	x, _ := a.Params.Get("orig")
+	y, ok := b.Params.Get("orig")
+	return ok && x == y
 }
 
 // subscriptionLife is the duration asked for, shortened to max (RFC 6665
@@ -280,7 +351,34 @@ func (s *SCSCF) watchExpired(w *watch) {
 // OPEN: TS 24.229 §5.4.2.1.2 names no reason for the final NOTIFY when every
 // registration is gone; "noresource" (RFC 6665 §4.1.3: do not re-subscribe)
 // is sent. Kamailio sends none.
+//
+// TS 24.229 §5.4.2.1.2 3) — the users sharing a public identity see each
+// other's contacts, so a contact added or removed is notified to their
+// subscriptions too, each user under its own lock in turn.
 func (s *SCSCF) notifyAll(sub *subscriber, changes []change) {
+	for p, gone := range s.publish(sub) {
+		go s.notifyShared(p, gone)
+	}
+	s.notifyWatchers(sub, changes)
+}
+
+// notifyShared notifies the subscriptions of the user with the private
+// identity given of a change by another user sharing a public identity.
+func (s *SCSCF) notifyShared(private string, gone map[string][]binding) {
+	sub := s.subscriber(private)
+	defer s.release(sub)
+	var changes []change
+	if len(gone) > 0 {
+		changes = []change{{foreign: gone, event: "unregistered"}}
+	}
+	if sub.active() {
+		s.notifyWatchers(sub, changes)
+	}
+}
+
+// notifyWatchers sends the next NOTIFY on every subscription to the user.
+// Caller holds sub.mu.
+func (s *SCSCF) notifyWatchers(sub *subscriber, changes []change) {
 	if len(sub.watches) == 0 {
 		return
 	}
@@ -494,7 +592,9 @@ func (s *SCSCF) reginfo(sub *subscriber, changes []change, version uint32) []byt
 		}
 	}
 	for _, c := range changes {
-		add(c.reg, c.gone, c.event)
+		if c.reg != nil {
+			add(c.reg, c.gone, c.event)
+		}
 	}
 	for _, reg := range sub.regs {
 		if !seen[reg] {
@@ -503,6 +603,19 @@ func (s *SCSCF) reginfo(sub *subscriber, changes []change, version uint32) []byt
 	}
 	for _, aor := range order {
 		x := byAOR[aor]
+		// 3) — "include any contact addresses registered by other users of
+		// the shared public user identity".
+		c := canonical(aor)
+		for _, b := range s.sharedWith(c, sub.private) {
+			left := max(int64(b.expires.Sub(now).Round(time.Second)/time.Second), 0)
+			x.Contacts = append(x.Contacts, contactElement(&b, "active", b.event, &left))
+			x.State = "active"
+		}
+		for _, ch := range changes {
+			for _, b := range ch.foreign[c] {
+				x.Contacts = append(x.Contacts, contactElement(&b, "terminated", ch.event, nil))
+			}
+		}
 		// A contact still bound is not also reported gone (RFC 3680 §5.1: one
 		// id per contact).
 		active := map[string]bool{}
@@ -621,11 +734,23 @@ func canonical(v string) string {
 	return publicIdentity(u)
 }
 
-// privateOf finds the private identity a public one is registered with.
+// privateOf finds a private identity a public one is registered with: the
+// first registered, when several share it.
 func (s *SCSCF) privateOf(aor string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.public[aor]
+	if l := s.public[aor]; len(l) > 0 {
+		return l[0]
+	}
+	return ""
+}
+
+// privatesOf lists the private identities a public one is registered with,
+// oldest first (TS 23.228 §5.2.1 items 10, 12).
+func (s *SCSCF) privatesOf(aor string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.public[aor])
 }
 
 // reindex records the identities of the user's implicit sets, so a SUBSCRIBE
@@ -644,11 +769,124 @@ func (s *SCSCF) reindex(sub *subscriber) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for k, v := range s.public {
-		if v == sub.private && !ids[k] {
-			delete(s.public, k)
+		if i := slices.Index(v, sub.private); i >= 0 && !ids[k] {
+			v = slices.Delete(slices.Clone(v), i, i+1)
+			if len(v) == 0 {
+				delete(s.public, k)
+			} else {
+				s.public[k] = v
+			}
 		}
 	}
 	for k := range ids {
-		s.public[k] = sub.private
+		if !slices.Contains(s.public[k], sub.private) {
+			s.public[k] = append(slices.Clone(s.public[k]), sub.private)
+		}
 	}
+}
+
+// publish copies the user's live bindings into s.shared, by public identity,
+// and returns the other users sharing an identity that changed, with the
+// bindings of this user they no longer see. Caller holds sub.mu.
+func (s *SCSCF) publish(sub *subscriber) map[string]map[string][]binding {
+	now := map[string][]binding{}
+	for _, r := range sub.regs {
+		if len(r.bindings) == 0 {
+			continue
+		}
+		for _, sv := range r.services {
+			for _, id := range sv.ids {
+				c := canonical(id.Identity)
+				if c == "" || id.Barred {
+					continue
+				}
+				for _, b := range r.bindings {
+					x := *b
+					x.timer = nil
+					if !slices.ContainsFunc(now[c], func(y binding) bool { return sip.EqualURIs(y.contact.URI, x.contact.URI) }) {
+						now[c] = append(now[c], x)
+					}
+				}
+			}
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	others := map[string]map[string][]binding{} // private -> public -> gone
+	touch := func(c string, gone []binding) {
+		for p := range s.shared[c] {
+			if p == sub.private {
+				continue
+			}
+			if others[p] == nil {
+				others[p] = map[string][]binding{}
+			}
+			others[p][c] = append(others[p][c], gone...)
+		}
+	}
+	has := func(list []binding, b binding) bool {
+		return slices.ContainsFunc(list, func(y binding) bool { return sip.EqualURIs(y.contact.URI, b.contact.URI) })
+	}
+	// Only a contact added or removed is news to the others: a refresh is not.
+	for c, users := range s.shared {
+		old, had := users[sub.private]
+		if !had {
+			continue
+		}
+		var gone []binding
+		for _, b := range old {
+			if !has(now[c], b) {
+				gone = append(gone, b)
+			}
+		}
+		if _, still := now[c]; !still {
+			delete(users, sub.private)
+			if len(users) == 0 {
+				delete(s.shared, c)
+			}
+		}
+		if len(gone) > 0 {
+			touch(c, gone)
+		}
+	}
+	for c, list := range now {
+		if s.shared[c] == nil {
+			s.shared[c] = map[string][]binding{}
+		}
+		old := s.shared[c][sub.private]
+		s.shared[c][sub.private] = list
+		if slices.ContainsFunc(list, func(b binding) bool { return !has(old, b) }) {
+			touch(c, nil)
+		}
+	}
+	return others
+}
+
+// ownerOf returns the user (private identity) with the contact registered
+// for a public identity (Cx form), or "".
+func (s *SCSCF) ownerOf(c, contact string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for p, list := range s.shared[c] {
+		for _, b := range list {
+			if sip.EqualURIs(b.contact.URI, contact) || sameEntity(b.contact.URI, contact) {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+// sharedWith returns the bindings other users have for a public identity
+// (Cx form). Caller may hold a subscriber's mu.
+func (s *SCSCF) sharedWith(c, private string) []binding {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []binding
+	for _, p := range s.public[c] {
+		if p != private {
+			out = append(out, s.shared[c][p]...)
+		}
+	}
+	return out
 }

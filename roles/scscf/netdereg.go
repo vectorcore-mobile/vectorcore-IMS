@@ -102,26 +102,27 @@ func (s *SCSCF) Deregister(public string, reregister bool) error {
 	if !s.cfg().AdminDeregister {
 		return ErrNotAllowed
 	}
-	private := s.privateOf(canonical(public))
-	if private == "" {
-		return ErrNotRegistered
-	}
-	s.mu.Lock()
-	sub := s.subs[private]
-	s.mu.Unlock()
-	if sub == nil {
-		return ErrNotRegistered
-	}
-	sub.mu.Lock()
-	defer s.release(sub)
-	if sub.gone {
-		return ErrNotRegistered
-	}
+	// Every user registered with the identity (TS 23.228 §5.2.1 items 10,
+	// 12): the operator deregisters the identity, not one of its users.
 	event := "rejected"
 	if reregister {
 		event = "deactivated"
 	}
-	if s.netDeregister(sub, []string{public}, event, false, true) == 0 {
+	n := 0
+	for _, private := range s.privatesOf(canonical(public)) {
+		s.mu.Lock()
+		sub := s.subs[private]
+		s.mu.Unlock()
+		if sub == nil {
+			continue
+		}
+		sub.mu.Lock()
+		if !sub.gone {
+			n += s.netDeregister(sub, []string{public}, event, false, true)
+		}
+		s.release(sub)
+	}
+	if n == 0 {
 		return ErrNotRegistered
 	}
 	return nil

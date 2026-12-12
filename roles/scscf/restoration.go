@@ -26,9 +26,6 @@ import (
 //     the registration is removed and later requests get 480, as for a user
 //     with no contact. No reg event NOTIFY or third-party REGISTER is sent:
 //     neither clause asks for one, and the P-CSCF is the one that failed.
-//   - OPEN: a public identity registered with more than one private identity
-//     (TS 23.380 §5.4.2.1 step 4 second bullet: ADMINISTRATIVE_DEREGISTRATION)
-//     is not detected; the one-private-identity case is used.
 //   - OPEN: sessions of the contacts removed are not released (TS 23.380
 //     names no release; the P-CSCF that held them failed).
 //   - OPEN: with several contacts behind different P-CSCFs, which one failed
@@ -144,7 +141,14 @@ func restoreFailed(last *sip.Message, ics bool) (start, down bool) {
 // §5.5.2 step 4a (TS 29.229 §6.3.15 TIMEOUT_DEREGISTRATION_STORE_SERVER_NAME:
 // "identified a P-CSCF failure ... started the PCRF-based P-CSCF Restoration
 // procedure"; the alternative P-CSCF starts it towards the PCRF).
+//
+// TS 23.380 §5.4.2.1 step 4 — a public identity registered with more than
+// one private identity: "a deregistration request ... for the corresponding
+// Public User Identity and Private User Identity pair", SAR
+// ADMINISTRATIVE_DEREGISTRATION with the indication (TS 29.228 §6.1.2.1 names
+// both types for it); with one, UNREGISTERED_USER.
 func (s *SCSCF) restore(private, public, key string) {
+	shared := len(s.privatesOf(canonical(public))) > 1
 	sub := s.subscriber(private)
 	defer s.release(sub)
 	n := 0
@@ -167,9 +171,12 @@ func (s *SCSCF) restore(private, public, key string) {
 		}
 		delete(sub.regs, reg.public)
 		q := cx.AssignRequest{Public: []string{reg.public}, Private: sub.private, ServerName: s.cfg().Name, HaveData: true, HSS: sub.hss}
-		if s.cfg().Restoration.Method == RestoreHSS {
+		switch {
+		case s.cfg().Restoration.Method == RestoreHSS && shared:
+			q.Type, q.Restoration = cx.AdministrativeDereg, true
+		case s.cfg().Restoration.Method == RestoreHSS:
 			q.Type, q.Restoration = cx.UnregisteredUser, true
-		} else {
+		default:
 			q.Type = cx.TimeoutDeregistrationStore
 		}
 		a, err := s.hss.ServerAssignment(q)
@@ -189,12 +196,32 @@ func (s *SCSCF) restore(private, public, key string) {
 	s.Counters.Restorations.Add(1)
 	s.log.Info("P-CSCF restoration started", "method", s.cfg().Restoration.Method, "public", public, "pcscf", key, "contacts", n)
 	s.reindex(sub)
+	s.publish(sub) // the others sharing the identity stop seeing them; no NOTIFY (above)
+}
+
+// restorable is a contact a request to the served user went to, with what
+// restoration needs: its user and IMSI, and its wave (routing.go, toContacts).
+type restorable struct {
+	contact, private, imsi string
+	wave                   int
+}
+
+// restoreAll starts the restoration of each user with a contact behind the
+// P-CSCF key, once each.
+func restoreAll(s *SCSCF, contacts []restorable, public, key string) {
+	done := map[string]bool{}
+	for _, c := range contacts {
+		if !done[c.private] {
+			done[c.private] = true
+			go s.restore(c.private, public, key)
+		}
+	}
 }
 
 // restoration is the Decision.Recover of a request to the served user's
 // contacts, all behind the P-CSCF key (TS 24.229 §5.4.3.3, after step 14).
 func (s *SCSCF) restoration(m *sip.Message, ch *chain, public, key string, ics, haveIMSI bool, hops []proxy.Hop,
-	contacts []string, waveOf []int, rr string, track func(*sip.Message, bool)) func(*sip.Message, bool) (*sip.Message, proxy.Decision, bool) {
+	contacts []restorable, rr string, track func(*sip.Message, bool)) func(*sip.Message, bool) (*sip.Message, proxy.Decision, bool) {
 	orig := m.Clone() // before the proxy readies it
 	viaAlt := false
 	var rec func(*sip.Message, bool) (*sip.Message, proxy.Decision, bool)
@@ -207,7 +234,7 @@ func (s *SCSCF) restoration(m *sip.Message, ch *chain, public, key string, ics, 
 			if down {
 				s.pcscfDown(key, hops) // "if b) or c) above applied"
 			}
-			go s.restore(ch.private, public, key)
+			restoreAll(s, contacts, public, key)
 			return nil, proxy.Decision{Reject: 480, Why: "P-CSCF failed; restoration started"}, true
 		}
 		switch {
@@ -218,7 +245,7 @@ func (s *SCSCF) restoration(m *sip.Message, ch *chain, public, key string, ics, 
 			if !viaAlt {
 				s.pcscfDown(key, hops)
 			}
-			go s.restore(ch.private, public, key)
+			restoreAll(s, contacts, public, key)
 			return nil, proxy.Decision{Reject: 480, Why: "P-CSCF lost the registration; restoration started"}, true
 		case last == nil && !viaAlt && haveIMSI:
 			// NOTE 23 — "implementation dependent" how the S-CSCF finds a P-CSCF
@@ -228,9 +255,14 @@ func (s *SCSCF) restoration(m *sip.Message, ch *chain, public, key string, ics, 
 			s.pcscfDown(key, hops)
 			// The contacts are forked to as before (routing.go, toContacts).
 			var alt []proxy.Target
-			for i, c := range contacts {
-				if h := s.contactHops(c, []string{"<" + s.cfg().Restoration.Alternative + ">"}); len(h) > 0 {
-					alt = append(alt, proxy.Target{Hops: h, Wave: waveOf[i]})
+			for _, c := range contacts {
+				if h := s.contactHops(c.contact, []string{"<" + s.cfg().Restoration.Alternative + ">"}); len(h) > 0 {
+					for i := range h {
+						if c.imsi != "" {
+							h[i].Edit = restorationInfo(c.imsi)
+						}
+					}
+					alt = append(alt, proxy.Target{Hops: h, Wave: c.wave})
 				}
 			}
 			if len(alt) == 0 {

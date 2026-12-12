@@ -200,10 +200,17 @@ type SCSCF struct {
 	log   *slog.Logger
 	host  string // our host, from Name
 
-	mu      sync.Mutex
-	subs    map[string]*subscriber // by private user identity
-	public  map[string]string      // registered public identity (Cx form) -> private identity
-	watches map[string]*watch      // reg event subscriptions, by our Contact's user part
+	mu   sync.Mutex
+	subs map[string]*subscriber // by private user identity
+	// public maps a registered public identity (Cx form) to the private
+	// identities registered with it, oldest first: TS 23.228 §5.2.1 items 10,
+	// 12 — several UEs may share a public identity.
+	public map[string][]string
+	// shared holds, by public identity (Cx form) and private identity, copies
+	// of the bindings of each user's live registrations: what the others
+	// sharing it need without taking that user's lock (regevent.go, publish).
+	shared  map[string]map[string][]binding
+	watches map[string]*watch // reg event subscriptions, by our Contact's user part
 
 	chainMu sync.Mutex
 	visits  map[string]*visit // requests at an application server, by token
@@ -229,7 +236,7 @@ func New(set Settings, hss HSS, dns resolve.DNS, log *slog.Logger) (*SCSCF, erro
 	}
 	u, _ := sip.ParseURI(set.Name)
 	s := &SCSCF{hss: hss, dns: dns, log: log, host: u.Host, subs: map[string]*subscriber{},
-		public: map[string]string{}, watches: map[string]*watch{}, visits: map[string]*visit{}, down: map[string][]netip.Addr{}, dialogs: map[string]*dialog{}, unreg: map[string]*unregistered{}}
+		public: map[string][]string{}, shared: map[string]map[string][]binding{}, watches: map[string]*watch{}, visits: map[string]*visit{}, down: map[string][]netip.Addr{}, dialogs: map[string]*dialog{}, unreg: map[string]*unregistered{}}
 	// OPEN: §5.4.3.2 step 10 — pres:, im: and service URNs are not routed.
 	// The S-CSCF forks to a user's contacts (routing.go, toContacts): TS 24.229
 	// table A.162 items 6 and 81 — RFC 5393 then applies; RFC 6228 §6 and

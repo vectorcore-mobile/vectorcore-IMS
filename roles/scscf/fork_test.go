@@ -8,9 +8,8 @@ import (
 	"vectorcore-ims/internal/sip"
 )
 
-// addContact gives the registration a second contact behind the same P-CSCF.
-// No registration gives a public identity several contacts yet (see the OPEN
-// in routing.go, toContacts).
+// addContact gives the registration a second contact behind the same P-CSCF
+// (as several registration flows would; shared_test.go has two users).
 func (r *rig) addContact(uri string, q float64) {
 	r.t.Helper()
 	sub := r.s.subs[private]
