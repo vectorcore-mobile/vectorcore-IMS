@@ -45,8 +45,15 @@ func (s *Server) closeExtra() {
 // connects from its own SIP port to ours would otherwise get "address already
 // in use" while our connection to it is open: both would be the same four
 // numbers (addresses and ports). Lab capture 2026-12-04, Kamailio and an iPhone.
+//
+// The local address is always our listen address, also with from 0: on a host
+// with several addresses the kernel would otherwise choose one by its routes,
+// and the peer would see a source it may not trust (and, at an IBCF, an inside
+// address on the outside). RFC 3261 §18.1.1 leaves the source address to the
+// implementation; we use the address in our Via and Contact.
 func (s *Server) dial(remote netip.AddrPort, from uint16) (net.Conn, error) {
-	d := net.Dialer{Timeout: s.limits.TCPConnectTimeout}
+	d := net.Dialer{Timeout: s.limits.TCPConnectTimeout,
+		LocalAddr: net.TCPAddrFromAddrPort(netip.AddrPortFrom(s.Addr().Addr(), 0))}
 	if from != 0 {
 		d.LocalAddr = net.TCPAddrFromAddrPort(netip.AddrPortFrom(s.Addr().Addr(), from))
 		// Connections to several peers share one local port.

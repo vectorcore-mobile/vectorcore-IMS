@@ -250,6 +250,29 @@ func TestTCPDialsFromRandomPort(t *testing.T) {
 	}
 }
 
+// A connection we open starts from our listen address, not from whichever
+// address the kernel's routes choose: here the server listens on 127.0.0.2
+// and the peer on 127.0.0.1, which the kernel would answer from 127.0.0.1.
+func TestTCPDialsFromListenAddress(t *testing.T) {
+	a, err := Listen(netip.MustParseAddrPort("127.0.0.2:0"), limits, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Skip("no 127.0.0.2 on this host:", err)
+	}
+	a.Start(newSink())
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = a.Close(ctx)
+	})
+	kb := newSink()
+	b := serverWith(t, limits, kb)
+	a.Send(Dest{Network: "tcp", Addr: b.Addr()}, []byte(msg("req", "")), func(err error) { t.Error(err) })
+	expect(t, kb.got, "req", "")
+	if src := <-kb.src; src.Remote.Addr() != a.Addr().Addr() {
+		t.Errorf("connection came from %v, want %v", src.Remote.Addr(), a.Addr().Addr())
+	}
+}
+
 // RFC 5626 §8 — STUN Binding requests on the SIP port get an answer.
 func TestUDPAnswersSTUN(t *testing.T) {
 	s, _ := server(t, limits)
