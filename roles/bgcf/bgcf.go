@@ -183,6 +183,12 @@ func (b *BGCF) decision(m *sip.Message, match string, targets []Target, rest []s
 	for i, t := range targets {
 		u, _ := sip.ParseURI(t.URI) // checked by Validate
 		route := append([]string{"<" + t.URI + ">"}, rest...)
+		if t.IBCF != "" {
+			// §5.6.2 — through an IBCF of ours: it is the next hop, and
+			// takes the exit from the Route entry under its own.
+			u, _ = sip.ParseURI(t.IBCF)
+			route = append([]string{"<" + t.IBCF + ">"}, route...)
+		}
 		keepServed := t.BGCF
 		edit := func(m *sip.Message) {
 			a.sent(i, t.URI)

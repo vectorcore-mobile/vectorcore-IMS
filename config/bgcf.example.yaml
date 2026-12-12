@@ -55,10 +55,12 @@ routing:
   routes:
     - match: '^\+1555'
       # Exits, tried in order: SIP URIs with lr. bgcf: true marks another network's
-      # BGCF (or a transit function), which keeps the P-Served-User header.
+      # BGCF (or a transit function), which keeps the P-Served-User header. ibcf: the SIP
+      # URI with lr of our IBCF, to reach an exit in another network through it
+      # (Route: <ibcf>, <exit>); the exit must be one of the IBCF's peers.
       targets:
         - {uri: "sip:mgcf.ims.example.net;lr"}
-        - {uri: "sip:trunk.example.com;lr"}
+        - {uri: "sip:trunk.example.com;lr", ibcf: "sip:ibcf.ims.example.net;lr"}
     - match: '^\+44'
       targets:
         - {uri: "sip:bgcf.other.example;lr", bgcf: true}

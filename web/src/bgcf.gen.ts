@@ -149,6 +149,8 @@ export interface components {
              * @description Times given up.
              */
             failed: number;
+            /** @description The IBCF of ours the exit is reached through. */
+            ibcf?: string;
             last_failure?: string;
             /** Format: date-time */
             last_failure_at?: string;

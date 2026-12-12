@@ -79,19 +79,19 @@ func TestFailoverOverSockets(t *testing.T) {
 	b, err := bgcf.New(bgcf.Settings{Addr: srv.Addr(), Host: "bgcf.test",
 		Trusted:       []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
 		TargetTimeout: time.Second,
-		Routes:        []bgcf.Route{route(t, `^\+1675202`, "sip:"+silent.LocalAddr().String()+";lr", "sip:"+exit.LocalAddr().String()+";lr")},
+		Routes:        []bgcf.Route{route(t, `^\+1555202`, "sip:"+silent.LocalAddr().String()+";lr", "sip:"+exit.LocalAddr().String()+";lr")},
 		Timers:        timers, DNSTimeout: time.Second}, noDNS{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
 	run(t, srv, b)
 
-	invite := "INVITE tel:+16752021234 SIP/2.0\r\n" +
+	invite := "INVITE tel:+15552021234 SIP/2.0\r\n" +
 		"Via: SIP/2.0/UDP " + scscf.LocalAddr().String() + ";branch=z9hG4bK" + strconv.FormatInt(time.Now().UnixNano(), 36) + "\r\n" +
 		"Max-Forwards: 69\r\nRoute: <sip:" + srv.Addr().String() + ";lr>\r\n" +
 		"Record-Route: <sip:" + scscf.LocalAddr().String() + ";lr>\r\n" +
-		"From: <sip:+16752011111@ims.test>;tag=a\r\nTo: <tel:+16752021234>\r\nCall-ID: bgcf-e2e\r\nCSeq: 1 INVITE\r\n" +
-		"P-Served-User: <sip:+16752011111@ims.test>;sescase=orig\r\nContact: <sip:" + scscf.LocalAddr().String() + ">\r\nContent-Length: 0\r\n\r\n"
+		"From: <sip:+15552011111@ims.test>;tag=a\r\nTo: <tel:+15552021234>\r\nCall-ID: bgcf-e2e\r\nCSeq: 1 INVITE\r\n" +
+		"P-Served-User: <sip:+15552011111@ims.test>;sescase=orig\r\nContact: <sip:" + scscf.LocalAddr().String() + ">\r\nContent-Length: 0\r\n\r\n"
 	start := time.Now()
 	if _, err := scscf.WriteTo([]byte(invite), net.UDPAddrFromAddrPort(srv.Addr())); err != nil {
 		t.Fatal(err)
@@ -106,7 +106,7 @@ func TestFailoverOverSockets(t *testing.T) {
 	if time.Since(start) < time.Second {
 		t.Errorf("second exit tried after %v", time.Since(start))
 	}
-	if r, _ := m.List("Route"); m.RequestURI != "tel:+16752021234" || len(r) != 1 || !strings.Contains(r[0], exit.LocalAddr().String()) ||
+	if r, _ := m.List("Route"); m.RequestURI != "tel:+15552021234" || len(r) != 1 || !strings.Contains(r[0], exit.LocalAddr().String()) ||
 		m.Get("P-Served-User") != "" || strings.Contains(recordRoute(m), srv.Addr().String()) {
 		t.Fatalf("%s", m.Bytes())
 	}

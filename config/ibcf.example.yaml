@@ -1,0 +1,93 @@
+# IBCF example. Every field is required; there are no hidden defaults.
+# Limits and timeouts here are local choices, not values from a 3GPP spec.
+# With rtpengine.enabled false, the rest of that section may be left out.
+log:
+  level: info             # debug, info, warn, error
+  file: ""                # path of a log file (JSON lines), or "" for none
+  recent: 50              # records kept for the API's /logs, 1-1000
+shutdown_timeout: 5s
+
+# The inside interface, toward our network (BGCF, I-CSCF, E-CSCF). Its limits apply to
+# the outside interface too.
+sip:
+  listen: 192.0.2.70:5060  # UDP and TCP; one address, not 0.0.0.0
+  max_message_bytes: 65535 # 1-65535
+  max_tcp_connections: 1000
+  tcp_idle_timeout: 300s
+  tcp_connect_timeout: 3s
+  tcp_write_timeout: 5s
+  tcp_queue: 100           # messages waiting on one connection
+  trace: false             # true logs whole messages: they hold phone numbers
+
+# The outside interface, toward the peers. Another address, or the same address with
+# another port. The IBCF is a B2BUA: nothing of our network's signalling (Via, Route,
+# Record-Route, Contact, Call-ID) reaches a peer, and with rtpengine no media address.
+outside:
+  listen: 203.0.113.70:5060
+
+transactions:
+  max: 100000
+  # TS 24.229 table 7.7.1, the column for IM CN subsystem elements.
+  t1: 500ms
+  t2: 4s
+  t4: 5s
+  timer_d: 33s             # more than 32s
+  timer_c: 181s            # more than 3 minutes (not used by the IBCF)
+
+ims:
+  host: ibcf.ims.example.net  # our name inside, resolves to sip.listen; BGCFs name us with it
+  # Who inside may send us new requests, one by one or as ranges in CIDR notation: the
+  # BGCFs. Anything else gets 403. Requests inside a call come from anywhere inside.
+  trusted: ["192.0.2.30"]
+  dns_server: 192.0.2.53:53   # for URIs given by name
+  dns_timeout: 2s
+
+# Calls from peers (TS 24.229 5.10.3.2): to the first I-CSCF that answers, in order.
+inbound:
+  icscf: ["sip:icscf.ims.example.net;lr"]   # SIP URIs with lr, 1-10
+  # Emergency calls (urn:service:sos...) from peers with emergency: true; may be empty
+  # when no peer has it. Others' emergency calls get 403.
+  ecscf: []
+  # An I-CSCF that has sent no response at all by then (not even 100 Trying) is given up
+  # and the next tried; so are 408, 500, 503 and 504 answers and transport errors.
+  # Less than 64 x transactions.t1.
+  target_timeout: 4s
+
+# The networks we interconnect with (TS 23.228 4.14). A request from one of a peer's
+# addresses comes from that peer; anything from elsewhere on the outside gets 403. Calls
+# to a peer: a BGCF sends them with Route: <this IBCF>, <the peer's uri;lr>.
+peers:
+  - name: carrier1
+    addresses: ["203.0.113.10"]      # addresses or CIDR ranges it sends from
+    uri: "sip:203.0.113.10:5060"     # where requests to it go: a sip: URI of a host
+    # Trusted: inside our trust domain (TS 24.229 4.4, by agreement). false: identities,
+    # charging and other network information are removed both ways at the border, and
+    # privacy requests (Privacy: id, user) are carried out toward the peer.
+    trusted: false
+    # Whether it may send emergency calls to us (they go to inbound.ecscf). A carrier
+    # routes its own subscribers' emergency calls: false.
+    emergency: false
+    register: false     # registering to a peer is not built yet: must be false
+    # true: a tel: Request-URI is sent as sip:+number@<uri host>;user=phone (RFC 3261
+    # 19.1.6), for peers that take no tel URIs (most SIP trunks).
+    tel_to_sip: true
+    # Answers the peer's digest challenges (401/407). Leave out when it trusts our address.
+    # auth: {user: "trunk-user", password: "CHANGE-ME"}
+    remove_headers: []  # more header fields removed both ways, e.g. [User-Agent, Server]
+    codecs: []          # with rtpengine, codecs added to offers sent to this peer (transcoding)
+
+rtpengine:                 # media goes through rtpengine (the TrGW)
+  enabled: true
+  servers: ["192.0.2.60:2223"]  # its listen-ng address; with several, the first that works takes the call
+  timeout: 1s              # wait this long for a server
+  retransmit: 250ms        # send a command again after this time
+  ping_interval: 10s       # look this often whether a server works
+  # Codecs added to the end of offers sent inside. A call is transcoded only when the
+  # answer has none of the codecs first offered (TS 24.229 6.7.1.3, annex T.2).
+  # The control port has no login: let only this IBCF reach it.
+  codecs: []
+
+api:
+  listen: 127.0.0.1:8085   # there is no login; 0.0.0.0 lets anyone on the network read it
+  read_timeout: 10s
+  idle_timeout: 60s

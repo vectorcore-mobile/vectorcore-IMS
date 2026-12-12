@@ -141,11 +141,12 @@ func (c core) ACK(src transport.Source, m *sip.Message) {
 	}
 }
 
-// Close ends every call here, without signalling: for a program that is
-// stopping. Release first for an orderly end.
+// Close ends every call here, without signalling, and waits until each has
+// run its end path: for a program that is stopping.
 func (e *Engine) Close() {
 	for _, c := range e.Calls() {
 		c.post(func() { c.end("shutdown") })
+		<-c.done
 	}
 }
 
@@ -301,6 +302,7 @@ type Call struct {
 	// Data is the role's state (Decision.Data).
 	Data any
 
+	id        string
 	mu        sync.Mutex // for the fields read by Info
 	started   time.Time
 	answered  time.Time
@@ -340,6 +342,7 @@ type Call struct {
 
 // Info is a snapshot for the API.
 type Info struct {
+	ID                string // made here, unique among the calls
 	Started, Answered time.Time
 	ASide, BSide      string
 	From, To, CallID  string // as on the A leg
@@ -350,7 +353,7 @@ type Info struct {
 func (c *Call) Info() Info {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	i := Info{Started: c.started, Answered: c.answered, From: c.aFrom, To: c.aTo, CallID: c.aCallID, Confirmed: c.confirmed != nil}
+	i := Info{ID: c.id, Started: c.started, Answered: c.answered, From: c.aFrom, To: c.aTo, CallID: c.aCallID, Confirmed: c.confirmed != nil}
 	if c.aSide != nil {
 		i.ASide = c.aSide.Name
 	}
@@ -367,7 +370,7 @@ func (c *Call) Release(why string) { c.post(func() { c.release(why) }) }
 func (e *Engine) newCall(s *Side, tx *txn.Server, d Decision) *Call {
 	m := tx.Req
 	from, _ := sip.ParseNameAddr(m.Get("From"))
-	c := &Call{e: e, ev: make(chan func(), 64), done: make(chan struct{}), Data: d.Data, started: time.Now(),
+	c := &Call{e: e, id: sip.NewTag(), ev: make(chan func(), 64), done: make(chan struct{}), Data: d.Data, started: time.Now(),
 		aSide: s, bSide: d.Side, aFrom: m.Get("From"), aTo: m.Get("To"), aCallID: m.Get("Call-ID"),
 		tx: tx, d: d, reliable: map[uint32]*retransmitter{}, acks: map[*Leg]*ackWait{}, sentAck: map[*Leg][]byte{},
 		inviting: map[*pair]bool{}, pendings: map[*pending]struct{}{}}

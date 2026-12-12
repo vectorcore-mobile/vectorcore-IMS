@@ -101,7 +101,7 @@ type RTPEngineStatus struct {
 
 // Status describes the running process. Role tells the web UI which pages to show.
 type Status struct {
-	Role          string      `json:"role" enum:"pcscf,icscf,scscf,ecscf,bgcf"`
+	Role          string      `json:"role" enum:"pcscf,icscf,scscf,ecscf,bgcf,ibcf"`
 	Version       string      `json:"version"`
 	BuildDate     string      `json:"build_date"`
 	StartedAt     time.Time   `json:"started_at"`

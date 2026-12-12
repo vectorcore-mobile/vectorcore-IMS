@@ -11,6 +11,7 @@ build: web
 	go build -ldflags "$(LDFLAGS)" -o bin/ecscf ./cmd/ecscf
 	go build -ldflags "$(LDFLAGS)" -o bin/lrf ./cmd/lrf
 	go build -ldflags "$(LDFLAGS)" -o bin/bgcf ./cmd/bgcf
+	go build -ldflags "$(LDFLAGS)" -o bin/ibcf ./cmd/ibcf
 
 # Go types -> OpenAPI -> TypeScript types -> web/dist (committed).
 web:
@@ -19,6 +20,7 @@ web:
 	go run ./cmd/scscf -openapi > web/openapi-scscf.json
 	go run ./cmd/ecscf -openapi > web/openapi-ecscf.json
 	go run ./cmd/bgcf -openapi > web/openapi-bgcf.json
+	go run ./cmd/ibcf -openapi > web/openapi-ibcf.json
 	cd web && npm install --no-fund --no-audit && npm run types && npm run build
 
 test:
@@ -43,6 +45,7 @@ fuzz:
 	go test -run xxx -fuzz FuzzMatch -fuzztime 30s ./roles/ecscf
 	go test -run xxx -fuzz FuzzParseEmeLIA -fuzztime 30s ./roles/lrf
 	go test -run xxx -fuzz FuzzNumber -fuzztime 30s ./roles/bgcf
+	go test -run xxx -fuzz FuzzScreen -fuzztime 30s ./roles/ibcf
 	go test -run xxx -fuzz FuzzSave -fuzztime 30s ./internal/config
 	go test -run xxx -fuzz FuzzMerge -fuzztime 30s ./internal/sdp
 	go test -run xxx -fuzz FuzzDecode -fuzztime 30s ./internal/rtpengine

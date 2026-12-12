@@ -415,6 +415,20 @@ type CallInfo struct {
 // Release ends the call (§5.10.2.4, §5.10.3.4: BYE on both sides).
 func (c CallInfo) Release(why string) { c.call.Release(why) }
 
+// ErrNoCall: no call has that id.
+var ErrNoCall = errors.New("no such call")
+
+// Release ends the call with that id from here.
+func (x *IBCF) Release(id, why string) error {
+	for _, c := range x.Calls() {
+		if c.ID == id {
+			c.Release(why)
+			return nil
+		}
+	}
+	return ErrNoCall
+}
+
 // resolve finds the addresses of a SIP URI (RFC 3263).
 func (x *IBCF) resolve(uri string) []transport.Dest {
 	u, err := sip.ParseURI(uri)

@@ -7,6 +7,7 @@ import type { components as icscf } from "./icscf.gen";
 import type { components as scscf } from "./scscf.gen";
 import type { components as ecscf } from "./ecscf.gen";
 import type { components as bgcf } from "./bgcf.gen";
+import type { components as ibcf } from "./ibcf.gen";
 import { Settings } from "./settings";
 import {
   LiveLog,
@@ -37,12 +38,16 @@ type ECSCFStatus = ecscf["schemas"]["ECSCFStatus"];
 type ECSCFCall = ecscf["schemas"]["ECSCFCall"];
 type BGCFStatus = bgcf["schemas"]["BGCFStatus"];
 type BGCFTarget = bgcf["schemas"]["BGCFTarget"];
+type IBCFStatus = ibcf["schemas"]["IBCFStatus"];
+type IBCFTarget = ibcf["schemas"]["IBCFTarget"];
+type IBCFCall = ibcf["schemas"]["IBCFCall"];
 type AnyStatus =
-  | (Status & { role: Exclude<Status["role"], "icscf" | "scscf" | "ecscf" | "bgcf"> })
+  | (Status & { role: Exclude<Status["role"], "icscf" | "scscf" | "ecscf" | "bgcf" | "ibcf"> })
   | ICSCFStatus
   | SCSCFStatus
   | ECSCFStatus
-  | BGCFStatus;
+  | BGCFStatus
+  | IBCFStatus;
 type Phone = components["schemas"]["Phone"];
 type Call = components["schemas"]["Call"];
 type LogLine = components["schemas"]["LogLine"];
@@ -53,6 +58,7 @@ const roleNames: Record<Status["role"], string> = {
   scscf: "S-CSCF",
   ecscf: "E-CSCF",
   bgcf: "BGCF",
+  ibcf: "IBCF",
 };
 
 async function getStatus(): Promise<AnyStatus> {
@@ -415,6 +421,204 @@ function BGCFRoutes({ s }: { s: BGCFStatus }) {
               </tr>
             )),
           )}
+        </tbody>
+      </table>
+    </>
+  );
+}
+
+function IBCFOverview({ s, rates }: { s: IBCFStatus; rates: number[] }) {
+  const rows: [string, string | number][] = [
+    ["Version", s.version],
+    ["Started", new Date(s.started_at).toLocaleString()],
+    ["Inside address", s.sip_listen],
+    ["Outside address", s.outside_listen],
+    ["Requests received", s.requests],
+    ["Requests refused here", s.refused],
+    ["Calls in progress", s.calls],
+    ["rtpengine", s.rtpengine.enabled ? `on, ${s.rtpengine.calls} calls` : "off: media goes end to end"],
+    ["Inside UDP / TCP messages", `${s.sip.udp_messages} / ${s.sip.tcp_messages}`],
+    ["Outside UDP / TCP messages", `${s.outside.udp_messages} / ${s.outside.tcp_messages}`],
+    ["Messages refused (inside / outside)", `${s.sip.parse_errors} / ${s.outside.parse_errors}`],
+  ];
+  const pool: Neighbour[] = [...s.icscf, ...s.ecscf].map((t) => ({ name: t.uri, ...poolState(t) }));
+  for (const v of s.rtpengine.servers)
+    pool.push({ name: `rtpengine ${v.address}`, state: v.state, tone: v.state === "up" ? "ok" : v.state === "down" ? "bad" : "idle" });
+  const failed = [...s.icscf, ...s.ecscf].reduce((n, t) => n + t.failed, 0);
+  return (
+    <>
+      <PageHead title="IBCF overview" sub={`inside ${s.sip_listen} · outside ${s.outside_listen} · up ${since(s.started_at)}`} />
+      <div className="tiles">
+        <Tile label="Calls in progress" value={fmt(s.calls)} note={`${s.peers.length} peers`} />
+        <Tile label="Requests received" value={fmt(s.requests)} />
+        <Tile label="Refused here" value={fmt(s.refused)} tone={s.refused > 0 ? "warn" : undefined} note="unknown source, no peer..." />
+        <Tile label="Inside servers given up" value={fmt(failed)} tone={failed > 0 ? "bad" : undefined} note="next one tried" />
+      </div>
+      <Health rates={rates} neighbours={pool} empty="No I-CSCF configured (inbound.icscf)." />
+      <LiveLog />
+      <Rows rows={rows} />
+    </>
+  );
+}
+
+// A pool entry's state, from its counters: the IBCF does not probe them.
+function poolState(t: IBCFTarget): { state: string; tone: Tone } {
+  if (t.tried === 0) return { state: "not used yet", tone: "idle" };
+  if (t.last_failure_at && t.failed > 0) {
+    const ok = t.answered + t.rejected;
+    return { state: `given up ${since(t.last_failure_at)} ago`, tone: ok > 0 ? "warn" : "bad" };
+  }
+  return { state: "answering", tone: "ok" };
+}
+
+function IBCFPeers({ s }: { s: IBCFStatus }) {
+  const pool = (title: string, list: IBCFTarget[], empty: string) => (
+    <Panel title={title} wide>
+      {list.length === 0 ? (
+        <p>{empty}</p>
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th>Server</th>
+              <th>Tried</th>
+              <th>Answered (2xx)</th>
+              <th>Other answers</th>
+              <th>Given up</th>
+              <th>Last given up</th>
+            </tr>
+          </thead>
+          <tbody>
+            {list.map((t) => (
+              <tr key={t.uri}>
+                <td>{t.uri}</td>
+                <td>{fmt(t.tried)}</td>
+                <td>{fmt(t.answered)}</td>
+                <td>{fmt(t.rejected)}</td>
+                <td>{t.failed > 0 ? <Pill tone="bad">{fmt(t.failed)}</Pill> : 0}</td>
+                <td>{t.last_failure_at ? `${new Date(t.last_failure_at).toLocaleString()}: ${t.last_failure}` : ""}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </Panel>
+  );
+  return (
+    <>
+      <p>
+        A request from one of a peer's addresses is that peer's; anything else on the outside is refused with 403. Calls
+        to a peer come from a BGCF with the peer's URI under ours in the Route.
+      </p>
+      {s.peers.length === 0 ? (
+        <p>No peers configured (peers).</p>
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th>Peer</th>
+              <th>URI</th>
+              <th>Addresses</th>
+              <th>Trust</th>
+              <th>Calls in</th>
+              <th>Calls out</th>
+              <th>Active</th>
+              <th>Refused</th>
+              <th>Last refused</th>
+            </tr>
+          </thead>
+          <tbody>
+            {s.peers.map((p) => (
+              <tr key={p.name}>
+                <td>
+                  {p.name}
+                  {p.emergency && <> <Pill tone="warn">emergency</Pill></>}
+                  {p.auth && <> <Pill tone="idle">auth</Pill></>}
+                </td>
+                <td>{p.uri}</td>
+                <td>
+                  {p.addresses.map((a) => (
+                    <div key={a}>{a}</div>
+                  ))}
+                </td>
+                <td>{p.trusted ? <Pill tone="ok">trusted</Pill> : <Pill tone="idle">screened</Pill>}</td>
+                <td>{fmt(p.in)}</td>
+                <td>{fmt(p.out)}</td>
+                <td>{fmt(p.active)}</td>
+                <td>{p.refused > 0 ? <Pill tone="warn">{fmt(p.refused)}</Pill> : 0}</td>
+                <td>{p.last_refusal_at ? `${new Date(p.last_refusal_at).toLocaleString()}: ${p.last_refusal}` : ""}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {pool("Calls from peers go to (I-CSCFs, in order)", s.icscf, "None configured.")}
+      {pool("Emergency calls from peers go to (E-CSCFs, in order)", s.ecscf, "None configured: emergency calls from peers are refused.")}
+    </>
+  );
+}
+
+async function getIBCFCalls(): Promise<IBCFCall[]> {
+  const r = await fetch("/api/v1/calls");
+  if (!r.ok) throw new Error(`Server answered ${r.status}`);
+  return r.json();
+}
+
+function IBCFCalls() {
+  const { data, error, refetch } = useQuery({ queryKey: ["ibcfcalls"], queryFn: getIBCFCalls, refetchInterval: 2000 });
+  const [failed, setFailed] = useState("");
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const release = async (c: IBCFCall) => {
+    if (!window.confirm(`End the call from ${c.from}? Both sides get a BYE (or the caller 480 if not answered).`)) return;
+    try {
+      await releaseCall(c.id);
+      setFailed("");
+    } catch (e) {
+      setFailed(`Cannot release the call: ${(e as Error).message}`);
+    }
+    refetch();
+  };
+  if (error) return <p role="alert">Cannot read the calls: {error.message}</p>;
+  if (!data) return null;
+  if (data.length === 0) return <p>No calls.</p>;
+  return (
+    <>
+      <p>{data.length === 1 ? "1 call." : `${data.length} calls.`}</p>
+      {failed && <p role="alert">{failed}</p>}
+      <table>
+        <thead>
+          <tr>
+            <th>Peer</th>
+            <th>Direction</th>
+            <th>From</th>
+            <th>To</th>
+            <th>Started</th>
+            <th>Talk time</th>
+            <th>Call-ID</th>
+            <th>Release</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data.map((c) => (
+            <tr key={c.id}>
+              <td>{c.peer}</td>
+              <td>{c.from_peer ? "in from the peer" : "out to the peer"}</td>
+              <td>{c.from}</td>
+              <td>{c.to}</td>
+              <td>{new Date(c.started).toLocaleTimeString()}</td>
+              <td>{c.answered ? duration(now - Date.parse(c.answered)) : "ringing"}</td>
+              <td>
+                <code>{c.call_id}</code>
+              </td>
+              <td>
+                <button onClick={() => release(c)}>Release</button>
+              </td>
+            </tr>
+          ))}
         </tbody>
       </table>
     </>
@@ -955,6 +1159,12 @@ function App() {
           : []),
         ...(data.role === "ecscf" ? [{ to: "/calls", label: "Emergency calls" }] : []),
         ...(data.role === "bgcf" ? [{ to: "/routes", label: "Routes" }] : []),
+        ...(data.role === "ibcf"
+          ? [
+              { to: "/peers", label: "Peers" },
+              { to: "/calls", label: "Calls" },
+            ]
+          : []),
         { to: "/settings", label: "Settings" },
         { to: "/logs", label: "Logs" },
       ]
@@ -987,6 +1197,8 @@ function App() {
                 <ECSCFOverview s={data} rates={rates} />
               ) : data.role === "bgcf" ? (
                 <BGCFOverview s={data} rates={rates} />
+              ) : data.role === "ibcf" ? (
+                <IBCFOverview s={data} rates={rates} />
               ) : (
                 <Overview s={data} rates={rates} />
               )
@@ -1000,6 +1212,8 @@ function App() {
             <Route path="/calls" element={page("Emergency calls", <EmergencyCalls allowRelease={data.admin_release} />)} />
           )}
           {data.role === "bgcf" && <Route path="/routes" element={page("Routes", <BGCFRoutes s={data} />)} />}
+          {data.role === "ibcf" && <Route path="/peers" element={page("Peers", <IBCFPeers s={data} />)} />}
+          {data.role === "ibcf" && <Route path="/calls" element={page("Calls", <IBCFCalls />)} />}
           <Route path="/settings" element={page("Settings", <Settings />)} />
           <Route path="/logs" element={page("Logs", <Logs />)} />
           <Route path="*" element={<p>Page not found.</p>} />

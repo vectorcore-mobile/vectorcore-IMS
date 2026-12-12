@@ -50,6 +50,7 @@ type RouteConfig struct {
 type TargetConfig struct {
 	URI  string `yaml:"uri"`
 	BGCF bool   `yaml:"bgcf"`
+	IBCF string `yaml:"ibcf"`
 }
 
 // ApplyConfig puts the settings of a re-read file in use.
@@ -163,6 +164,11 @@ type Target struct {
 	// BGCF: the exit is a BGCF or "an entity that implements the additional
 	// routeing functionality", which keeps P-Served-User (§5.6.2).
 	BGCF bool
+	// IBCF, if set, is the SIP URI with lr of an IBCF of ours the request
+	// goes through to the exit (§5.6.2: "to an IBCF in its own network, if
+	// local policy requires IBCF capabilities towards another network"):
+	// Route: <IBCF>, <URI>.
+	IBCF string
 }
 
 // maxTargets bounds the exits of one route: each is tried in turn.
@@ -186,6 +192,7 @@ func (s Settings) Validate() error {
 		bad(len(r.Targets) == 0 || len(r.Targets) > maxTargets, fmt.Sprintf("routing.routes[%d] (%s) needs 1 to %d targets", i, r.Match, maxTargets))
 		for _, t := range r.Targets {
 			bad(!looseSIP(t.URI), fmt.Sprintf("routing.routes[%d]: target %q must be a sip: URI with lr and no header fields", i, t.URI))
+			bad(t.IBCF != "" && !looseSIP(t.IBCF), fmt.Sprintf("routing.routes[%d]: target %q: ibcf must be \"\" or a sip: URI with lr and no header fields", i, t.URI))
 		}
 	}
 	if err := s.Timers.Validate(); err != nil {

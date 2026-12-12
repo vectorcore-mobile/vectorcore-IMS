@@ -44,6 +44,7 @@ type BGCFRoute struct {
 type BGCFTarget struct {
 	URI           string     `json:"uri"`
 	BGCF          bool       `json:"bgcf" doc:"Another network's BGCF: P-Served-User is kept."`
+	IBCF          string     `json:"ibcf,omitempty" doc:"The IBCF of ours the exit is reached through."`
 	Tried         uint64     `json:"tried"`
 	Answered      uint64     `json:"answered" doc:"2xx responses."`
 	Rejected      uint64     `json:"rejected" doc:"Other final responses, passed back to the caller."`
@@ -77,7 +78,7 @@ func (p BGCF) status() BGCFStatus {
 		for _, r := range p.Core.Routes() {
 			br := BGCFRoute{Match: r.Match, Tried: r.Tried, Targets: []BGCFTarget{}}
 			for _, t := range r.Targets {
-				bt := BGCFTarget{URI: t.URI, BGCF: t.BGCF, Tried: t.Tried, Answered: t.Answered, Rejected: t.Rejected,
+				bt := BGCFTarget{URI: t.URI, BGCF: t.BGCF, IBCF: t.IBCF, Tried: t.Tried, Answered: t.Answered, Rejected: t.Rejected,
 					Failed: t.Failed, LastFailure: t.LastFailure}
 				if !t.LastFailureAt.IsZero() {
 					at := t.LastFailureAt

@@ -403,7 +403,7 @@ export interface components {
             /** Format: int64 */
             registrations: number;
             /** @enum {string} */
-            role: "pcscf" | "icscf" | "scscf" | "ecscf" | "bgcf";
+            role: "pcscf" | "icscf" | "scscf" | "ecscf" | "bgcf" | "ibcf";
             rtpengine: components["schemas"]["RTPEngineStatus"];
             rx: components["schemas"]["RxStatus"];
             sip: components["schemas"]["SIPCounters"];

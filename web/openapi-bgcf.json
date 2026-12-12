@@ -133,6 +133,10 @@
             "minimum": 0,
             "type": "integer"
           },
+          "ibcf": {
+            "description": "The IBCF of ours the exit is reached through.",
+            "type": "string"
+          },
           "last_failure": {
             "type": "string"
           },

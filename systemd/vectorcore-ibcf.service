@@ -1,0 +1,26 @@
+# Example unit for the IBCF. Install the binary as /opt/vectorcore/bin/ibcf and the
+# config as /opt/vectorcore/etc/ibcf.yaml. The service runs as root, so that the web UI's
+# Settings page can save the file and its backup (ibcf.yaml.bak) there.
+# `systemctl reload vectorcore-ibcf` re-reads the file.
+[Unit]
+Description=VectorCore IBCF
+Documentation=https://github.com/vectorcore-mobile/vectorcore-IMS
+# sip.listen and outside.listen are addresses: they must exist before we start.
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/opt/vectorcore/bin/ibcf -c /opt/vectorcore/etc/ibcf.yaml
+ExecReload=/bin/kill -HUP $MAINPID
+User=root
+# The IBCF needs no privilege (its ports are above 1024).
+AmbientCapabilities=
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+# For log.file: systemd makes /var/log/vectorcore (/var/log/vectorcore/ibcf.log).
+LogsDirectory=vectorcore
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

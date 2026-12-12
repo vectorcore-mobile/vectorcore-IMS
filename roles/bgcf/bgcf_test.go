@@ -45,7 +45,7 @@ func settings() Settings {
 		Trusted:       []netip.Prefix{netip.MustParsePrefix("198.51.100.5/32")},
 		TargetTimeout: 4 * time.Second,
 		Routes: []Route{
-			route(`^\+1675202`, Target{URI: "sip:198.51.100.80:5060;lr"}, Target{URI: "sip:198.51.100.81:5070;transport=tcp;lr"}),
+			route(`^\+1555202`, Target{URI: "sip:198.51.100.80:5060;lr"}, Target{URI: "sip:198.51.100.81:5070;transport=tcp;lr"}),
 			route(`^\+44`, Target{URI: "sip:198.51.100.90;lr", BGCF: true}),
 			route(`^\+1`, Target{URI: "sip:198.51.100.85;lr"}),
 		},
@@ -74,8 +74,8 @@ func request(t *testing.T, ruri, extra string) *proxy.Request {
 	m, err := sip.ParseDatagram([]byte("INVITE " + ruri + " SIP/2.0\r\n" +
 		"Via: SIP/2.0/UDP 198.51.100.5:5060;branch=z9hG4bK1\r\nMax-Forwards: 68\r\n" +
 		"Record-Route: <sip:scscf.ims.example.net;lr>\r\n" +
-		"From: <sip:+16752011111@ims.example.net>;tag=a\r\nTo: <" + ruri + ">\r\nCall-ID: c1\r\nCSeq: 1 INVITE\r\n" +
-		"P-Served-User: <sip:+16752011111@ims.example.net>;sescase=orig;regstate=reg\r\n" +
+		"From: <sip:+15552011111@ims.example.net>;tag=a\r\nTo: <" + ruri + ">\r\nCall-ID: c1\r\nCSeq: 1 INVITE\r\n" +
+		"P-Served-User: <sip:+15552011111@ims.example.net>;sescase=orig;regstate=reg\r\n" +
 		"P-Charging-Vector: icid-value=abc;orig-ioi=ims.example.net\r\n" +
 		extra + "Content-Length: 0\r\n\r\n"))
 	if err != nil {
@@ -106,14 +106,14 @@ func TestRoutes(t *testing.T) {
 		route             string   // top Route of the first hop
 		served            bool     // P-Served-User kept
 	}{
-		{"tel, two exits", "tel:+1-675-202-1234", "", []string{"udp 198.51.100.80:5060", "tcp 198.51.100.81:5070"}, "<sip:198.51.100.80:5060;lr>", false},
-		{"user=phone", "sip:+16752021234@ims.example.net;user=phone", "", []string{"udp 198.51.100.80:5060", "tcp 198.51.100.81:5070"}, "<sip:198.51.100.80:5060;lr>", false},
+		{"tel, two exits", "tel:+1-555-202-1234", "", []string{"udp 198.51.100.80:5060", "tcp 198.51.100.81:5070"}, "<sip:198.51.100.80:5060;lr>", false},
+		{"user=phone", "sip:+15552021234@ims.example.net;user=phone", "", []string{"udp 198.51.100.80:5060", "tcp 198.51.100.81:5070"}, "<sip:198.51.100.80:5060;lr>", false},
 		{"first match wins", "tel:+15551234567", "", []string{"udp 198.51.100.85:5060"}, "<sip:198.51.100.85;lr>", false},
 		{"another network's BGCF keeps P-Served-User", "tel:+442071234567", "", []string{"udp 198.51.100.90:5060"}, "<sip:198.51.100.90;lr>", true},
 		// RFC 4694 — the routing number of a ported number picks the route.
-		{"rn", "tel:+15551234567;npdi;rn=+1-675-202-0000", "", []string{"udp 198.51.100.80:5060", "tcp 198.51.100.81:5070"}, "<sip:198.51.100.80:5060;lr>", false},
-		{"rn in user=phone", "sip:+15551234567;npdi;rn=+16752020000@ims.example.net;user=phone", "", []string{"udp 198.51.100.80:5060", "tcp 198.51.100.81:5070"}, "<sip:198.51.100.80:5060;lr>", false},
-		{"local rn not used", "tel:+16752021234;rn=1234;rn-context=+1", "", []string{"udp 198.51.100.80:5060", "tcp 198.51.100.81:5070"}, "<sip:198.51.100.80:5060;lr>", false},
+		{"rn", "tel:+15551234567;npdi;rn=+1-555-202-0000", "", []string{"udp 198.51.100.80:5060", "tcp 198.51.100.81:5070"}, "<sip:198.51.100.80:5060;lr>", false},
+		{"rn in user=phone", "sip:+15551234567;npdi;rn=+15552020000@ims.example.net;user=phone", "", []string{"udp 198.51.100.80:5060", "tcp 198.51.100.81:5070"}, "<sip:198.51.100.80:5060;lr>", false},
+		{"local rn not used", "tel:+15552021234;rn=1234;rn-context=+1", "", []string{"udp 198.51.100.80:5060", "tcp 198.51.100.81:5070"}, "<sip:198.51.100.80:5060;lr>", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			b := newBGCF(t)
@@ -151,17 +151,17 @@ func TestRefused(t *testing.T) {
 		from              string
 		change            func(*Settings)
 	}{
-		{"untrusted", "tel:+16752021234", "", 403, "192.0.2.1:5060", nil},
+		{"untrusted", "tel:+15552021234", "", 403, "192.0.2.1:5060", nil},
 		{"no route", "tel:+33123456789", "", 404, "", nil},
 		{"not a number", "sip:alice@ims.example.net", "", 404, "", nil},
 		{"user=phone without user", "sip:ims.example.net;user=phone", "", 404, "", nil},
-		{"bad digits", "tel:+1675x202", "", 404, "", nil},
+		{"bad digits", "tel:+1555x202", "", 404, "", nil},
 		{"too long", "tel:+1234567890123456", "", 404, "", nil},
 		// TS 24.229 §5.6.2 — a local number does not leave our network.
-		{"local number refused", "tel:6752021234;phone-context=+1", "", 404, "", nil},
-		{"local user=phone refused", "sip:6752021234@ims.example.net;user=phone", "", 404, "", nil},
-		{"in dialog", "tel:+16752021234", "", 481, "", nil},
-		{"no exit address", "tel:+16752021234", "", 500, "", func(s *Settings) {
+		{"local number refused", "tel:5552021234;phone-context=+1", "", 404, "", nil},
+		{"local user=phone refused", "sip:5552021234@ims.example.net;user=phone", "", 404, "", nil},
+		{"in dialog", "tel:+15552021234", "", 481, "", nil},
+		{"no exit address", "tel:+15552021234", "", 500, "", func(s *Settings) {
 			s.Routes = []Route{route(`^\+1`, Target{URI: "sip:nowhere.example.net;lr"})}
 		}},
 	} {
@@ -173,7 +173,7 @@ func TestRefused(t *testing.T) {
 			b := newBGCF(t, change...)
 			req := request(t, c.ruri, c.extra)
 			if c.name == "in dialog" {
-				req.Msg.Set("To", "<tel:+16752021234>;tag=x")
+				req.Msg.Set("To", "<tel:+15552021234>;tag=x")
 			}
 			if c.from != "" {
 				req.Src.Remote = netip.MustParseAddrPort(c.from)
@@ -190,7 +190,7 @@ func TestRefused(t *testing.T) {
 
 func TestLocalNumbers(t *testing.T) {
 	b := newBGCF(t, func(s *Settings) { s.LocalNumbers = "sip:198.51.100.99;lr" })
-	req := request(t, "tel:6752021234;phone-context=+1", "")
+	req := request(t, "tel:5552021234;phone-context=+1", "")
 	d := b.Route(req)
 	if d.Reject != 0 || len(d.Hops) != 1 || d.Hops[0].Dest.Addr.String() != "198.51.100.99:5060" {
 		t.Fatalf("%+v", d)
@@ -206,7 +206,7 @@ func TestLocalNumbers(t *testing.T) {
 // Operator decision 2026-12-12: the next exit on 408, 500 and 504 (503 the
 // proxy always tries further); anything else goes back.
 func TestTryNext(t *testing.T) {
-	d := newBGCF(t).Route(request(t, "tel:+16752021234", ""))
+	d := newBGCF(t).Route(request(t, "tel:+15552021234", ""))
 	for code, want := range map[int]bool{408: true, 500: true, 504: true, 404: false, 486: false, 480: false, 403: false, 603: false, 302: false, 502: false} {
 		if d.TryNext(code) != want {
 			t.Errorf("%d", code)
@@ -220,7 +220,7 @@ func TestCounters(t *testing.T) {
 	ok := func(code int) *sip.Message { return &sip.Message{StatusCode: code} }
 
 	// First exit silent (given up by Wait), second answers 200.
-	req := request(t, "tel:+16752021234", "")
+	req := request(t, "tel:+15552021234", "")
 	d := b.Route(req)
 	sent(req, d.Hops[0])
 	sent(req, d.Hops[1])
@@ -318,8 +318,8 @@ func TestSettingsValidate(t *testing.T) {
 }
 
 func FuzzNumber(f *testing.F) {
-	for _, s := range []string{"tel:+1-675-202-1234", "tel:+15551234567;npdi;rn=+1-675-202-0000", "sip:+1555;rn=+1@h;user=phone",
-		"tel:6752021234;phone-context=+1", "tel:+", "tel:;rn=+1", "sip:a@b;user=phone"} {
+	for _, s := range []string{"tel:+1-555-202-1234", "tel:+15551234567;npdi;rn=+1-555-202-0000", "sip:+1555;rn=+1@h;user=phone",
+		"tel:5552021234;phone-context=+1", "tel:+", "tel:;rn=+1", "sip:a@b;user=phone"} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
@@ -336,4 +336,26 @@ func FuzzNumber(f *testing.F) {
 			t.Fatalf("%q: %+v", s, n)
 		}
 	})
+}
+
+// §5.6.2 — an exit through an IBCF of ours: the IBCF is the next hop, the
+// exit the Route entry under it.
+func TestThroughIBCF(t *testing.T) {
+	b := newBGCF(t, func(s *Settings) {
+		s.Routes = []Route{route(`^\+1`, Target{URI: "sip:198.51.100.80:5060;lr", IBCF: "sip:198.51.100.70;lr"})}
+	})
+	req := request(t, "tel:+15552021234", "Route: <sip:after.example.net;lr>\r\n")
+	d := b.Route(req)
+	if len(d.Hops) != 1 || d.Hops[0].Dest.Addr.String() != "198.51.100.70:5060" {
+		t.Fatalf("%+v", d)
+	}
+	r, _ := sent(req, d.Hops[0]).List("Route")
+	if strings.Join(r, ", ") != "<sip:198.51.100.70;lr>, <sip:198.51.100.80:5060;lr>, <sip:after.example.net;lr>" {
+		t.Errorf("Route %v", r)
+	}
+	s := settings()
+	s.Routes = []Route{route(`^\+1`, Target{URI: "sip:198.51.100.80;lr", IBCF: "sip:198.51.100.70"})}
+	if s.Validate() == nil {
+		t.Error("ibcf without lr accepted")
+	}
 }

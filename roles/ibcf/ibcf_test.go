@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"vectorcore-ims/internal/b2bua"
+	"vectorcore-ims/internal/config"
 	"vectorcore-ims/internal/resolve"
 	"vectorcore-ims/internal/rtpengine"
 	"vectorcore-ims/internal/sip"
@@ -562,6 +564,45 @@ func TestOfferAnswer(t *testing.T) {
 		r.carrier.expect("200 INVITE")
 		if got := r.rtp.took(); got != "answer" {
 			t.Errorf("200 to the re-INVITE: %s", got)
+		}
+	})
+}
+
+func TestLoadExample(t *testing.T) {
+	if err := config.CheckPaths(&Config{}, RestartPaths); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"../../config/ibcf.example.yaml", os.Getenv("LABCFG")} {
+		if p == "" {
+			continue
+		}
+		var c Config
+		if err := config.Load(p, &c); err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+		if p != os.Getenv("LABCFG") {
+			s, _ := c.Settings()
+			if len(s.Peers) != 1 || s.Peers[0].Trusted || !s.Peers[0].TelToSIP || len(s.ICSCF) != 1 || !s.Media {
+				t.Errorf("%+v", s)
+			}
+		}
+	}
+}
+
+// FuzzScreen: the border screening of any message, both ways, and the
+// tel-to-SIP mapping, never fail.
+func FuzzScreen(f *testing.F) {
+	f.Add([]byte(request("INVITE", "tel:+15551234;cpc=x", "10.0.0.30:5060", "Privacy: id;user\n"+insideHeaders, sdpIn)))
+	f.Add([]byte("SIP/2.0 200 OK\r\nVia: SIP/2.0/UDP h\r\nFrom: <sip:a@b;iotl=x>;tag=1\r\nTo: x\r\nReason: q\r\n\r\n"))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		m, err := sip.ParseDatagram(b)
+		if err != nil {
+			return
+		}
+		screenOut(m.Clone())
+		screenIn(m.Clone())
+		if m.IsRequest() {
+			_ = telToSIP(m.RequestURI, "sip:[2001:db8::1]:5070")
 		}
 	})
 }
