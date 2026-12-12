@@ -30,12 +30,14 @@ func TestMerge(t *testing.T) {
 			"v=0\r\nc=IN IP4 198.18.9.9\r\nm=video 2 RTP/AVP 99\r\nm=video 4 RTP/AVP 99\r\nc=IN IP4 198.18.9.8\r\n"},
 		"mux refused": {"v=0\r\nc=IN IP4 198.18.1.1\r\nm=audio 1 RTP/AVP 0\r\na=rtcp-mux\r\n", "v=0\r\nm=audio 2 RTP/AVP 0\r\nc=IN IP4 198.18.9.9\r\na=rtcp:3\r\n",
 			"v=0\r\nc=IN IP4 198.18.9.9\r\nm=audio 2 RTP/AVP 0\r\na=rtcp:3\r\n"},
-		"encrypted":   {rep("RTP/AVP", "RTP/SAVP").Replace(answerEVS), rep("RTP/AVP", "RTP/SAVP").Replace(relayedEVS), rep("RTP/AVP", "RTP/SAVP").Replace(relayedEVS)},
-		"other count": {answerEVS + video, relayedEVS, ""},
-		"other type":  {answerEVS, rep("m=audio", "m=video").Replace(relayedEVS), ""},
-		"other proto": {answerEVS, rep("RTP/AVP", "RTP/AVPF").Replace(relayedEVS), ""},
-		"no address":  {answerEVS, rep("c=IN IP4 198.18.9.9\r\n", "").Replace(relayedEVS), ""},
-		"unreadable":  {answerEVS, "x", ""},
+		"encrypted":          {rep("RTP/AVP", "RTP/SAVP").Replace(answerEVS), rep("RTP/AVP", "RTP/SAVP").Replace(relayedEVS), rep("RTP/AVP", "RTP/SAVP").Replace(relayedEVS)},
+		"keys added (OSRTP)": {answerEVS, relayedEVS + "a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:k\r\n", relayedEVS + "a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:k\r\n"},
+		"keys ended":         {answerEVS + "a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:k\r\n", relayedEVS, relayedEVS},
+		"other count":        {answerEVS + video, relayedEVS, ""},
+		"other type":         {answerEVS, rep("m=audio", "m=video").Replace(relayedEVS), ""},
+		"other proto":        {answerEVS, rep("RTP/AVP", "RTP/AVPF").Replace(relayedEVS), ""},
+		"no address":         {answerEVS, rep("c=IN IP4 198.18.9.9\r\n", "").Replace(relayedEVS), ""},
+		"unreadable":         {answerEVS, "x", ""},
 	} {
 		got, err := Merge([]byte(c[0]), []byte(c[1]), nil)
 		if string(got) != c[2] || (err != nil) != (c[2] == "") {

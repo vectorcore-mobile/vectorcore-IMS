@@ -69,6 +69,7 @@ type PeerConfig struct {
 	} `yaml:"auth"`
 	Remove []string `yaml:"remove_headers"`
 	Codecs []string `yaml:"codecs"`
+	SRTP   string   `yaml:"srtp"`
 }
 
 // ApplyConfig puts the settings of a re-read file in use.
@@ -101,7 +102,7 @@ func (c *Config) Settings() (Settings, error) {
 	}
 	s.ICSCF, s.ECSCF = c.Inbound.ICSCF, c.Inbound.ECSCF
 	for i, p := range c.Peers {
-		peer := Peer{Name: p.Name, URI: p.URI, Remove: p.Remove, Codecs: p.Codecs}
+		peer := Peer{Name: p.Name, URI: p.URI, Remove: p.Remove, Codecs: p.Codecs, SRTP: SRTPMode(p.SRTP)}
 		where := fmt.Sprintf("peers[%d] (%s)", i, p.Name)
 		for _, v := range p.Addresses {
 			a, err := config.ParsePrefix(v)
@@ -234,7 +235,18 @@ type Peer struct {
 	Auth     *Credentials // answers the peer's digest challenges
 	Remove   []string     // header fields removed in both directions
 	Codecs   []string     // codecs added to offers sent to the peer
+	SRTP     SRTPMode     // encrypted media toward the peer (media.go)
 }
+
+// SRTPMode is how a peer's media is encrypted.
+type SRTPMode string
+
+// The SRTP modes; see media.go.
+const (
+	SRTPPass      SRTPMode = "pass"      // as each side offers; SRTP crosses unchanged
+	SRTPTerminate SRTPMode = "terminate" // always SRTP toward the peer, plain RTP inside
+	SRTPOpportune SRTPMode = "osrtp"     // SRTP toward the peer when it takes it (RFC 8643)
+)
 
 // Credentials answer a peer's challenges (RFC 3261 §22.2).
 type Credentials struct{ User, Password string }
@@ -275,6 +287,13 @@ func (s Settings) Validate() error {
 			bad(ownHeader(h), where+": remove_headers cannot name "+h+": it is built here")
 		}
 		bad(len(p.Codecs) > 0 && !s.Media, where+": codecs need rtpengine")
+		switch p.SRTP {
+		case SRTPPass:
+		case SRTPTerminate, SRTPOpportune:
+			bad(!s.Media, where+": srtp "+string(p.SRTP)+" needs rtpengine")
+		default:
+			bad(true, where+": srtp must be pass, terminate or osrtp")
+		}
 	}
 	bad(len(s.Codecs) > 0 && !s.Media, "rtpengine.codecs need rtpengine")
 	if err := s.Timers.Validate(); err != nil {

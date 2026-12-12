@@ -12,7 +12,8 @@ var ErrMerge = errors.New("sdp: descriptions do not fit together")
 // media server made from orig: addresses, ports, RTCP and no ICE. Codecs and all
 // else stay as in orig, unless codecs says otherwise for a media; nil means Keep.
 // Where the server ends encryption, relayed is returned, as the keys in it are
-// the server's.
+// the server's: an SRTP profile on either side, or SDES keys (RFC 4568
+// "a=crypto") with a plain profile, as in an opportunistic offer (RFC 8643).
 func Merge(orig, relayed []byte, codecs func(media int) Codecs) ([]byte, error) {
 	from, err := Parse(orig)
 	if err != nil {
@@ -24,6 +25,14 @@ func Merge(orig, relayed []byte, codecs func(media int) Codecs) ([]byte, error) 
 	}
 	if len(from) != len(to) {
 		return nil, ErrMerge // RFC 3264 §6 — lines are never added or removed
+	}
+	if hasKeys(orig) || hasKeys(relayed) {
+		for i := range to {
+			if to[i].Type != from[i].Type {
+				return nil, ErrMerge
+			}
+		}
+		return relayed, nil
 	}
 	// The session's "c=" gets the address of the first media in use.
 	session := ""
@@ -175,6 +184,16 @@ func isICE(v string) bool {
 	switch name {
 	case "candidate", "remote-candidates", "ice-lite", "ice-mismatch", "ice-ufrag", "ice-pwd", "ice-pacing", "ice-options", "end-of-candidates":
 		return true
+	}
+	return false
+}
+
+// hasKeys reports whether a description holds SDES keys (RFC 4568 §9.1).
+func hasKeys(b []byte) bool {
+	for _, l := range lines(b) {
+		if strings.HasPrefix(l, "a=crypto:") {
+			return true
+		}
 	}
 	return false
 }

@@ -245,8 +245,32 @@ type Media struct {
 	From, To string
 	// Trans names the SIP transaction. The same description seen again in it is
 	// a repeat and gets the same result, without asking the server.
-	Trans string
-	SDP   []byte
+	Trans  string
+	SDP    []byte
+	Crypto Crypto
+}
+
+// Crypto are the SRTP options of one description: ng protocol keys
+// "transport-protocol", "SDES", "DTLS" and "OSRTP"
+// (ref: rtpengine docs/ng_control_protocol.md, informational).
+type Crypto struct {
+	// Protocol replaces the transport protocol toward the receiver, e.g.
+	// "RTP/SAVP" (the server encrypts toward it) or "RTP/AVP" (decrypts).
+	// "" keeps the one received.
+	Protocol string
+	// SDESOnly offers no DTLS-SRTP.
+	SDESOnly bool
+	// NoNewSuites adds no crypto suites to those received: with the same
+	// suite chosen on both sides, the server passes the packets unchanged.
+	NoNewSuites bool
+	// NoSDES offers no SDES toward the receiver.
+	NoSDES bool
+	// NoSuites are crypto suites neither offered nor taken, e.g.
+	// "NULL_HMAC_SHA1_80".
+	NoSuites []string
+	// OSRTP options (RFC 8643): "offer" makes a plain offer an
+	// opportunistic one; "accept" takes a plain answer to one.
+	OSRTP []string
 }
 
 // Transcode asks for codecs to be added to an offer.
@@ -290,6 +314,29 @@ func (t *Turn) dict(command string, sdp []byte) dict {
 		"replace": []string{"origin"}, "ICE": "remove"}
 	if t.m.To != "" {
 		d["to-tag"] = t.m.To
+	}
+	c := t.m.Crypto
+	if c.Protocol != "" {
+		d["transport-protocol"] = c.Protocol
+	}
+	if c.SDESOnly {
+		d["DTLS"] = "off"
+	}
+	var sdes []string
+	if c.NoSDES {
+		sdes = append(sdes, "off")
+	}
+	if c.NoNewSuites {
+		sdes = append(sdes, "nonew")
+	}
+	for _, n := range c.NoSuites {
+		sdes = append(sdes, "no-"+n)
+	}
+	if len(sdes) > 0 {
+		d["SDES"] = sdes
+	}
+	if len(c.OSRTP) > 0 {
+		d["OSRTP"] = c.OSRTP
 	}
 	return d
 }
@@ -335,7 +382,7 @@ func (x *Call) Change(m Media) ([]byte, error) {
 func (x *Call) Do(m Media, f func(*Turn) ([]byte, error)) ([]byte, error) {
 	x.lock <- struct{}{}
 	defer func() { <-x.lock }()
-	key := sha256.Sum256(fmt.Appendf(nil, "%t %q %q %q %q", m.Answer, m.From, m.To, m.Trans, m.SDP))
+	key := sha256.Sum256(fmt.Appendf(nil, "%t %q %q %q %q %+v", m.Answer, m.From, m.To, m.Trans, m.SDP, m.Crypto))
 	for _, seen := range []map[[32]byte][]byte{x.cur, x.old} {
 		if out, ok := seen[key]; ok {
 			return out, nil

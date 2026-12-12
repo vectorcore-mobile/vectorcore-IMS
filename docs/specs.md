@@ -47,7 +47,8 @@ IBCF (2026-12-12): TS 23.228 §4.14; TS 24.229 §4.4 (trust domain), §5.10.1, �
 4, 9, §5.10.3.3 steps 5, 6, §5.10.3.4), §5.10.4, §5.10.5 (IMS-ALG as B2BUA), §5.10.6.2 (screening),
 §5.10.8 (privacy), §5.10.10, §6.7.1.3 and annex T.2 (transcoding), §6.7.2 (media); RFC 3261 §12-15,
 §19.1.6, §22.2; RFC 3262, 3263, 3264 §4, 3311 §5, 3323 §4.1.1.3, 3325 §5-7, 4028, 5031, 7315,
-8760 (SHA-256 digest) (`internal/b2bua`, `roles/ibcf`, `roles/imsalg`).
+8760 (SHA-256 digest); SRTP per peer: TS 24.229 §4.2B.2, TS 33.210 §4.4 (NDS/IP not for the user
+plane), RFC 3711, RFC 4568 §6.2.3, RFC 8643 (`internal/b2bua`, `roles/ibcf`, `roles/imsalg`).
 
 LRF (lab, 2026-12-12): TS 24.229 §5.11.3 (E-CSCF), §5.12.1, §5.12.2 items 1-3 and 6 b) (location by
 value); TS 23.167 §6.2.3; RFC 4119, RFC 4479, RFC 5491 §3.4, §5.2.3 (PIDF-LO); RFC 6442 §4.1

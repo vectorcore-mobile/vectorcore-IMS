@@ -75,6 +75,12 @@ peers:
     # auth: {user: "trunk-user", password: "CHANGE-ME"}
     remove_headers: []  # more header fields removed both ways, e.g. [User-Agent, Server]
     codecs: []          # with rtpengine, codecs added to offers sent to this peer (transcoding)
+    # Encrypted media (SRTP, SDES keys) toward this peer:
+    #   pass       as each side offers; SRTP from end to end crosses unchanged (TS 24.229 4.2B.2)
+    #   terminate  always SRTP toward the peer, plain RTP inside; plain offers from it get 488
+    #   osrtp      SRTP toward the peer if it takes it (RFC 8643), plain RTP inside
+    # terminate and osrtp need rtpengine; they are local policy, not a 3GPP procedure.
+    srtp: pass
 
 rtpengine:                 # media goes through rtpengine (the TrGW)
   enabled: true

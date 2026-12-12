@@ -221,7 +221,7 @@ func (x *IBCF) exit(set *Settings, r *b2bua.Incoming) b2bua.Decision {
 	}
 	x.count(p.Name, func(s *PeerStats) { s.Out++; s.Active++ })
 	return b2bua.Decision{Side: x.outside, Targets: []b2bua.Target{target},
-		Data: &call{peer: p.Name, media: newMedia(x.rtp)}}
+		Data: &call{peer: p.Name, media: newMedia(x.rtp, p.SRTP, false)}}
 }
 
 // entry is §5.10.3.2: a request from a peer into our network.
@@ -261,7 +261,7 @@ func (x *IBCF) entry(set *Settings, r *b2bua.Incoming) b2bua.Decision {
 	}
 	x.count(p.Name, func(s *PeerStats) { s.In++; s.Active++ })
 	x.log.Debug("call from a peer", "peer", p.Name, "to", what)
-	return b2bua.Decision{Side: x.inside, Targets: targets, Data: &call{peer: p.Name, in: true, media: newMedia(x.rtp)},
+	return b2bua.Decision{Side: x.inside, Targets: targets, Data: &call{peer: p.Name, in: true, media: newMedia(x.rtp, p.SRTP, true)},
 		// As the BGCF's exits: 408, 500, 504 (and 503, always) try the next.
 		TryNext: func(code int) bool { return code == 408 || code == 500 || code == 504 },
 		Tried:   func(i, code int) { x.tried(pool[i], code) }}
@@ -302,7 +302,7 @@ func (x *IBCF) Relay(c *b2bua.Call, in, out *sip.Message, toward *b2bua.Leg) int
 		if err := st.media.relay(in, out, toward, all); err != nil {
 			x.log.Error("media not handled", "peer", p.Name, "err", err)
 			if out.IsRequest() {
-				if errors.Is(err, errMultipart) {
+				if notAcceptable(err) {
 					return 488
 				}
 				return 500 // RFC 3261 §21.5.1

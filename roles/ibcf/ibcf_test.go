@@ -18,6 +18,7 @@ import (
 	"vectorcore-ims/internal/config"
 	"vectorcore-ims/internal/resolve"
 	"vectorcore-ims/internal/rtpengine"
+	"vectorcore-ims/internal/sdp"
 	"vectorcore-ims/internal/sip"
 	"vectorcore-ims/internal/transport"
 	"vectorcore-ims/internal/txn"
@@ -150,6 +151,7 @@ func (u *ua) reply(to netip.AddrPort, req *sip.Message, code int, extra, body st
 type engine struct {
 	mu       sync.Mutex
 	commands []string
+	raw      []string // the commands as sent
 }
 
 var cmdRE = regexp.MustCompile(`7:command\d+:(offer|answer|delete|ping)`)
@@ -163,6 +165,7 @@ func (e *engine) Exchange(_ context.Context, _ netip.AddrPort, b []byte) ([]byte
 	}
 	e.mu.Lock()
 	e.commands = append(e.commands, cmd)
+	e.raw = append(e.raw, s)
 	e.mu.Unlock()
 	if cmd == "delete" {
 		return []byte("d6:result2:oke"), nil
@@ -212,9 +215,9 @@ func settings() Settings {
 		ECSCF:   []string{"sip:10.0.0.50:5060;transport=tcp;lr"}, TargetTimeout: 2 * time.Second,
 		Peers: []Peer{
 			{Name: "carrier", Addresses: []netip.Prefix{netip.MustParsePrefix("10.0.0.20/32")},
-				URI: "sip:10.0.0.20:5060;transport=tcp", TelToSIP: true, Remove: []string{"X-Secret"}},
+				URI: "sip:10.0.0.20:5060;transport=tcp", TelToSIP: true, Remove: []string{"X-Secret"}, SRTP: SRTPPass},
 			{Name: "enterprise", Addresses: []netip.Prefix{netip.MustParsePrefix("10.0.0.21/32")},
-				URI: "sip:10.0.0.21:5060;transport=tcp", Emergency: true, Trusted: true},
+				URI: "sip:10.0.0.21:5060;transport=tcp", Emergency: true, Trusted: true, SRTP: SRTPPass},
 		},
 		Media: true, Timers: timers, DNSTimeout: time.Second}
 }
@@ -512,6 +515,8 @@ func TestSettingsValidate(t *testing.T) {
 		"remove our header":  func(s *Settings) { s.Peers[0].Remove = []string{"Via"} },
 		"codecs, no media":   func(s *Settings) { s.Media = false; s.Peers[0].Codecs = []string{"PCMU"} },
 		"auth, no password":  func(s *Settings) { s.Peers[0].Auth = &Credentials{User: "u"} },
+		"no srtp mode":       func(s *Settings) { s.Peers[0].SRTP = "" },
+		"srtp, no media":     func(s *Settings) { s.Media = false; s.Peers[0].SRTP = SRTPTerminate },
 		"timeout too long":   func(s *Settings) { s.TargetTimeout = 64 * s.Timers.T1 },
 	} {
 		s := settings()
@@ -565,6 +570,70 @@ func TestOfferAnswer(t *testing.T) {
 		if got := r.rtp.took(); got != "answer" {
 			t.Errorf("200 to the re-INVITE: %s", got)
 		}
+	})
+}
+
+// The SRTP options for each mode, direction and offer (media.go).
+func TestCrypto(t *testing.T) {
+	plain := []sdp.Media{{Port: 4000, Proto: "RTP/AVP"}}
+	fb := []sdp.Media{{Port: 4000, Proto: "RTP/AVPF"}}
+	srtp := []sdp.Media{{Port: 4000, Proto: "RTP/SAVP", Lines: []string{"a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:x"}}}
+	null := []sdp.Media{{Port: 4000, Proto: "RTP/SAVP", Lines: []string{"a=crypto:1 NULL_HMAC_SHA1_80 inline:x"}}}
+	tls := []sdp.Media{{Port: 4000, Proto: "UDP/TLS/RTP/SAVP"}}
+	for _, c := range []struct {
+		mode           SRTPMode
+		list           []sdp.Media
+		answer, toPeer bool
+		want           string // rtpengine.Crypto, or the error
+	}{
+		{SRTPPass, plain, false, true, "{Protocol: SDESOnly:true NoNewSuites:true NoSDES:false NoSuites:[] OSRTP:[]}"},
+		{SRTPPass, srtp, false, false, "{Protocol: SDESOnly:true NoNewSuites:true NoSDES:false NoSuites:[] OSRTP:[]}"},
+		{SRTPPass, plain, true, true, "{Protocol: SDESOnly:true NoNewSuites:false NoSDES:false NoSuites:[] OSRTP:[]}"},
+		{SRTPTerminate, plain, false, true, "{Protocol:RTP/SAVP SDESOnly:true NoNewSuites:false NoSDES:false NoSuites:[NULL_HMAC_SHA1_80 NULL_HMAC_SHA1_32] OSRTP:[]}"},
+		{SRTPTerminate, fb, false, true, "{Protocol:RTP/SAVPF SDESOnly:true NoNewSuites:false NoSDES:false NoSuites:[NULL_HMAC_SHA1_80 NULL_HMAC_SHA1_32] OSRTP:[]}"},
+		{SRTPTerminate, srtp, false, false, "{Protocol:RTP/AVP SDESOnly:true NoNewSuites:false NoSDES:false NoSuites:[NULL_HMAC_SHA1_80 NULL_HMAC_SHA1_32] OSRTP:[]}"},
+		{SRTPTerminate, plain, false, false, errPlain.Error()},
+		{SRTPTerminate, plain, true, false, "{Protocol: SDESOnly:true NoNewSuites:false NoSDES:false NoSuites:[NULL_HMAC_SHA1_80 NULL_HMAC_SHA1_32] OSRTP:[]}"},
+		{SRTPOpportune, plain, false, true, "{Protocol: SDESOnly:true NoNewSuites:false NoSDES:false NoSuites:[NULL_HMAC_SHA1_80 NULL_HMAC_SHA1_32] OSRTP:[offer]}"},
+		{SRTPOpportune, srtp, false, true, "{Protocol: SDESOnly:true NoNewSuites:true NoSDES:false NoSuites:[NULL_HMAC_SHA1_80 NULL_HMAC_SHA1_32] OSRTP:[]}"},
+		{SRTPOpportune, srtp, false, false, "{Protocol:RTP/AVP SDESOnly:true NoNewSuites:false NoSDES:false NoSuites:[NULL_HMAC_SHA1_80 NULL_HMAC_SHA1_32] OSRTP:[]}"},
+		{SRTPOpportune, plain, false, false, "{Protocol: SDESOnly:true NoNewSuites:false NoSDES:true NoSuites:[NULL_HMAC_SHA1_80 NULL_HMAC_SHA1_32] OSRTP:[]}"},
+		{SRTPOpportune, plain, true, true, "{Protocol: SDESOnly:true NoNewSuites:false NoSDES:false NoSuites:[NULL_HMAC_SHA1_80 NULL_HMAC_SHA1_32] OSRTP:[accept]}"},
+		{SRTPOpportune, plain, true, false, "{Protocol: SDESOnly:true NoNewSuites:false NoSDES:false NoSuites:[NULL_HMAC_SHA1_80 NULL_HMAC_SHA1_32] OSRTP:[]}"},
+		{SRTPPass, tls, false, true, errDTLS.Error()},
+		{SRTPTerminate, null, false, false, errPlain.Error()},
+	} {
+		md := &media{srtp: c.mode}
+		got, err := md.crypto(c.list, c.answer, c.toPeer)
+		s := fmt.Sprintf("%+v", got)
+		if err != nil {
+			s = err.Error()
+		}
+		if s != c.want {
+			t.Errorf("%s %s answer=%t toPeer=%t: %s, want %s", c.mode, c.list[0].Proto, c.answer, c.toPeer, s, c.want)
+		}
+	}
+}
+
+// A terminate peer: our plain offer goes to it as SRTP; its plain offer gets 488.
+func TestSRTPTerminate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		set := settings()
+		set.Peers[0].SRTP = SRTPTerminate
+		r := newRig(t, set)
+		defer r.e.Close()
+		send(r.bgcf, inAddr, request("INVITE", "tel:+15551234", "10.0.0.30:5060",
+			"Route: <sip:ibcf.ims.example;lr>, <sip:10.0.0.20:5060;transport=tcp;lr>\n", sdpIn))
+		r.carrier.expect("INVITE")
+		r.rtp.mu.Lock()
+		offer := r.rtp.raw[len(r.rtp.raw)-1]
+		r.rtp.mu.Unlock()
+		if !strings.Contains(offer, "18:transport-protocol8:RTP/SAVP") || !strings.Contains(offer, "4:DTLS3:off") {
+			t.Errorf("offer toward the peer: %s", offer)
+		}
+		send(r.carrier, outAddr, request("INVITE", "sip:+15550001@10.0.0.2", "10.0.0.20:5060", "", sdpOut))
+		r.carrier.expect("488 INVITE")
+		r.icscf1.none()
 	})
 }
 

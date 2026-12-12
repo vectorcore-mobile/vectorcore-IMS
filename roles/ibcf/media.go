@@ -19,25 +19,55 @@ import (
 // OPEN: rtpengine with separate inside and outside interfaces needs the ng
 // "direction" option; it is not sent, so one interface serves both sides
 // (enough where both are on one network, as in the lab).
-// OPEN: encrypted media (an SAVP profile) is left out of the server, as at the
-// P-CSCF (operator decision 2026-12-05 there); here that shows each side the
-// other's media address. Not decided for the IBCF.
+//
+// Encrypted media (SRTP), per peer (operator decision 2026-12-12), SDES keys
+// only (RFC 4568); every call's media goes through the server, so neither
+// side sees the other's media address:
+//   - pass: what each side offers goes on. End-to-end SRTP (TS 24.229
+//     §4.2B.2: network entities "not applicable") crosses unchanged: no
+//     suites are added, so with the same suite on both sides the server
+//     passes the packets as they are.
+//   - terminate: always SRTP toward the peer, plain RTP inside; a peer's
+//     offer without SRTP is refused (488).
+//   - osrtp: an offer toward the peer becomes opportunistic (RFC 8643: plain
+//     RTP profile with a=crypto), so the peer uses SRTP if it can; a peer's
+//     SRTP or OSRTP offer is ended at the server, plain RTP inside.
+// terminate and osrtp are local policy, not a 3GPP procedure: TS 24.229
+// §4.2B.2 has media security only end to end or between the UE and the
+// P-CSCF, and NDS/IP "does not extend to the user plane" (TS 33.210 §4.4).
+// Our phones offer no SRTP (none in testdata/pcaps), so for them terminate
+// and osrtp are the only way to SRTP toward a carrier.
+// With terminate and osrtp the NULL suites (RFC 4568 §6.2.3: no encryption)
+// are never offered or taken, and a terminate peer's offer with no other
+// suite gets 488.
+// OPEN: DTLS-SRTP (UDP/TLS/RTP/SAVP) is not handled: such an offer gets 488.
 
-var errMultipart = errors.New("session description in a multipart body that cannot be changed")
+var (
+	errMultipart = errors.New("session description in a multipart body that cannot be changed")
+	errDTLS      = errors.New("DTLS-SRTP offered; only SDES is supported")
+	errPlain     = errors.New("plain RTP offered by a peer that must use SRTP")
+)
+
+// notAcceptable reports whether an error means the offer gets 488 (RFC 3261
+// §21.4.26).
+func notAcceptable(err error) bool {
+	return errors.Is(err, errMultipart) || errors.Is(err, errDTLS) || errors.Is(err, errPlain)
+}
 
 // media is the media of one call, used only from the call's goroutine.
 type media struct {
-	call    *rtpengine.Call
-	codecs  *imsalg.Transcoding
-	direct  bool
-	offerBy string // "a" or "b": whose offer waits for an answer
+	call     *rtpengine.Call
+	codecs   *imsalg.Transcoding
+	srtp     SRTPMode
+	outsideA bool   // the A leg is toward the peer (a call in)
+	offerBy  string // "a" or "b": whose offer waits for an answer
 }
 
-func newMedia(rc *rtpengine.Client) *media {
+func newMedia(rc *rtpengine.Client, srtp SRTPMode, outsideA bool) *media {
 	if rc == nil {
 		return nil
 	}
-	return &media{call: rc.NewCall(sip.NewTag()), codecs: imsalg.NewTranscoding()}
+	return &media{call: rc.NewCall(sip.NewTag()), codecs: imsalg.NewTranscoding(), srtp: srtp, outsideA: outsideA}
 }
 
 func encrypted(list []sdp.Media) bool {
@@ -47,6 +77,85 @@ func encrypted(list []sdp.Media) bool {
 		}
 	}
 	return false
+}
+
+// nullSuites are the SDES suites without encryption (RFC 4568 §6.2.3).
+var nullSuites = []string{"NULL_HMAC_SHA1_80", "NULL_HMAC_SHA1_32"}
+
+// ciphered reports whether an offer has an SDES key with a suite that
+// encrypts.
+func ciphered(list []sdp.Media) bool {
+	for _, m := range list {
+		for _, l := range m.Lines {
+			v, ok := strings.CutPrefix(l, "a=crypto:")
+			if f := strings.Fields(v); ok && len(f) > 1 && !strings.HasPrefix(strings.ToUpper(f[1]), "NULL_") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func dtls(list []sdp.Media) bool {
+	for _, m := range list {
+		if m.Port != 0 && strings.Contains(strings.ToUpper(m.Proto), "TLS") {
+			return true
+		}
+	}
+	return false
+}
+
+// profile is the RTP profile for the list, with feedback (AVPF) if any
+// stream has it: "RTP/AVP", "RTP/AVPF", "RTP/SAVP" or "RTP/SAVPF".
+func profile(list []sdp.Media, secure bool) string {
+	p := "RTP/AVP"
+	if secure {
+		p = "RTP/SAVP"
+	}
+	for _, m := range list {
+		if m.Port != 0 && strings.HasSuffix(strings.ToUpper(m.Proto), "AVPF") {
+			return p + "F"
+		}
+	}
+	return p
+}
+
+// crypto are the server's SRTP options for a description going toward the
+// peer (toPeer) or inside.
+func (md *media) crypto(list []sdp.Media, answer, toPeer bool) (rtpengine.Crypto, error) {
+	c := rtpengine.Crypto{SDESOnly: true}
+	if md.srtp != SRTPPass {
+		c.NoSuites = nullSuites
+	}
+	if answer {
+		// RFC 8643 §3 — a plain answer from inside to the peer's OSRTP
+		// offer: the server keeps SRTP toward the peer.
+		if toPeer && md.srtp == SRTPOpportune {
+			c.OSRTP = []string{"accept"}
+		}
+		return c, nil
+	}
+	if dtls(list) {
+		return c, errDTLS
+	}
+	enc := encrypted(list)
+	switch {
+	case md.srtp == SRTPPass:
+		c.NoNewSuites = true
+	case toPeer && md.srtp == SRTPTerminate:
+		c.Protocol = profile(list, true)
+	case toPeer && enc: // osrtp, end-to-end SRTP from inside
+		c.NoNewSuites = true
+	case toPeer: // osrtp
+		c.OSRTP = []string{"offer"}
+	case md.srtp == SRTPTerminate && (!enc || !ciphered(list)):
+		return c, errPlain
+	case enc:
+		c.Protocol = profile(list, false)
+	default: // osrtp: a plain or OSRTP offer from the peer goes inside plain
+		c.NoSDES = true
+	}
+	return c, nil
 }
 
 // relay puts the server into the description of out, built from in, that
@@ -81,21 +190,16 @@ func (md *media) relay(in, out *sip.Message, l *b2bua.Leg, all []string) error {
 	// RFC 3261 §13.2.1, RFC 3262 §5, RFC 3311 §5: a description is the
 	// answer when the other side's offer waits for one, else an offer.
 	answer := md.offerBy == other
-	if !answer && encrypted(list) {
-		if md.call.Started() {
-			return errors.New("encrypted media offered in a call that uses rtpengine")
-		}
-		md.direct = true
-	}
-	if md.direct {
-		return nil
+	crypto, err := md.crypto(list, answer, l.IsA() == md.outsideA)
+	if err != nil {
+		return err
 	}
 	from, to := sender, receiver
 	if answer {
 		from, to = receiver, sender // the offerer's tag first
 	}
 	result, err := md.call.Do(rtpengine.Media{Answer: answer, From: from, To: to,
-		Trans: kind(in) + " " + in.Get("CSeq") + " " + sender, SDP: desc}, func(t *rtpengine.Turn) ([]byte, error) {
+		Trans: kind(in) + " " + in.Get("CSeq") + " " + sender, SDP: desc, Crypto: crypto}, func(t *rtpengine.Turn) ([]byte, error) {
 		if answer {
 			b, _, err := md.codecs.Answer(t, desc, list, from, to)
 			return b, err

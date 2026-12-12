@@ -753,7 +753,14 @@ ROLE_NOTES = {
         "carried out toward an untrusted peer (RFC 3323). `remove_headers` removes more, both ways.",
         "With `rtpengine.enabled` every call's media goes through rtpengine (the TrGW). A peer's `codecs` are added to "
         "offers sent to it, `rtpengine.codecs` to offers sent inside; a call is transcoded only when the answer has none "
-        "of the codecs first offered (§6.7.1.3, annex T.2). SRTP at the border is not built.",
+        "of the codecs first offered (§6.7.1.3, annex T.2).",
+        "A peer's `srtp` sets encrypted media toward it, with SDES keys (RFC 4568); media always goes through "
+        "rtpengine. `pass`: what each side offers goes on, and end-to-end SRTP crosses unchanged (TS 24.229 §4.2B.2). "
+        "`terminate`: always SRTP toward the peer and plain RTP inside; a plain offer from the peer gets 488. `osrtp`: "
+        "offers to the peer carry keys on the plain profile (RFC 8643), so a peer that can use SRTP does, and one that "
+        "cannot answers plain; the peer's SRTP or OSRTP offers are ended at rtpengine. `terminate` and `osrtp` are local "
+        "policy, not a 3GPP procedure, for phones that do not do SRTP; they never use the NULL suites. DTLS-SRTP offers "
+        "get 488.",
         "OPTIONS to the IBCF itself are answered 200 on both sides, for peers that check the link. REGISTER gets 403. "
         "SUBSCRIBE, NOTIFY and REFER inside a call get 501; registration to a peer (`register: true`) is not built.",
         "The Peers page shows each peer's calls in and out, active calls and the last refusal; the Calls page lists the "

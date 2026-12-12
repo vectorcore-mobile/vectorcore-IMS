@@ -3,6 +3,7 @@ package rtpengine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -92,6 +93,44 @@ func TestCall(t *testing.T) {
 		t.Error("change after the end", err)
 	}
 	f.expect(t)
+}
+
+// The SRTP options become the ng keys of the command.
+func TestCrypto(t *testing.T) {
+	var sent dict
+	c, err := New(Config{Servers: []netip.AddrPort{one}, Timeout: time.Second, Retransmit: 100 * time.Millisecond, PingInterval: time.Hour},
+		exchangeFunc(func(b []byte) []byte {
+			sent, _ = decode(b)
+			return encode(nil, dict{"result": "ok", "sdp": "x"})
+		}), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := c.NewCall("c")
+	_, _ = x.Change(Media{From: "p", Trans: "1", SDP: []byte("o"),
+		Crypto: Crypto{Protocol: "RTP/SAVP", SDESOnly: true, NoNewSuites: true, NoSDES: true, NoSuites: []string{"NULL_HMAC_SHA1_80"}, OSRTP: []string{"offer"}}})
+	want := map[string]string{"transport-protocol": "RTP/SAVP", "DTLS": "off", "SDES": "[off nonew no-NULL_HMAC_SHA1_80]", "OSRTP": "[offer]"}
+	for k, v := range want {
+		if got := fmt.Sprint(sent[k]); got != v {
+			t.Errorf("%s = %s, want %s", k, got, v)
+		}
+	}
+	_, _ = x.Change(Media{From: "p", Trans: "2", SDP: []byte("o")})
+	for k := range want {
+		if _, ok := sent[k]; ok {
+			t.Errorf("%s sent without being asked", k)
+		}
+	}
+}
+
+type exchangeFunc func([]byte) []byte
+
+func (f exchangeFunc) Exchange(_ context.Context, _ netip.AddrPort, b []byte) ([]byte, error) {
+	d, _ := decode(b)
+	if d["command"] == "ping" {
+		return encode(nil, dict{"result": "pong"}), nil
+	}
+	return f(b), nil
 }
 
 func TestNextServer(t *testing.T) {
