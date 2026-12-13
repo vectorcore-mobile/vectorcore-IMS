@@ -191,6 +191,11 @@ export interface components {
              * @description Requests answered here with an error.
              */
             rejected: number;
+            /**
+             * Format: int64
+             * @description Times another S-CSCF was selected after the assigned one failed (S-CSCF restoration).
+             */
+            reselections: number;
             /** @enum {string} */
             role: "icscf";
             scscf: components["schemas"]["SCSCFEntry"][];

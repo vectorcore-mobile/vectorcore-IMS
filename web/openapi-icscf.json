@@ -220,6 +220,12 @@
             "minimum": 0,
             "type": "integer"
           },
+          "reselections": {
+            "description": "Times another S-CSCF was selected after the assigned one failed (S-CSCF restoration).",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "role": {
             "enum": [
               "icscf"
@@ -264,6 +270,7 @@
           "passed_on",
           "rejected",
           "no_scscf",
+          "reselections",
           "cx",
           "scscf",
           "diameter"
