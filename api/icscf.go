@@ -28,6 +28,7 @@ type ICSCFStatus struct {
 
 	Registrations uint64 `json:"registrations" doc:"REGISTER requests handled."`
 	Terminating   uint64 `json:"terminating" doc:"Requests to a user that needed a user location query."`
+	Originating   uint64 `json:"originating" doc:"Requests with orig from an application server, for a calling user."`
 	PassedOn      uint64 `json:"passed_on" doc:"Requests forwarded on their Route or Request-URI."`
 	Rejected      uint64 `json:"rejected" doc:"Requests answered here with an error."`
 	NoSCSCF       uint64 `json:"no_scscf" doc:"Times no S-CSCF had the capabilities the HSS asked for."`
@@ -76,7 +77,7 @@ func (p ICSCF) status() ICSCFStatus {
 		c := &p.Core.Counters
 		s.Registrations, s.Terminating, s.PassedOn = c.Registrations.Load(), c.Terminating.Load(), c.PassedOn.Load()
 		s.Rejected, s.NoSCSCF = c.Rejected.Load(), c.NoSCSCF.Load()
-		s.Reselections = c.Reselections.Load()
+		s.Reselections, s.Originating = c.Reselections.Load(), c.Originating.Load()
 		for _, x := range p.Core.Settings().SCSCF {
 			caps := append([]uint32{}, x.Capabilities...)
 			s.SCSCF = append(s.SCSCF, SCSCFEntry{x.URI, caps})
@@ -121,6 +122,7 @@ func (p ICSCF) Metrics(w io.Writer) {
 	one("icscf_sip_tcp_open", "gauge", "Open SIP TCP connections.", "", s.SIP.TCPOpen)
 	one("icscf_registrations_total", "counter", "REGISTER requests handled.", "", s.Registrations)
 	one("icscf_terminating_total", "counter", "Requests to a user that needed a user location query.", "", s.Terminating)
+	one("icscf_originating_total", "counter", "Requests with orig from an application server, for a calling user.", "", s.Originating)
 	one("icscf_passed_on_total", "counter", "Requests forwarded on their Route or Request-URI.", "", s.PassedOn)
 	one("icscf_rejected_total", "counter", "Requests answered here with an error.", "", s.Rejected)
 	one("icscf_no_scscf_total", "counter", "Times no S-CSCF had the capabilities the HSS asked for.", "", s.NoSCSCF)

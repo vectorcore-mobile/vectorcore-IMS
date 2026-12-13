@@ -560,7 +560,8 @@ story += [simple_table(["Program", "Does", "Talks to"], [
      "Phones, I-CSCF, S-CSCF, E-CSCF, PCRF, PCF, rtpengine"],
     ["I-CSCF", "Entry point of the home network. Finds the S-CSCF of a user with the HSS: UAR for REGISTER, LIR for "
                "requests to users; picks an S-CSCF by capabilities for a new registration, and another one when the "
-               "assigned S-CSCF fails (S-CSCF restoration).",
+               "assigned S-CSCF fails (S-CSCF restoration). Requests an application server starts for a user "
+               "(Route with orig) go to that user's S-CSCF.",
      "P-CSCF, S-CSCF, HSS"],
     ["S-CSCF", "Registrar and session controller. IMS AKA authentication (MAR), user profile (SAR), reg event, iFCs and "
                "ISC to application servers, routing of calls (static rules, ENUM, default route), network-initiated "

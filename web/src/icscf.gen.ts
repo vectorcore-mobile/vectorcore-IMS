@@ -178,6 +178,11 @@ export interface components {
             no_scscf: number;
             /**
              * Format: int64
+             * @description Requests with orig from an application server, for a calling user.
+             */
+            originating: number;
+            /**
+             * Format: int64
              * @description Requests forwarded on their Route or Request-URI.
              */
             passed_on: number;

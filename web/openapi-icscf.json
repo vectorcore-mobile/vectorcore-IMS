@@ -202,6 +202,12 @@
             "minimum": 0,
             "type": "integer"
           },
+          "originating": {
+            "description": "Requests with orig from an application server, for a calling user.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "passed_on": {
             "description": "Requests forwarded on their Route or Request-URI.",
             "format": "int64",
@@ -267,6 +273,7 @@
           "sip",
           "registrations",
           "terminating",
+          "originating",
           "passed_on",
           "rejected",
           "no_scscf",

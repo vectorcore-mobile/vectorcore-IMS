@@ -28,6 +28,7 @@ type fakeHSS struct {
 	uar              []cx.UserAuthorization
 	lir              []string
 	lirType          []*cx.Authorization
+	lirOrig          []bool
 }
 
 func (f *fakeHSS) UserAuthorization(q cx.UserAuthorization) (cx.Answer, error) {
@@ -41,6 +42,7 @@ func (f *fakeHSS) UserAuthorization(q cx.UserAuthorization) (cx.Answer, error) {
 func (f *fakeHSS) LocationInfo(public string, originating bool, typ *cx.Authorization) (cx.Answer, error) {
 	f.lir = append(f.lir, public)
 	f.lirType = append(f.lirType, typ)
+	f.lirOrig = append(f.lirOrig, originating)
 	if typ != nil && *typ == cx.RegistrationAndCapabilities {
 		return f.liaCaps, f.capsErr
 	}
@@ -452,7 +454,7 @@ func TestOrig(t *testing.T) {
 	for _, c := range []struct {
 		src  netip.AddrPort
 		want int
-	}{{outsider, 403}, {pcscf, 501}} {
+	}{{outsider, 403}} {
 		r := req(t, c.src, invite)
 		r.OwnRoute = "sip:icscf.ims.example.net;lr;orig"
 		if d := newICSCF(t, &fakeHSS{}).Route(r); d.Reject != c.want {

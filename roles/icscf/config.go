@@ -47,7 +47,7 @@ type Config struct {
 		// PSISubdomains are routed straight to the AS hosting the PSI
 		// (TS 24.229 §5.3.2.1 step 3).
 		PSISubdomains []string `yaml:"psi_subdomains"`
-		// IOI names our network in a type 3 "orig-ioi" towards such an AS.
+		// IOI names our network in type 3 IOIs towards an AS.
 		IOI        string          `yaml:"ioi"`
 		DNSServer  string          `yaml:"dns_server"`
 		DNSTimeout config.Duration `yaml:"dns_timeout"`
@@ -183,8 +183,9 @@ type Settings struct {
 	// and the request goes straight to the AS hosting the PSI. Lower case.
 	PSISubdomains []string
 	// IOI names our network in the type 3 "orig-ioi" of a request sent to an
-	// AS hosting a PSI (TS 24.229 §5.3.2.1, §4.5.4). Empty: none is added
-	// (received IOIs are still removed).
+	// AS hosting a PSI (TS 24.229 §5.3.2.1, §4.5.4), and in the type 3
+	// "term-ioi" of a response to an AS's "orig" request (§5.3.2.1A). Empty:
+	// none is added (received IOIs are still removed from PSI requests).
 	IOI        string
 	Timers     txn.Timers
 	DNSTimeout time.Duration

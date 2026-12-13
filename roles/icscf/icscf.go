@@ -28,6 +28,7 @@ type HSS interface {
 type Counters struct {
 	Registrations atomic.Uint64 // REGISTER requests handled
 	Terminating   atomic.Uint64 // requests to a user that needed a user location query
+	Originating   atomic.Uint64 // requests with "orig" from an AS, for a calling user
 	PassedOn      atomic.Uint64 // requests forwarded on their Route or Request-URI
 	Rejected      atomic.Uint64 // requests answered here with an error
 	NoSCSCF       atomic.Uint64 // no S-CSCF had the capabilities the HSS asked for
@@ -125,9 +126,11 @@ func (i *ICSCF) route(req *proxy.Request) proxy.Decision {
 			if !trusted {
 				return proxy.Decision{Reject: 403, Why: "orig request from an untrusted source"}
 			}
-			// OPEN: TS 24.229 §5.3.2.1A — originating procedures (request from an
-			// AS on behalf of a user, with "orig"): not done yet. RFC 3261 §21.5.2.
-			return proxy.Decision{Reject: 501, Why: "orig requests are not supported yet"}
+			if !inDialog(m) {
+				return i.originating(req)
+			}
+			// OPEN: §5.3.2.1A covers initial requests; a request inside a
+			// dialog with "orig" is passed on as any other (subsequent).
 		}
 	}
 	if !trusted {
