@@ -73,7 +73,14 @@ func (s *SCSCF) route(req *proxy.Request) proxy.Decision {
 		return s.responseIOI(s.returned(m, ch), !terminatingCase(ch.session), orig, icid, ioiType3)
 	}
 	own, _ := sip.ParseURI(req.OwnRoute)
-	if _, o := own.Params.Get("orig"); req.OwnRoute != "" && o {
+	if v, o := own.Params.Get("orig"); req.OwnRoute != "" && o {
+		if v == "" {
+			// A bare "orig": an AS acting for a served user, directly or
+			// through the I-CSCF (TS 24.229 §5.7.3, §5.3.2.1A); our
+			// Service-Route entry has a value (registrar.go, serviceRoute).
+			// Responses go to the AS, type 3 (§5.4.3.2 step 2 NOTE 7).
+			return s.responseIOI(s.fromAS(req), true, orig, icid, ioiType3)
+		}
 		// §5.4.3.1 — our Service-Route entry carries "orig"; responses go to
 		// the P-CSCF, type 1.
 		return s.responseIOI(s.originating(req), true, orig, icid, ioiType1)
@@ -117,6 +124,10 @@ func (s *SCSCF) originating(req *proxy.Request) proxy.Decision {
 	served, d := s.servedFromPAI(m, req.OwnRoute) // step 1 b)
 	if d != nil {
 		return *d
+	}
+	if served.sub == nil {
+		// From a P-CSCF, through our Service-Route: the user registered here.
+		return proxy.Decision{Reject: 403, Why: "P-Asserted-Identity is not a registered user"}
 	}
 	// Step 2 — "remove it from any forwarded request".
 	m.Set("P-Charging-Vector", withoutParams(m.Get("P-Charging-Vector"), "orig-ioi", "transit-ioi"))
@@ -294,9 +305,8 @@ func (s *SCSCF) servedFromPAI(m *sip.Message, own string) (served, *proxy.Decisi
 		s.release(sub)
 		return out, nil
 	}
-	// OPEN: §5.4.3.2 — a served user that is not registered (and not an AS
-	// acting for an unregistered user, which needs step 2 of routing).
-	return out, &proxy.Decision{Reject: 403, Why: "P-Asserted-Identity is not a registered user"}
+	// None is a registered user here: out.sub is nil; the caller decides.
+	return out, nil
 }
 
 // liveOf returns, of the private identities registered with c, the first

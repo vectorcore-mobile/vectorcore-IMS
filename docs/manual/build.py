@@ -566,7 +566,7 @@ story += [simple_table(["Program", "Does", "Talks to"], [
     ["S-CSCF", "Registrar and session controller. IMS AKA authentication (MAR), user profile (SAR), reg event, iFCs and "
                "ISC to application servers, routing of calls (static rules, ENUM, default route), network-initiated "
                "deregistration (RTR), profile updates (PPR), session release, P-CSCF restoration; forks calls to every "
-               "phone of a shared number.",
+               "phone of a shared number; serves requests an application server starts for a user, registered or not.",
      "I-CSCF, P-CSCF, HSS, TAS, SMSC, BGCF or trunk"],
     ["E-CSCF", "Emergency calls. Chooses a PSAP by service URN, tries the next on no answer or failure, follows 302s, sends "
                "OPTIONS heartbeats, passes location on and serves RFC 7852 additional data.",

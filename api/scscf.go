@@ -47,6 +47,7 @@ type SCSCFStatus struct {
 	Deregistered     uint64 `json:"deregistered" doc:"Registrations ended by the network: by the HSS (RTR) or through this API."`
 	ProfileUpdates   uint64 `json:"profile_updates" doc:"User profiles replaced by the HSS (PPR)."`
 	UnregProfiles    uint64 `json:"unregistered_profiles" doc:"Profiles fetched for unregistered users (SAR UNREGISTERED_USER)."`
+	FromAS           uint64 `json:"from_as" doc:"Requests an application server started for a user (Route with orig)."`
 	Restorations     uint64 `json:"restorations" doc:"P-CSCF restorations started (TS 23.380)."`
 	Released         uint64 `json:"sessions_released" doc:"Sessions released by the S-CSCF (TS 24.229 5.4.5.1.2)."`
 	Dialogs          int    `json:"dialogs" doc:"INVITE dialogs held: one per pass through us, so a call through an application server can count more than once."`
@@ -143,7 +144,7 @@ func (p SCSCF) status() SCSCFStatus {
 		s.Unregistered = len(p.Core.UnregisteredUsers())
 		s.Subscribes, s.Notifies, s.NotifyFailed = c.Subscribes.Load(), c.Notifies.Load(), c.NotifyFailed.Load()
 		s.Deregistered, s.ProfileUpdates = c.Deregistered.Load(), c.ProfileUpdates.Load()
-		s.UnregProfiles = c.UnregisteredProfiles.Load()
+		s.UnregProfiles, s.FromAS = c.UnregisteredProfiles.Load(), c.FromAS.Load()
 		s.AdminDeregister = p.Core.Settings().AdminDeregister
 		s.Restorations, s.Restoration = c.Restorations.Load(), p.Core.Settings().Restoration.Method
 		s.Released, s.Dialogs, s.Calls = c.Released.Load(), p.Core.Dialogs(), len(p.Core.Calls())
@@ -264,6 +265,7 @@ func (p SCSCF) Metrics(w io.Writer) {
 	one("scscf_profile_updates_total", "counter", "User profiles replaced by the HSS (PPR).", "", s.ProfileUpdates)
 	one("scscf_unregistered_users", "gauge", "Unregistered users whose profile is held.", "", s.Unregistered)
 	one("scscf_unregistered_profiles_total", "counter", "Profiles fetched for unregistered users (SAR UNREGISTERED_USER).", "", s.UnregProfiles)
+	one("scscf_from_as_total", "counter", "Requests an application server started for a user (Route with orig).", "", s.FromAS)
 	one("scscf_sessions_released_total", "counter", "Sessions released by the S-CSCF.", "", s.Released)
 	one("scscf_dialogs", "gauge", "INVITE dialogs held.", "", uint64(s.Dialogs))
 	one("scscf_calls", "gauge", "Answered calls, as GET /calls lists them.", "", uint64(s.Calls))

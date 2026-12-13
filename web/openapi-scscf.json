@@ -444,6 +444,12 @@
             },
             "type": "array"
           },
+          "from_as": {
+            "description": "Requests an application server started for a user (Route with orig).",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "name": {
             "description": "Our SIP URI, the Server-Name on Cx.",
             "type": "string"
@@ -584,6 +590,7 @@
           "deregistered",
           "profile_updates",
           "unregistered_profiles",
+          "from_as",
           "restorations",
           "sessions_released",
           "dialogs",

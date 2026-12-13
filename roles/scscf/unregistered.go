@@ -9,6 +9,9 @@ import (
 	"vectorcore-ims/internal/sip"
 )
 
+// Requests from an AS for an unregistered user use the same kept profile
+// (fromas.go, ORIGINATING_UNREGISTERED).
+//
 // Requests to an unregistered served user: TS 24.229 §5.4.3.3, the part
 // "destined for an unregistered served user": the S-CSCF gets the user's
 // profile with Cx SAR UNREGISTERED_USER (NOTE 27; TS 29.228 §6.1.2.1), runs
@@ -106,17 +109,7 @@ func (s *SCSCF) terminatingUnregistered(m *sip.Message, c string) proxy.Decision
 	if d, ok := s.loadUnreg(u, c); !ok {
 		return d
 	}
-	s.mu.Lock()
-	var id *cx.PublicIdentity
-	var svc *service
-	for i := range u.services {
-		for j := range u.services[i].ids {
-			if canonical(u.services[i].ids[j].Identity) == c {
-				id, svc = &u.services[i].ids[j], &u.services[i]
-			}
-		}
-	}
-	s.mu.Unlock()
+	id, svc := s.unregIdentity(u, c)
 	switch {
 	case id == nil:
 		return proxy.Decision{Reject: 480, Why: "user not registered; the profile from the HSS does not hold the identity"}
@@ -132,6 +125,20 @@ func (s *SCSCF) terminatingUnregistered(m *sip.Message, c string) proxy.Decision
 	ch.unreg = u
 	s.log.Info("request to an unregistered user", "served", id.Identity, "call_id", m.Get("Call-ID"))
 	return s.filters(m, ch, s.deliver(ch)) // step 2: steps 1 to 4
+}
+
+// unregIdentity finds identity c (canonical) in a loaded profile.
+func (s *SCSCF) unregIdentity(u *unregistered, c string) (*cx.PublicIdentity, *service) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range u.services {
+		for j := range u.services[i].ids {
+			if canonical(u.services[i].ids[j].Identity) == c {
+				return &u.services[i].ids[j], &u.services[i]
+			}
+		}
+	}
+	return nil, nil
 }
 
 // loadUnreg makes sure u holds the profile: NOTE 27, SAR UNREGISTERED_USER.

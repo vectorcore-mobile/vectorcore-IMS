@@ -328,6 +328,11 @@ export interface components {
              */
             dialogs: number;
             diameter: components["schemas"]["DiameterPeer"][];
+            /**
+             * Format: int64
+             * @description Requests an application server started for a user (Route with orig).
+             */
+            from_as: number;
             /** @description Our SIP URI, the Server-Name on Cx. */
             name: string;
             /**

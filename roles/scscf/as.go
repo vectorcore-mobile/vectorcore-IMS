@@ -14,9 +14,6 @@ import (
 // §5.4.3.3 steps 1 to 4, §5.4.3.4, and what follows when an AS fails.
 //
 // Not yet:
-//   - OPEN: §5.4.3.2 step 5 b) — regstate=unreg for ORIGINATING_UNREGISTERED
-//     is not sent: requests from an AS on behalf of an unregistered user are
-//     not served yet.
 //   - OPEN: §5.4.3.2 steps 4B to 4D, §5.4.3.3 steps 3C, 3D — P-Asserted-Service
 //     and the check of subscribed services.
 
@@ -24,7 +21,8 @@ import (
 // needs when the request comes back from an AS.
 type chain struct {
 	// session is the session case (TS 29.228 Annex B): ORIGINATING_REGISTERED,
-	// TERMINATING_REGISTERED, TERMINATING_UNREGISTERED or ORIGINATING_CDIV.
+	// ORIGINATING_UNREGISTERED, TERMINATING_REGISTERED,
+	// TERMINATING_UNREGISTERED or ORIGINATING_CDIV.
 	session int
 	served  string // the served user, as the HSS gave it
 	private string
@@ -35,7 +33,7 @@ type chain struct {
 	next   int // index of the first unexecuted filter
 	passes int // our Record-Route entries made for this chain
 
-	unreg *unregistered // the kept profile, for TERMINATING_UNREGISTERED
+	unreg *unregistered // the kept profile, for the unregistered cases
 }
 
 // visit is one request sent to an AS. Its token is the original dialog
@@ -325,8 +323,7 @@ func (s *SCSCF) asDests(ch *chain, name string, u sip.URI) []transport.Dest {
 
 // servedUser is the P-Served-User value. With isc.served_user_params, the
 // session case parameters of RFC 5502 §6 (TS 24.229 §5.4.3.2 step 5 b),
-// §5.4.3.3 step 4 c)): only the registered cases are run, so regstate is
-// always "reg".
+// §5.4.3.3 step 4 c)).
 func (s *SCSCF) servedUser(ch *chain) string {
 	v := "<" + ch.served + ">"
 	if !s.cfg().ServedUserParams {
@@ -338,6 +335,9 @@ func (s *SCSCF) servedUser(ch *chain) string {
 	case cx.TerminatingUnregistered:
 		// §5.4.3.3 step 4 c) second bullet.
 		return v + ";sescase=term;regstate=unreg"
+	case cx.OriginatingUnregistered:
+		// §5.4.3.2 step 5 b) second bullet.
+		return v + ";sescase=orig;regstate=unreg"
 	case cx.OriginatingCDIV:
 		// §5.4.3.2 step 5 b) third bullet: only "orig-cdiv" (RFC 8498 §6);
 		// no regstate (operator decision 2026-12-11: as the spec says).
@@ -352,6 +352,8 @@ func caseName(session int) string {
 		return "terminating"
 	case cx.TerminatingUnregistered:
 		return "terminating unregistered"
+	case cx.OriginatingUnregistered:
+		return "originating unregistered"
 	case cx.OriginatingCDIV:
 		return "originating after diversion"
 	}
@@ -359,7 +361,8 @@ func caseName(session int) string {
 }
 
 // terminatingCase reports a terminating session case; the others
-// (ORIGINATING_REGISTERED, ORIGINATING_CDIV) follow §5.4.3.2.
+// (ORIGINATING_REGISTERED, ORIGINATING_UNREGISTERED, ORIGINATING_CDIV) follow
+// §5.4.3.2.
 func terminatingCase(session int) bool {
 	return session == cx.TerminatingRegistered || session == cx.TerminatingUnregistered
 }

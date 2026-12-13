@@ -187,6 +187,9 @@ type Counters struct {
 	// UnregisteredProfiles counts profiles fetched for unregistered users
 	// (unregistered.go).
 	UnregisteredProfiles atomic.Uint64
+	// FromAS counts initial requests an AS started for a served user, with a
+	// bare "orig" (fromas.go).
+	FromAS atomic.Uint64
 }
 
 // SCSCF is the S-CSCF.
