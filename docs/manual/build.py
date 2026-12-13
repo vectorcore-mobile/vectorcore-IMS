@@ -691,6 +691,11 @@ ROLE_NOTES = {
         "`scscf_register_timeout` must be less than 64 × `transactions.t1` (32 s with t1 500 ms).",
         "`transit_route` (normally the BGCF) takes calls to telephone numbers the HSS does not know, such as ported-out "
         "numbers; the BGCF's routes then place them. The BGCF must list the I-CSCF in its `ims.trusted`. Empty: 404.",
+        "`psi_subdomains` lists domains of services hosted on an application server (Public Service Identities, such as "
+        "a conference factory on the TAS). A request to one skips the HSS and goes straight to the server that "
+        "`dns_server` resolves it to; that DNS must give the server, not the I-CSCF. Our phones reach these domains "
+        "through the S-CSCF: listed in its `home_domains` they come through the I-CSCF, otherwise the S-CSCF resolves "
+        "them itself. `ioi` names our network in the type 3 IOI towards the server.",
     ],
     "scscf": [
         "`ims.name` must match the S-CSCF name that the HSS and the I-CSCF use (`ims.scscf` there), with no user part.",

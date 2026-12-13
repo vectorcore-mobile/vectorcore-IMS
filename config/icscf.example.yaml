@@ -51,6 +51,16 @@ ims:
   # our users (ported out, other networks). TS 24.229 5.3.2.1 makes this a local
   # option. Empty: such calls get 404 (Not Found).
   transit_route: ""
+  # PSI subdomains (TS 24.229 5.3.2.1 step 3, TS 23.228 5.4.12.3): a request to an address
+  # in one of these domains (exact match) is not looked up in the HSS; dns_server resolves
+  # it (RFC 3263) and it goes straight to the application server hosting it, e.g. a
+  # conference factory on the TAS. dns_server must answer with the AS, not with us.
+  # Our own phones reach the subdomain through the S-CSCF: list it in its home_domains to
+  # come through here, or not, to be resolved by the S-CSCF itself.
+  psi_subdomains: []
+  # Names this network in the orig-ioi (type 3) of requests sent to such an AS
+  # (TS 24.229 4.5.4); the same value as the S-CSCF's ims.ioi. Empty: none is added.
+  ioi: ims.example.net
   dns_server: 192.0.2.53:53
   dns_timeout: 2s
 

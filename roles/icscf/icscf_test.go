@@ -541,3 +541,89 @@ func TestTransit(t *testing.T) {
 		t.Error("tel transit route accepted")
 	}
 }
+
+// hostDNS resolves the names in it (A records only, no NAPTR or SRV).
+type hostDNS map[string]string
+
+func (hostDNS) LookupNAPTR(context.Context, string) ([]resolve.NAPTR, error) {
+	return nil, nil // no NAPTR records: SRV, then A (RFC 3263 §4.1)
+}
+func (hostDNS) LookupSRV(context.Context, string, string, string) (string, []*net.SRV, error) {
+	return "", nil, errors.New("no")
+}
+func (d hostDNS) LookupNetIP(_ context.Context, _ string, host string) ([]netip.Addr, error) {
+	if a, ok := d[strings.ToLower(strings.TrimSuffix(host, "."))]; ok {
+		return []netip.Addr{netip.MustParseAddr(a)}, nil
+	}
+	return nil, errors.New("no")
+}
+
+func newICSCFWith(t *testing.T, h *fakeHSS, dns resolve.DNS, change ...func(*Settings)) *ICSCF {
+	t.Helper()
+	s := settings()
+	for _, c := range change {
+		c(&s)
+	}
+	i, err := New(s, h, dns, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return i
+}
+
+// TS 24.229 §5.3.2.1 step 3 — a Request-URI in a PSI subdomain is resolved by
+// our DNS and sent straight to the AS, with no HSS query; icid kept, our type
+// 3 orig-ioi in place of the received IOIs.
+func TestPSISubdomain(t *testing.T) {
+	psi := func(s *Settings) { s.PSISubdomains = []string{"conf.ims.example.net"}; s.IOI = "ims.example.net" }
+	dns := hostDNS{"conf.ims.example.net": "198.51.100.60"}
+	h := &fakeHSS{}
+	r := req(t, pcscf, invite, func(m *sip.Message) {
+		m.RequestURI = "sip:factory@CONF.ims.example.net"
+		m.Set("P-Charging-Vector", `icid-value=abc;orig-ioi=other.example;term-ioi=x;transit-ioi=t`)
+	})
+	d := newICSCFWith(t, h, dns, psi).Route(r)
+	if d.Reject != 0 || len(d.Hops) != 1 || d.Hops[0].Dest.Addr.String() != "198.51.100.60:5060" || d.Hops[0].Route != nil {
+		t.Fatalf("%+v", d)
+	}
+	if len(h.lir) != 0 {
+		t.Errorf("HSS asked: %v", h.lir)
+	}
+	if got := r.Msg.Get("P-Charging-Vector"); got != `icid-value=abc;transit-ioi=t;orig-ioi="Type 3ims.example.net"` {
+		t.Errorf("P-Charging-Vector %q", got)
+	}
+	if r.Msg.RequestURI != "sip:factory@CONF.ims.example.net" {
+		t.Errorf("Request-URI %q", r.Msg.RequestURI)
+	}
+
+	// No P-Charging-Vector and no ioi: an icid is added, nothing else.
+	r = req(t, pcscf, invite, func(m *sip.Message) { m.RequestURI = "sip:factory@conf.ims.example.net"; m.Del("P-Charging-Vector") })
+	newICSCFWith(t, &fakeHSS{}, dns, func(s *Settings) { s.PSISubdomains = []string{"conf.ims.example.net"} }).Route(r)
+	if got := r.Msg.Get("P-Charging-Vector"); !strings.HasPrefix(got, "icid-value=") || strings.Contains(got, "ioi") {
+		t.Errorf("P-Charging-Vector %q", got)
+	}
+
+	// A name below the subdomain, or another domain, is looked up as before.
+	for _, ruri := range []string{"sip:factory@a.conf.ims.example.net", "sip:bob@ims.example.net"} {
+		h := &fakeHSS{lia: cx.Answer{Result: cx.Result{Code: 2001}, ServerName: s1}}
+		newICSCFWith(t, h, dns, psi).Route(req(t, pcscf, invite, func(m *sip.Message) { m.RequestURI = ruri }))
+		if len(h.lir) != 1 {
+			t.Errorf("%s: HSS not asked", ruri)
+		}
+	}
+
+	// Not resolvable, or resolving to ourselves: 500, not a loop.
+	for _, dns := range []hostDNS{{}, {"conf.ims.example.net": "198.51.100.5"}} {
+		r := req(t, pcscf, invite, func(m *sip.Message) { m.RequestURI = "sip:factory@conf.ims.example.net" })
+		if d := newICSCFWith(t, &fakeHSS{}, dns, psi).Route(r); d.Reject != 500 {
+			t.Errorf("%v: %+v", dns, d)
+		}
+	}
+
+	s := settings()
+	s.PSISubdomains = []string{"sip:conf.ims.example.net"}
+	s.IOI = "a b"
+	if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "psi_subdomains") || !strings.Contains(err.Error(), "ims.ioi") {
+		t.Errorf("Validate: %v", err)
+	}
+}

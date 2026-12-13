@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	"vectorcore-ims/internal/config"
@@ -42,7 +43,12 @@ type Config struct {
 		RegisterTimeout config.Duration `yaml:"scscf_register_timeout"`
 		// Transit is where a tel URI goes when the HSS does not know the
 		// user (TS 24.229 §5.3.2.1): normally the BGCF. Empty: 404.
-		Transit    string          `yaml:"transit_route"`
+		Transit string `yaml:"transit_route"`
+		// PSISubdomains are routed straight to the AS hosting the PSI
+		// (TS 24.229 §5.3.2.1 step 3).
+		PSISubdomains []string `yaml:"psi_subdomains"`
+		// IOI names our network in a type 3 "orig-ioi" towards such an AS.
+		IOI        string          `yaml:"ioi"`
 		DNSServer  string          `yaml:"dns_server"`
 		DNSTimeout config.Duration `yaml:"dns_timeout"`
 	} `yaml:"ims"`
@@ -62,7 +68,10 @@ type SCSCFConfig struct {
 // Settings returns the I-CSCF settings, or an error for a bad value.
 func (c *Config) Settings() (Settings, error) {
 	s := Settings{Host: c.IMS.Host, Timers: c.Transactions.Timers(), DNSTimeout: time.Duration(c.IMS.DNSTimeout),
-		RegisterTimeout: time.Duration(c.IMS.RegisterTimeout), Transit: c.IMS.Transit}
+		RegisterTimeout: time.Duration(c.IMS.RegisterTimeout), Transit: c.IMS.Transit, IOI: c.IMS.IOI}
+	for _, d := range c.IMS.PSISubdomains {
+		s.PSISubdomains = append(s.PSISubdomains, strings.ToLower(strings.TrimSpace(d)))
+	}
 	var err error
 	if s.Addr, err = netip.ParseAddrPort(c.SIP.Listen); err != nil {
 		return s, fmt.Errorf("sip.listen: %w", err)
@@ -167,7 +176,16 @@ type Settings struct {
 	// HSS does not know, "a local configuration option that indicates whether
 	// or not request routeing is to be attempted", and if so option 1),
 	// "forward the request to the transit functionality". Empty: not attempted.
-	Transit    string
+	Transit string
+	// PSISubdomains: TS 24.229 §5.3.2.1 step 3, TS 23.228 §5.4.12.3 b) — a
+	// Request-URI whose domain is one of these is not looked up in the HSS:
+	// it is resolved "by an internal DNS mechanism" (our DNS server, RFC 3263)
+	// and the request goes straight to the AS hosting the PSI. Lower case.
+	PSISubdomains []string
+	// IOI names our network in the type 3 "orig-ioi" of a request sent to an
+	// AS hosting a PSI (TS 24.229 §5.3.2.1, §4.5.4). Empty: none is added
+	// (received IOIs are still removed).
+	IOI        string
 	Timers     txn.Timers
 	DNSTimeout time.Duration
 }
@@ -200,6 +218,16 @@ func (s Settings) Validate() error {
 		if u, err := sip.ParseURI(s.Transit); err != nil || u.Scheme != "sip" {
 			errs = append(errs, fmt.Errorf("ims.transit_route: %q is not a sip URI", s.Transit))
 		}
+	}
+	for _, d := range s.PSISubdomains {
+		if d == "" || strings.ContainsAny(d, ":;@/ ") {
+			errs = append(errs, fmt.Errorf("ims.psi_subdomains: %q is not a domain name", d))
+		}
+	}
+	if s.IOI != "" && !sip.IsToken(s.IOI) {
+		// TS 24.229 §7.2A.5.2.1 — the value follows the "Type 3" prefix in a
+		// quoted string; a token keeps it simple and matches the S-CSCF.
+		errs = append(errs, errors.New("ims.ioi must be a token, such as a domain name"))
 	}
 	if err := s.Timers.Validate(); err != nil {
 		errs = append(errs, fmt.Errorf("transactions: %w", err))

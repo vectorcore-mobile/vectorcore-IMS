@@ -1,6 +1,9 @@
 package icscf
 
 import (
+	"slices"
+	"strings"
+
 	"vectorcore-ims/internal/cx"
 	"vectorcore-ims/internal/proxy"
 	"vectorcore-ims/internal/sip"
@@ -10,8 +13,7 @@ import (
 // says which S-CSCF serves the user (user location query), and the request goes
 // there with that S-CSCF as its topmost Route.
 //
-// OPEN: TS 24.229 §5.3.2.1 step 3 — PSI subdomains routed straight to an AS are
-// not configured yet; every request is looked up in the HSS.
+// A Request-URI in one of our PSI subdomains is not looked up (psi).
 // OPEN: TS 24.229 §5.3.2.1 step 1a — pres: and im: URIs are not translated; the
 // proxy refuses their schemes (416).
 func (i *ICSCF) terminating(req *proxy.Request) proxy.Decision {
@@ -24,6 +26,9 @@ func (i *ICSCF) terminating(req *proxy.Request) proxy.Decision {
 	if tel, ok := telFromSIP(u); ok {
 		u = tel // step 1b
 		m.RequestURI = tel.String()
+	}
+	if i.psiSubdomain(u) {
+		return i.psi(m, u)
 	}
 	query := u
 	if isGRUU(u) {
@@ -179,4 +184,81 @@ func (i *ICSCF) transit(m *sip.Message, public string) proxy.Decision {
 		hops = append(hops, i.hop(a, route))
 	}
 	return proxy.Decision{Hops: hops}
+}
+
+// psiSubdomain reports a Request-URI whose domain is one of our PSI subdomains
+// (TS 24.229 §5.3.2.1 step 3: "matches with one of the PSI subdomains
+// configured in the I-CSCF"). The whole domain must match: a configured
+// subdomain does not cover the names below it.
+func (i *ICSCF) psiSubdomain(u sip.URI) bool {
+	if !u.IsSIP() {
+		return false
+	}
+	return slices.Contains(i.cfg().PSISubdomains, strings.ToLower(u.Host))
+}
+
+// psi is TS 24.229 §5.3.2.1 for a request to a PSI in one of our subdomains:
+// the I-CSCF "resolves the Request-URI by an internal DNS mechanism into the
+// IP address of the AS hosting the PSI and does not start the user location
+// query procedure" (step 3), then forwards the request "directly to the AS
+// hosting the PSI". TS 23.228 §5.4.12.3 b): global DNS points the subdomain
+// at us; our DNS server (ims.dns_server) resolves it to the AS (RFC 3263).
+//
+// Not done: the "fe-addr" element ("based on local policy"), and storing the
+// "term-ioi" of the responses (we write no charging records).
+func (i *ICSCF) psi(m *sip.Message, u sip.URI) proxy.Decision {
+	i.Terminating.Add(1)
+	// §5.3.2.1, item 1 for an AS hosting a PSI — keep the icid-value, or add
+	// one (TS 32.260); our type 3 "orig-ioi" in place of any received one, and
+	// no "term-ioi".
+	pcv := m.Get("P-Charging-Vector")
+	if !hasICID(pcv) {
+		pcv = "icid-value=" + newICID()
+	}
+	pcv = withoutParams(pcv, "orig-ioi", "term-ioi")
+	if v := i.cfg().IOI; v != "" {
+		pcv += ";orig-ioi=" + ioiType3(v)
+	}
+	m.Set("P-Charging-Vector", pcv)
+	var hops []proxy.Hop
+	for _, a := range i.resolve(u) {
+		if a.Addr.Addr().Unmap() == i.cfg().Addr.Addr().Unmap() && a.Addr.Port() == i.cfg().Addr.Port() {
+			// Our own address: the internal DNS answers as the global DNS
+			// does (§5.4.12.3 b) needs the two to differ). Sending it would
+			// loop back to us.
+			i.log.Warn("PSI subdomain resolves to the I-CSCF itself", "host", u.Host)
+			continue
+		}
+		// RFC 3263 §4.3 — the next address when one fails. No Route: the
+		// request goes on its Request-URI (RFC 3261 §16.6 item 7).
+		hops = append(hops, i.hop(a, nil))
+	}
+	i.log.Info("terminating", "method", m.Method, "psi", m.RequestURI, "as", len(hops))
+	if len(hops) == 0 {
+		// As for an S-CSCF that cannot be found: RFC 3261 §16.9 and §16.7
+		// item 6.
+		return proxy.Decision{Reject: 500, Why: "AS hosting the PSI not found"}
+	}
+	return proxy.Decision{Hops: hops}
+}
+
+// ioiType3 writes a type 3 IOI (TS 24.229 §7.2A.5.2.1): a quoted string, the
+// "Type 3" prefix followed by the value.
+//
+// OPEN: §7.2A.5.2.1 shows no separator after the prefix, so none is written
+// (as in the S-CSCF). Not yet checked against another network's messages.
+func ioiType3(v string) string { return `"Type 3` + v + `"` }
+
+// withoutParams removes parameters from a header value of the form
+// value;param;param (P-Charging-Vector: RFC 7315 §5.6).
+func withoutParams(v string, names ...string) string {
+	var keep []string
+	for _, p := range strings.Split(v, ";") {
+		p = strings.TrimSpace(p)
+		n, _, _ := strings.Cut(p, "=")
+		if p != "" && !slices.ContainsFunc(names, func(x string) bool { return strings.EqualFold(x, strings.TrimSpace(n)) }) {
+			keep = append(keep, p)
+		}
+	}
+	return strings.Join(keep, ";")
 }
