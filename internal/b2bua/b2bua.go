@@ -11,14 +11,14 @@
 // What it does: INVITE dialogs (early dialogs, forking on the B side, CANCEL,
 // 2xx retransmission and ACK per leg, late offer, reliable provisional
 // responses per leg, RFC 3262), requests inside a dialog (re-INVITE, UPDATE,
-// PRACK, BYE, INFO, OPTIONS, MESSAGE and unknown methods), requests outside
-// a dialog other than INVITE (MESSAGE, OPTIONS...) as one transaction each,
-// digest answers to 401/407 on the B leg (RFC 3261 §22.2), and one end path
-// for every way a call ends.
+// PRACK, BYE, INFO, OPTIONS, MESSAGE, SUBSCRIBE, NOTIFY, REFER and unknown
+// methods), subscription dialogs made by SUBSCRIBE or REFER (RFC 6665, RFC
+// 3515; subscribe.go), dialog IDs in Replaces and Target-Dialog translated
+// across (RFC 3891, RFC 4538), requests outside a dialog other than INVITE
+// (MESSAGE, OPTIONS...) as one transaction each, digest answers to 401/407 on
+// the B leg (RFC 3261 §22.2), and one end path for every way a call ends.
 //
 // Not yet:
-//   - OPEN: SUBSCRIBE/NOTIFY dialogs (RFC 6665) and REFER (RFC 3515): refused
-//     with 501, so nothing of the other side's URIs crosses in them.
 //   - OPEN: RFC 4028 session timers are passed through end to end, not run
 //     here: a call whose ends stop refreshing is not ended by us.
 //   - OPEN: strict routing (a route set without lr, RFC 3261 §12.2.1.1) is
@@ -116,14 +116,15 @@ type Engine struct {
 	h   Handler
 	log *slog.Logger
 
-	mu    sync.Mutex
-	calls map[string]*Call // by dialog key of each leg, see legKey
-	all   map[*Call]struct{}
+	mu      sync.Mutex
+	calls   map[string]*Call // by dialog key of each leg, see legKey
+	all     map[*Call]struct{}
+	dialogs map[dialogKey]dialogRef // each confirmed or early pair, by either leg (subscribe.go)
 }
 
 // New creates an engine.
 func New(cfg Config, h Handler, log *slog.Logger) *Engine {
-	return &Engine{cfg: cfg, h: h, log: log, calls: map[string]*Call{}, all: map[*Call]struct{}{}}
+	return &Engine{cfg: cfg, h: h, log: log, calls: map[string]*Call{}, all: map[*Call]struct{}{}, dialogs: map[dialogKey]dialogRef{}}
 }
 
 // Core returns the txn.Core for one side's transaction layer.
@@ -194,6 +195,11 @@ func (e *Engine) forget(c *Call) {
 			delete(e.calls, k)
 		}
 	}
+	for k, v := range e.dialogs {
+		if v.c == c {
+			delete(e.dialogs, k)
+		}
+	}
 	delete(e.all, c)
 }
 
@@ -217,10 +223,6 @@ func (e *Engine) request(s *Side, tx *txn.Server) {
 		tx.Reply(483) // RFC 3261 §16.3 item 2, as a UAS in front of a hop
 		return
 	}
-	if m.Method == "SUBSCRIBE" || m.Method == "REFER" {
-		tx.Reply(501)
-		return
-	}
 	d := e.h.Route(&Incoming{Side: s, Src: tx.Src, Msg: m})
 	if d.Reject != 0 {
 		tx.Reply(d.Reject)
@@ -231,9 +233,12 @@ func (e *Engine) request(s *Side, tx *txn.Server) {
 		return
 	}
 	c := e.newCall(s, tx, d)
-	if m.Method == "INVITE" {
+	switch m.Method {
+	case "INVITE":
 		c.post(c.start)
-	} else {
+	case "SUBSCRIBE", "REFER":
+		c.post(c.subscribe)
+	default:
 		c.post(c.standalone)
 	}
 }
@@ -338,6 +343,9 @@ type Call struct {
 	pendings    map[*pending]struct{} // requests inside a dialog being relayed
 	ackedA      bool
 	ended       bool
+	sub         bool                 // made by SUBSCRIBE or REFER: ends with its subscriptions (subscribe.go)
+	usages      map[string]time.Time // subscriptions of a sub call by eventKey, and when each expires
+	expT        *time.Timer
 }
 
 // Info is a snapshot for the API.
@@ -420,6 +428,9 @@ func (c *Call) end(why string) {
 	c.ended = true
 	if c.waitT != nil {
 		c.waitT.Stop()
+	}
+	if c.expT != nil {
+		c.expT.Stop()
 	}
 	for _, a := range c.acks {
 		a.stop()

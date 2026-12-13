@@ -136,8 +136,10 @@ func (c *Call) dialogRequest(l *Leg, method string, cseq uint32, in *sip.Message
 	out.Add("To", withTag(l.RemoteURI, l.RemoteTag))
 	out.Add("Call-ID", l.CallID)
 	out.Add("CSeq", itoa(int(cseq))+" "+method)
-	if method == "INVITE" || method == "UPDATE" {
-		out.Add("Contact", "<"+l.Side.Contact+">") // RFC 3261 §14.1, RFC 3311 §5.1
+	if targetRefresh(method) || creating(method) {
+		// RFC 3261 §14.1, RFC 3311 §5.1, RFC 6665 §4.1.2.1 and §4.2.2,
+		// RFC 3515 §2.4.1 (REFER: a single Contact).
+		out.Add("Contact", "<"+l.Side.Contact+">")
 	}
 	if in != nil {
 		copyHeaders(in, out)
@@ -203,6 +205,12 @@ type pending struct {
 func (c *Call) inDialog(s *Side, tx *txn.Server) {
 	m := tx.Req
 	from, p, to := c.legOf(s, m)
+	if from == nil {
+		// RFC 6665 §4.1.2.4 — a NOTIFY may come before the 2xx.
+		if np := c.notifyPair(s, m); np != nil {
+			from, p, to = np.b, np, np.a
+		}
+	}
 	if from == nil || c.confirmed != nil && p != c.confirmed {
 		tx.Reply(481)
 		return
@@ -225,9 +233,6 @@ func (c *Call) inDialog(s *Side, tx *txn.Server) {
 	case "PRACK":
 		c.prack(tx, from, p, to)
 		return
-	case "SUBSCRIBE", "REFER", "NOTIFY":
-		tx.Reply(501) // OPEN: see the package comment
-		return
 	case "INVITE":
 		// RFC 3261 §14.2 — one INVITE at a time in a dialog: 491.
 		if c.inviting[p] {
@@ -248,6 +253,7 @@ func (c *Call) relay(tx *txn.Server, from *Leg, p *pair, to *Leg) {
 	m := tx.Req
 	to.localSeq++
 	out := c.dialogRequest(to, m.Method, to.localSeq, m)
+	c.e.translateDialogs(from.Side, out)
 	if code := c.e.h.Relay(c, m, out, to); code >= 300 {
 		tx.Reply(code)
 		return
@@ -296,6 +302,9 @@ func (c *Call) pendingFailed(pd *pending, code int) {
 		c.inviting[pd.pair] = false
 	}
 	pd.tx.Reply(code)
+	if pd.tx.Req.Method == "NOTIFY" {
+		c.notified(pd.tx.Req, 0)
+	}
 	if pd.tx.Req.Method != "BYE" && c.confirmed == pd.pair {
 		c.release("no response inside the dialog")
 	}
@@ -334,9 +343,10 @@ func (c *Call) pendingResponse(pd *pending, cl *txn.Client, r *sip.Message) {
 	}
 	out := sip.NewResponse(pd.tx.Req, code, pd.from.LocalTag)
 	out.Reason = r.Reason
-	if code < 300 && (method == "INVITE" || method == "UPDATE") {
+	if code < 300 && (targetRefresh(method) || creating(method)) {
 		// RFC 3261 §12.2.1.2 and §12.2.2 — the target is refreshed on
-		// success; our Contact goes back.
+		// success; our Contact goes back (RFC 6665 §4.2.1.1, RFC 3515
+		// §2.4.2: a 2xx to SUBSCRIBE or REFER carries one too).
 		if t := remote(r); t != "" {
 			pd.to.target = t
 		}
@@ -348,6 +358,12 @@ func (c *Call) pendingResponse(pd *pending, cl *txn.Client, r *sip.Message) {
 	copyHeaders(r, out)
 	c.e.h.Relay(c, r, out, pd.from)
 	pd.tx.Respond(out)
+	switch {
+	case method == "NOTIFY":
+		c.notified(pd.tx.Req, code)
+	case (method == "SUBSCRIBE" || method == "REFER") && code < 300:
+		c.subscribed(pd.tx.Req, r)
+	}
 	if method == "INVITE" && code < 300 {
 		n, _, _ := pd.tx.Req.CSeq()
 		rn, _, _ := r.CSeq()

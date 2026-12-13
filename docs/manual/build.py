@@ -781,7 +781,13 @@ ROLE_NOTES = {
         "policy, not a 3GPP procedure, for phones that do not do SRTP; they never use the NULL suites. DTLS-SRTP offers "
         "get 488.",
         "OPTIONS to the IBCF itself are answered 200 on both sides, for peers that check the link. REGISTER gets 403. "
-        "SUBSCRIBE, NOTIFY and REFER inside a call get 501; registration to a peer (`register: true`) is not built.",
+        "Registration to a peer (`register: true`) is not built.",
+        "REFER (call transfer) and SUBSCRIBE (event subscriptions) cross only with peers that have `refer: true` or "
+        "`subscribe: true`; otherwise they get 403, inside a call or on their own. A subscription is its own pair of "
+        "dialogs, ended when the subscription ends (a NOTIFY with Subscription-State terminated, or no refresh before it "
+        "expires). A Refer-To crosses as sent; the call IDs in a Replaces (and in Replaces or Target-Dialog header "
+        "fields) are changed to the ones the other side knows, so an attended transfer across the border finds its call. "
+        "A Refer-To naming an address inside our network is not hidden from the peer.",
         "The Peers page shows each peer's calls in and out, active calls and the last refusal; the Calls page lists the "
         "calls with both dialogs and has a Release button (BYE both ways, or 480 before the answer).",
     ],

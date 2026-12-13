@@ -534,6 +534,8 @@ function IBCFPeers({ s }: { s: IBCFStatus }) {
                   {p.name}
                   {p.emergency && <> <Pill tone="warn">emergency</Pill></>}
                   {p.auth && <> <Pill tone="idle">auth</Pill></>}
+                  {p.refer && <> <Pill tone="idle">REFER</Pill></>}
+                  {p.subscribe && <> <Pill tone="idle">SUBSCRIBE</Pill></>}
                 </td>
                 <td>{p.uri}</td>
                 <td>

@@ -45,6 +45,8 @@ type IBCFPeer struct {
 	Addresses     []string   `json:"addresses" nullable:"false" doc:"Requests from these are the peer's."`
 	Trusted       bool       `json:"trusted" doc:"Inside our trust domain: no boundary screening."`
 	Emergency     bool       `json:"emergency" doc:"May send emergency calls."`
+	Refer         bool       `json:"refer" doc:"REFER may cross to and from the peer."`
+	Subscribe     bool       `json:"subscribe" doc:"SUBSCRIBE may cross to and from the peer."`
 	Auth          bool       `json:"auth" doc:"Answers the peer's digest challenges."`
 	In            uint64     `json:"in" doc:"Calls and requests from the peer."`
 	Out           uint64     `json:"out" doc:"Calls and requests to the peer."`
@@ -132,7 +134,7 @@ func (p IBCF) status() IBCFStatus {
 	for _, peer := range set.Peers {
 		st := p.Core.PeerStats(peer.Name)
 		ip := IBCFPeer{Name: peer.Name, URI: peer.URI, Addresses: []string{}, Trusted: peer.Trusted, Emergency: peer.Emergency,
-			Auth: peer.Auth != nil, In: st.In, Out: st.Out, Active: st.Active, Refused: st.Refused,
+			Refer: peer.Refer, Subscribe: peer.Subscribe, Auth: peer.Auth != nil, In: st.In, Out: st.Out, Active: st.Active, Refused: st.Refused,
 			LastRefusal: st.LastRefusal, LastRefusalAt: when(st.LastRefusalAt)}
 		for _, a := range peer.Addresses {
 			ip.Addresses = append(ip.Addresses, a.String())

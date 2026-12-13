@@ -43,10 +43,13 @@ func (c *Call) firstRequest() {
 	out.Add("To", b.RemoteURI)
 	out.Add("Call-ID", b.CallID)
 	out.Add("CSeq", itoa(int(b.localSeq))+" "+m.Method)
-	if m.Method == "INVITE" {
+	if creating(m.Method) {
 		out.Add("Contact", "<"+b.Side.Contact+">")
 	}
 	copyHeaders(m, out)
+	// RFC 3891 — an INVITE with Replaces names a dialog that may pass
+	// through us: its IDs as the other side knows them.
+	c.e.translateDialogs(c.aSide, out)
 	if code := c.e.h.Relay(c, m, out, b); code >= 300 {
 		c.tx.Reply(code)
 		c.end("refused by the role")
@@ -193,6 +196,10 @@ func (c *Call) bResponse(cl *txn.Client, r *sip.Message) {
 	if c.tx.Req.Method != "INVITE" {
 		if code >= 200 {
 			c.client = nil
+			if c.sub && code < 300 {
+				c.subAnswer(r)
+				return
+			}
 			c.finalNonInvite(r)
 		}
 		return
@@ -296,6 +303,7 @@ func (c *Call) pairFor(r *sip.Message) *pair {
 	}
 	p := &pair{a: a, b: &b}
 	c.pairs = append(c.pairs, p)
+	c.e.register(c, p)
 	return p
 }
 
@@ -314,7 +322,7 @@ func (c *Call) responseToA(p *pair, r *sip.Message) *sip.Message {
 	}
 	out := sip.NewResponse(c.tx.Req, r.StatusCode, tag)
 	out.Reason = r.Reason
-	if p != nil && c.tx.Req.Method == "INVITE" {
+	if p != nil && creating(c.tx.Req.Method) {
 		// RFC 3261 §12.1.1 — a response that makes a dialog carries the
 		// request's Record-Route and our Contact.
 		rr, _ := c.tx.Req.List("Record-Route")
@@ -485,7 +493,11 @@ func (c *Call) release(why string) {
 		c.end(why)
 		return
 	}
-	if p := c.confirmed; p != nil {
+	if p := c.confirmed; p != nil && !c.sub {
+		// A subscription dialog has no BYE: it ends with its subscriptions.
+		// OPEN: RFC 6665 §4.2.2 — a NOTIFY "terminated" to the subscriber
+		// and a SUBSCRIBE Expires 0 to the notifier could end them at once;
+		// not sent.
 		c.request(p.a, "BYE", nil, nil)
 		c.request(p.b, "BYE", nil, nil)
 	}

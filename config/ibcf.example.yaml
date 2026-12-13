@@ -71,6 +71,11 @@ peers:
     # true: a tel: Request-URI is sent as sip:+number@<uri host>;user=phone (RFC 3261
     # 19.1.6), for peers that take no tel URIs (most SIP trunks).
     tel_to_sip: true
+    # REFER (call transfer, RFC 3515) and SUBSCRIBE (event subscriptions, RFC 6665)
+    # to and from this peer, in calls or on their own. Off when left out: they get 403.
+    # A Refer-To crosses as sent; only the call IDs of a Replaces in it are translated.
+    refer: false
+    subscribe: false
     # Answers the peer's digest challenges (401/407). Leave out when it trusts our address.
     # auth: {user: "trunk-user", password: "CHANGE-ME"}
     remove_headers: []  # more header fields removed both ways, e.g. [User-Agent, Server]

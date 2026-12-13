@@ -213,11 +213,15 @@ export interface components {
              * @description Calls and requests to the peer.
              */
             out: number;
+            /** @description REFER may cross to and from the peer. */
+            refer: boolean;
             /**
              * Format: int64
              * @description Requests from the peer refused here.
              */
             refused: number;
+            /** @description SUBSCRIBE may cross to and from the peer. */
+            subscribe: boolean;
             /** @description Inside our trust domain: no boundary screening. */
             trusted: boolean;
             /** @description Where requests to the peer go. */

@@ -213,11 +213,19 @@
             "minimum": 0,
             "type": "integer"
           },
+          "refer": {
+            "description": "REFER may cross to and from the peer.",
+            "type": "boolean"
+          },
           "refused": {
             "description": "Requests from the peer refused here.",
             "format": "int64",
             "minimum": 0,
             "type": "integer"
+          },
+          "subscribe": {
+            "description": "SUBSCRIBE may cross to and from the peer.",
+            "type": "boolean"
           },
           "trusted": {
             "description": "Inside our trust domain: no boundary screening.",
@@ -234,6 +242,8 @@
           "addresses",
           "trusted",
           "emergency",
+          "refer",
+          "subscribe",
           "auth",
           "in",
           "out",

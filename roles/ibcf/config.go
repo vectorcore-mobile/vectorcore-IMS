@@ -63,6 +63,8 @@ type PeerConfig struct {
 	Emergency *bool    `yaml:"emergency"`
 	Register  *bool    `yaml:"register"`
 	TelToSIP  *bool    `yaml:"tel_to_sip"`
+	Refer     *bool    `yaml:"refer"`
+	Subscribe *bool    `yaml:"subscribe"`
 	Auth      *struct {
 		User     string `yaml:"user"`
 		Password string `yaml:"password"`
@@ -117,6 +119,9 @@ func (c *Config) Settings() (Settings, error) {
 			}
 		}
 		peer.Trusted, peer.Emergency, peer.TelToSIP = *p.Trusted, *p.Emergency, *p.TelToSIP
+		// Off unless set (operator decision 2026-12-13).
+		peer.Refer = p.Refer != nil && *p.Refer
+		peer.Subscribe = p.Subscribe != nil && *p.Subscribe
 		// OPEN: TS 24.229 §5.10.5 — "The IBCF, although acting as a UA, does
 		// not initiate any registration of its associated addresses. These
 		// are assumed to be known by peer-to-peer arrangements within the IM
@@ -232,10 +237,15 @@ type Peer struct {
 	// URI at the peer's host (RFC 3261 §19.1.6), for peers that take no
 	// tel URIs.
 	TelToSIP bool
-	Auth     *Credentials // answers the peer's digest challenges
-	Remove   []string     // header fields removed in both directions
-	Codecs   []string     // codecs added to offers sent to the peer
-	SRTP     SRTPMode     // encrypted media toward the peer (media.go)
+	// Refer, Subscribe: REFER (RFC 3515) and SUBSCRIBE (RFC 6665) may cross
+	// to and from the peer, outside a dialog or inside one; without them
+	// they get 403 (§5.10.1, local policy; operator decision 2026-12-13:
+	// off unless set). NOTIFY follows the subscription it belongs to.
+	Refer, Subscribe bool
+	Auth             *Credentials // answers the peer's digest challenges
+	Remove           []string     // header fields removed in both directions
+	Codecs           []string     // codecs added to offers sent to the peer
+	SRTP             SRTPMode     // encrypted media toward the peer (media.go)
 }
 
 // SRTPMode is how a peer's media is encrypted.

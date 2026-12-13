@@ -411,7 +411,8 @@ func TestRefused(t *testing.T) {
 			// An emergency call from a peer not allowed them.
 			{r.carrier, outAddr, request("INVITE", "urn:service:sos", "10.0.0.20:5060", "", ""), "403 INVITE"},
 			{r.carrier, outAddr, request("REGISTER", "sip:ims.example", "10.0.0.20:5060", "", ""), "403 REGISTER"},
-			{r.carrier, outAddr, request("SUBSCRIBE", "sip:+15550001@10.0.0.2", "10.0.0.20:5060", "", ""), "501 SUBSCRIBE"},
+			// subscribe: false (the default).
+			{r.carrier, outAddr, request("SUBSCRIBE", "sip:+15550001@10.0.0.2", "10.0.0.20:5060", "Event: presence\n", ""), "403 SUBSCRIBE"},
 			// A peer's keep-alive.
 			{r.carrier, outAddr, request("OPTIONS", "sip:10.0.0.2:5060", "10.0.0.20:5060", "", ""), "200 OPTIONS"},
 			// Inside, not trusted.
@@ -424,7 +425,7 @@ func TestRefused(t *testing.T) {
 		}
 		r.icscf1.none()
 		r.carrier.none()
-		if s := r.x.PeerStats("carrier"); s.Refused != 2 || !strings.Contains(s.LastRefusal, "emergency") {
+		if s := r.x.PeerStats("carrier"); s.Refused != 3 || !strings.Contains(s.LastRefusal, "SUBSCRIBE") {
 			t.Errorf("peer %+v", s)
 		}
 	})
@@ -672,6 +673,52 @@ func FuzzScreen(f *testing.F) {
 		screenIn(m.Clone())
 		if m.IsRequest() {
 			_ = telToSIP(m.RequestURI, "sip:[2001:db8::1]:5070")
+		}
+	})
+}
+
+// inCall is a request of the carrier's call (request's Call-ID and tag)
+// after the 200 with To tag tag.
+func inCall(method string, cseq int, tag, extra string) string {
+	s := request(method, "sip:10.0.0.2:5060;transport=tcp", "10.0.0.20:5060", extra, "")
+	s = strings.Replace(s, "To: <tel:+15551234>\r\n", "To: <tel:+15551234>;tag="+tag+"\r\n", 1)
+	return strings.Replace(s, "CSeq: 1 "+method, fmt.Sprintf("CSeq: %d %s", cseq, method), 1)
+}
+
+// TestReferInCall: a REFER from the peer inside a call is refused unless
+// the peer has refer: true (operator decision 2026-12-13); allowed, it
+// crosses with its Refer-To as sent and its NOTIFY comes back.
+func TestReferInCall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		set := settings()
+		set.Media = false
+		r := newRig(t, set)
+		defer r.e.Close()
+		send(r.carrier, outAddr, request("INVITE", "sip:+15550001@10.0.0.2", "10.0.0.20:5060", "", ""))
+		inv := r.icscf1.expect("INVITE")
+		r.icscf1.reply(inAddr, inv, 200, "", "")
+		tag := tagOf(r.carrier.expect("200 INVITE").Get("To"))
+		send(r.carrier, outAddr, inCall("ACK", 1, tag, ""))
+		r.icscf1.expect("ACK")
+		referTo := "Refer-To: <sip:+15550002@carrier.example;user=phone>\n"
+		send(r.carrier, outAddr, inCall("REFER", 2, tag, referTo))
+		r.carrier.expect("403 REFER")
+		r.icscf1.none()
+
+		set.Peers[0].Refer = true
+		if err := r.x.Apply(set); err != nil {
+			t.Fatal(err)
+		}
+		send(r.carrier, outAddr, inCall("REFER", 3, tag, referTo))
+		ref := r.icscf1.expect("REFER")
+		if ref.Get("Refer-To") != "<sip:+15550002@carrier.example;user=phone>" || ref.Get("Contact") != "<sip:10.0.0.1:5060;transport=tcp>" {
+			t.Errorf("REFER inside:\n%s", ref.Bytes())
+		}
+		leaks(t, ref, "10.0.0.20", "caller1", "call1")
+		r.icscf1.reply(inAddr, ref, 202, "", "")
+		r.carrier.expect("202 REFER")
+		if calls := r.x.Calls(); len(calls) != 1 {
+			t.Errorf("calls %+v", calls)
 		}
 	})
 }

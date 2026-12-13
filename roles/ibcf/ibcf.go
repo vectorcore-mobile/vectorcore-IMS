@@ -13,7 +13,6 @@
 // OPEN, not built (operator decision 2026-12-12 for the first build):
 //   - registration through the IBCF (§5.10.2.1, §5.10.3.1, roaming): REGISTER
 //     gets 403;
-//   - SUBSCRIBE/NOTIFY and REFER: refused by the B2BUA;
 //   - STIR/SHAKEN (§5.10.3.2 step 9), Ms (§5.10.10), annex I routing;
 //   - §5.10.1: a B2BUA between visited and home network keeps Call-ID and
 //     tags; no roaming peer exists here;
@@ -205,6 +204,9 @@ func (x *IBCF) exit(set *Settings, r *b2bua.Incoming) b2bua.Decision {
 	if p == nil {
 		return b2bua.Decision{Reject: 404, Why: "the Route entry after ours is no configured peer"}
 	}
+	if why := notAllowed(p, m.Method); why != "" {
+		return b2bua.Decision{Reject: 403, Why: why}
+	}
 	target := b2bua.Target{Dests: x.resolve(p.URI)}
 	if p.TelToSIP {
 		target.RequestURI = telToSIP(m.RequestURI, p.URI)
@@ -235,6 +237,9 @@ func (x *IBCF) entry(set *Settings, r *b2bua.Incoming) b2bua.Decision {
 	refuse := func(code int, why string) b2bua.Decision {
 		x.count(p.Name, func(s *PeerStats) { s.Refused++; s.LastRefusal, s.LastRefusalAt = why, time.Now() })
 		return b2bua.Decision{Reject: code, Why: why}
+	}
+	if why := notAllowed(p, m.Method); why != "" {
+		return refuse(403, why)
 	}
 	routes, err := m.List("Route")
 	if err != nil {
@@ -281,6 +286,18 @@ func (x *IBCF) Relay(c *b2bua.Call, in, out *sip.Message, toward *b2bua.Leg) int
 		return 0
 	}
 	toPeer := toward.Side == x.outside
+	if out.IsRequest() {
+		// Inside a dialog too: a REFER in a call (§5.10.1, local policy).
+		if why := notAllowed(p, out.Method); why != "" {
+			x.log.Info("request refused", "peer", p.Name, "method", out.Method, "why", why)
+			return 403
+		}
+	}
+	// The Refer-To of a REFER crosses as sent: only dialog IDs of a
+	// Replaces in it are translated, by the B2BUA (operator decision
+	// 2026-12-13). OPEN: a Refer-To naming a host or address inside our
+	// network (a UE's contact, a core host name) is not screened toward
+	// the peer (§5.10.4 configuration hiding is "can include").
 	if !p.Trusted {
 		if toPeer {
 			screenOut(out)
@@ -515,6 +532,17 @@ func hasParam(route, name string) bool {
 }
 
 // emergencyURN: a service URN with top-level service "sos" (RFC 5031).
+// notAllowed gives why a method may not cross with peer p, or "".
+func notAllowed(p *Peer, method string) string {
+	switch {
+	case method == "REFER" && !p.Refer:
+		return "REFER not allowed with this peer (refer: false)"
+	case method == "SUBSCRIBE" && !p.Subscribe:
+		return "SUBSCRIBE not allowed with this peer (subscribe: false)"
+	}
+	return ""
+}
+
 func emergencyURN(s string) bool {
 	l := strings.ToLower(s)
 	return l == "urn:service:sos" || strings.HasPrefix(l, "urn:service:sos.")
