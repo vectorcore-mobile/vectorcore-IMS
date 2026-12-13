@@ -59,19 +59,17 @@ func (i *ICSCF) register(req *proxy.Request, trusted bool) proxy.Decision {
 		return proxy.Decision{Reject: code, Why: "HSS refused the UAR: " + a.Result.String()}
 	}
 
+	q := cx.UserAuthorization{Public: public, Private: private, Visited: visited, Type: typ}
 	var targets []string
-	reselect := false
-	if a.ServerName != "" {
+	reselect := i.mayReselect(m)
+	assigned := a.ServerName != ""
+	if assigned {
 		// TS 24.229 §5.3.1.2 — "a valid SIP URI" from the HSS; one that is not
 		// is "incorrect information from the HSS" (§5.3.1.3): 480.
 		if u, err := sip.ParseURI(a.ServerName); err != nil || !u.IsSIP() {
 			return proxy.Decision{Reject: 480, Why: "HSS sent a Server-Name that is not a SIP URI"}
 		}
 		targets = []string{a.ServerName}
-		// OPEN: TS 24.229 §5.3.1.3 second bullet, TS 29.229 §6.3.24 — when the
-		// assigned S-CSCF fails, a new UAR with REGISTRATION_AND_CAPABILITIES
-		// gives the capabilities to pick another one. Not done yet: the
-		// failure is passed on (504 when it does not answer).
 	} else {
 		targets = i.choose(a.Capabilities)
 		if len(targets) == 0 {
@@ -79,11 +77,28 @@ func (i *ICSCF) register(req *proxy.Request, trusted bool) proxy.Decision {
 			i.noSCSCF(public, a.Capabilities)
 			return proxy.Decision{Reject: 600, Why: "no S-CSCF has the required capabilities"}
 		}
-		reselect = i.mayReselect(m)
+		if !reselect {
+			targets = targets[:1]
+		}
 	}
-	if !reselect {
-		targets = targets[:1]
+	hops := i.registerHops(targets, 1)
+	i.log.Info("REGISTER", "public", public, "type", typ, "result", a.Result.String(), "scscf", targets)
+	if len(hops) == 0 {
+		// The selected S-CSCF cannot be reached: as if it did not answer.
+		return proxy.Decision{Reject: 504, Why: "S-CSCF not found"}
 	}
+	d := registerDecision(hops)
+	if assigned && reselect {
+		// §5.3.1.3 second bullet — the assigned S-CSCF failed: ask the HSS
+		// for capabilities and select another one.
+		d.Recover = i.reselectRegister(m.Clone(), q, a.ServerName)
+	}
+	return d
+}
+
+// registerHops makes a hop for each S-CSCF; from index fresh on they are newly
+// selected ones.
+func (i *ICSCF) registerHops(targets []string, fresh int) []proxy.Hop {
 	var hops []proxy.Hop
 	for n, t := range targets {
 		u, err := sip.ParseURI(t)
@@ -94,7 +109,7 @@ func (i *ICSCF) register(req *proxy.Request, trusted bool) proxy.Decision {
 		// TS 24.229 §5.3.1.2 — the Request-URI becomes the S-CSCF's URI.
 		// §5.3.1.3 — a newly selected S-CSCF gets "scscf-reselection" in it.
 		ruri := u
-		if n > 0 {
+		if n >= fresh {
 			ruri = withFlag(u, "scscf-reselection")
 		}
 		// One address per S-CSCF: a later hop is a different S-CSCF, as
@@ -111,11 +126,10 @@ func (i *ICSCF) register(req *proxy.Request, trusted bool) proxy.Decision {
 		h.Timeout = i.cfg().RegisterTimeout
 		hops = append(hops, h)
 	}
-	i.log.Info("REGISTER", "public", public, "type", typ, "result", a.Result.String(), "scscf", targets)
-	if len(hops) == 0 {
-		// The selected S-CSCF cannot be reached: as if it did not answer.
-		return proxy.Decision{Reject: 504, Why: "S-CSCF not found"}
-	}
+	return hops
+}
+
+func registerDecision(hops []proxy.Hop) proxy.Decision {
 	return proxy.Decision{
 		Hops: hops,
 		// TS 24.229 §5.3.1.3 — a 3xx or 480 from the S-CSCF, or no answer (also

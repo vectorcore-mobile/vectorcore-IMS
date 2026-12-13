@@ -191,3 +191,20 @@ func FuzzParse(f *testing.F) {
 		_ = parse(m)
 	})
 }
+
+// TS 29.229 §6.3.59 — LIA-Flags bit 0 is PSI Direct Routing; other bits are
+// discarded.
+func TestLIAFlags(t *testing.T) {
+	for _, tc := range []struct {
+		flags uint32
+		want  bool
+	}{{1, true}, {3, true}, {2, false}} {
+		a := parse(codec.NewAnswer(codec.NewRequest(302, AppID).Build()).Add(u32(avpLIAFlags, gpp, tc.flags)).Build())
+		if a.PSIDirect != tc.want {
+			t.Errorf("flags %d: %v", tc.flags, a.PSIDirect)
+		}
+	}
+	if parse(codec.NewAnswer(codec.NewRequest(302, AppID).Build()).Build()).PSIDirect {
+		t.Error("set without LIA-Flags")
+	}
+}

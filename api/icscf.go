@@ -31,6 +31,7 @@ type ICSCFStatus struct {
 	PassedOn      uint64 `json:"passed_on" doc:"Requests forwarded on their Route or Request-URI."`
 	Rejected      uint64 `json:"rejected" doc:"Requests answered here with an error."`
 	NoSCSCF       uint64 `json:"no_scscf" doc:"Times no S-CSCF had the capabilities the HSS asked for."`
+	Reselections  uint64 `json:"reselections" doc:"Times another S-CSCF was selected after the assigned one failed (S-CSCF restoration)."`
 
 	Cx       CxStatus       `json:"cx"`
 	SCSCF    []SCSCFEntry   `json:"scscf" nullable:"false"`
@@ -75,6 +76,7 @@ func (p ICSCF) status() ICSCFStatus {
 		c := &p.Core.Counters
 		s.Registrations, s.Terminating, s.PassedOn = c.Registrations.Load(), c.Terminating.Load(), c.PassedOn.Load()
 		s.Rejected, s.NoSCSCF = c.Rejected.Load(), c.NoSCSCF.Load()
+		s.Reselections = c.Reselections.Load()
 		for _, x := range p.Core.Settings().SCSCF {
 			caps := append([]uint32{}, x.Capabilities...)
 			s.SCSCF = append(s.SCSCF, SCSCFEntry{x.URI, caps})
@@ -122,6 +124,7 @@ func (p ICSCF) Metrics(w io.Writer) {
 	one("icscf_passed_on_total", "counter", "Requests forwarded on their Route or Request-URI.", "", s.PassedOn)
 	one("icscf_rejected_total", "counter", "Requests answered here with an error.", "", s.Rejected)
 	one("icscf_no_scscf_total", "counter", "Times no S-CSCF had the capabilities the HSS asked for.", "", s.NoSCSCF)
+	one("icscf_reselections_total", "counter", "Times another S-CSCF was selected after the assigned one failed.", "", s.Reselections)
 	one("icscf_cx_uar_total", "counter", "User-Authorization-Requests sent.", "", s.Cx.UARs)
 	one("icscf_cx_lir_total", "counter", "Location-Info-Requests sent.", "", s.Cx.LIRs)
 	one("icscf_cx_no_answer_total", "counter", "Cx requests without an answer.", "", s.Cx.NoAnswer)

@@ -38,9 +38,11 @@ ims:
   scscf:
     - {uri: "sip:scscf1.ims.example.net:6060", capabilities: [1, 2]}
     - {uri: "sip:scscf2.ims.example.net:6060", capabilities: [1]}
-  # Whether we support S-CSCF restoration (TS 24.229 5.3.1.3). With true, a
-  # re-REGISTER under IPsec may move to another S-CSCF when its S-CSCF fails;
-  # with false it gets 504.
+  # Whether we support S-CSCF restoration (TS 24.229 5.3.1.3, 5.3.2.2). With true, a
+  # re-REGISTER under IPsec may move to another S-CSCF when its S-CSCF fails
+  # (with false it gets 504), and a request to a user whose S-CSCF does not answer
+  # goes to another one. Either way the HSS is asked for capabilities first
+  # (User-Authorization-Type REGISTRATION_AND_CAPABILITIES): the HSS must support it.
   scscf_restoration: true
   # How long an S-CSCF has to answer a REGISTER before the next is tried, or 504
   # is sent (TS 24.229 5.3.1.3 NOTE 2). Less than 64 x transactions.t1.

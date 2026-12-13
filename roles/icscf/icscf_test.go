@@ -18,21 +18,32 @@ import (
 	"vectorcore-ims/internal/txn"
 )
 
-// fakeHSS answers with fixed answers and records the queries.
+// fakeHSS answers with fixed answers and records the queries. A query with
+// REGISTRATION_AND_CAPABILITIES gets uaaCaps or liaCaps, and capsErr.
 type fakeHSS struct {
-	uaa, lia cx.Answer
-	err      error
-	uar      []cx.UserAuthorization
-	lir      []string
+	uaa, lia         cx.Answer
+	err              error
+	uaaCaps, liaCaps cx.Answer
+	capsErr          error
+	uar              []cx.UserAuthorization
+	lir              []string
+	lirType          []*cx.Authorization
 }
 
 func (f *fakeHSS) UserAuthorization(q cx.UserAuthorization) (cx.Answer, error) {
 	f.uar = append(f.uar, q)
+	if q.Type == cx.RegistrationAndCapabilities {
+		return f.uaaCaps, f.capsErr
+	}
 	return f.uaa, f.err
 }
 
 func (f *fakeHSS) LocationInfo(public string, originating bool, typ *cx.Authorization) (cx.Answer, error) {
 	f.lir = append(f.lir, public)
+	f.lirType = append(f.lirType, typ)
+	if typ != nil && *typ == cx.RegistrationAndCapabilities {
+		return f.liaCaps, f.capsErr
+	}
 	return f.lia, f.err
 }
 

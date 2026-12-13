@@ -672,4 +672,28 @@ func TestRecover(t *testing.T) {
 		r.want(hopB, "")
 		r.in(ue, msg("ACK", ""))
 	})
+	test(t, func(r *rig) { // cancelled while Recover runs: 487, nothing sent on
+		var last int
+		var heard bool
+		again(r, &last, &heard, true)
+		release := make(chan struct{})
+		rec := r.d.Recover
+		r.d.Recover = func(m *sip.Message, h bool) (*sip.Message, Decision, bool) {
+			<-release // a Diameter query, say
+			return rec(m, h)
+		}
+		r.in(ue, msg("INVITE", ""))
+		r.answer(hopA, "INVITE", 500) // returns although Recover blocks
+		r.in(ue, msg("CANCEL", ""))
+		close(release)
+		synctest.Wait()
+		if last != 500 {
+			t.Errorf("Recover got %d", last)
+		}
+		r.want(hopB, "")
+		if got, _ := r.to(ue); !strings.Contains(got, "487") {
+			t.Errorf("sent to the caller: %q, want a 487", got)
+		}
+		r.in(ue, msg("ACK", ""))
+	})
 }

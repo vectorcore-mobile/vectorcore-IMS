@@ -109,7 +109,8 @@ type Decision struct {
 	// hop of any target sent a provisional response. With ok it returns a
 	// new request (as Route would leave it) and decision to go on with; that
 	// decision replaces this one, Started excepted. Not asked once the request
-	// is being cancelled.
+	// is being cancelled. It runs on a goroutine of its own and may block; a
+	// CANCEL that comes meanwhile is answered 487 when it returns.
 	Recover func(last *sip.Message, heard bool) (m *sip.Message, d Decision, ok bool)
 	// OnDone is called once when the request is finished.
 	OnDone func()

@@ -77,10 +77,6 @@ func (i *ICSCF) terminating(req *proxy.Request) proxy.Decision {
 			return proxy.Decision{Reject: 500, Why: "HSS sent a Server-Name that is not a SIP URI"}
 		}
 		targets = []string{a.ServerName}
-		// OPEN: TS 24.229 §5.3.2.2 first case — when the assigned S-CSCF does
-		// not answer and we support S-CSCF restoration, a LIR with
-		// REGISTRATION_AND_CAPABILITIES gives the capabilities to pick another
-		// one. Not done yet.
 	} else {
 		targets = i.choose(a.Capabilities)
 		if len(targets) == 0 {
@@ -97,6 +93,27 @@ func (i *ICSCF) terminating(req *proxy.Request) proxy.Decision {
 	if !reselect {
 		targets = targets[:1]
 	}
+	hops := i.terminatingHops(u, targets, 1)
+	i.log.Info("terminating", "method", m.Method, "public", public, "result", a.Result.String(), "scscf", targets)
+	if len(hops) == 0 {
+		// No destination is handled as a transport error: RFC 3261 §16.9 counts
+		// it as 503, which §16.7 item 6 turns into 500.
+		return proxy.Decision{Reject: 500, Why: "S-CSCF not found"}
+	}
+	d := proxy.Decision{Hops: hops}
+	// TS 24.229 §5.3.2.2 first case — the assigned S-CSCF does not answer and
+	// we support S-CSCF restoration: ask the HSS for capabilities and select
+	// another one. TS 23.380 §4.3.3 NOTE, TS 29.229 §6.3.59 — not when the
+	// Server-Name is the AS of a PSI (PSI Direct Routing).
+	if a.ServerName != "" && i.cfg().Restoration && !a.PSIDirect {
+		d.Recover = i.reselectTerminating(m.Clone(), u, public, a.ServerName)
+	}
+	return d
+}
+
+// terminatingHops makes a hop for each S-CSCF; from index fresh on they are
+// newly selected ones.
+func (i *ICSCF) terminatingHops(u sip.URI, targets []string, fresh int) []proxy.Hop {
 	var hops []proxy.Hop
 	for n, t := range targets {
 		su, err := sip.ParseURI(t)
@@ -115,7 +132,7 @@ func (i *ICSCF) terminating(req *proxy.Request) proxy.Decision {
 		// ref: Kamailio 6.1.1 ims_icscf/scscf_list.c adds no "lr" but sets the
 		// destination itself (informational; docs/kamailio-differences.md)
 		h := i.hop(addrs[0], []string{"<" + withFlag(su, "lr").String() + ">"})
-		if n > 0 {
+		if n >= fresh {
 			// §5.3.2.2 — "scscf-reselection" in the Request-URI of the request
 			// to a newly selected S-CSCF.
 			if u.IsSIP() {
@@ -123,17 +140,14 @@ func (i *ICSCF) terminating(req *proxy.Request) proxy.Decision {
 			}
 			// OPEN: TS 24.229 §5.3.2.2 — "scscf-reselection" is a SIP URI
 			// parameter; where does it go when the Request-URI is a tel URI?
-			// Left out.
+			// Left out. §7.2A.22.3 says it is "appended to the address of the
+			// S-CSCF", which on a terminating request is the Route, not the
+			// Request-URI that §5.3.2.2 names. Request-URI kept for now; on
+			// Cx the S-CSCF does not use it (it is for TS 29.562).
 		}
 		hops = append(hops, h)
 	}
-	i.log.Info("terminating", "method", m.Method, "public", public, "result", a.Result.String(), "scscf", targets)
-	if len(hops) == 0 {
-		// No destination is handled as a transport error: RFC 3261 §16.9 counts
-		// it as 503, which §16.7 item 6 turns into 500.
-		return proxy.Decision{Reject: 500, Why: "S-CSCF not found"}
-	}
-	return proxy.Decision{Hops: hops}
+	return hops
 }
 
 // lirRefusal maps an LIA that is not a success to the answer.

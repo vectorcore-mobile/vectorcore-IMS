@@ -31,6 +31,7 @@ type Counters struct {
 	PassedOn      atomic.Uint64 // requests forwarded on their Route or Request-URI
 	Rejected      atomic.Uint64 // requests answered here with an error
 	NoSCSCF       atomic.Uint64 // no S-CSCF had the capabilities the HSS asked for
+	Reselections  atomic.Uint64 // another S-CSCF selected after the assigned one failed
 }
 
 // ICSCF implements proxy.Router.

@@ -430,9 +430,28 @@ func (c *respContext) conclude() {
 	if best != nil {
 		last = best.r
 	}
-	if !cancelled && c.recover(last) {
+	c.mu.Lock()
+	rec := c.d.Recover != nil
+	c.mu.Unlock()
+	if !cancelled && rec {
+		// Recover may block (a Diameter query, say): not on the goroutine
+		// that delivered the last response or error.
+		go func() {
+			if !c.recover(last) {
+				c.fail(best, timeout)
+			}
+		}()
 		return
 	}
+	c.fail(best, timeout)
+}
+
+// fail answers the request after every branch failed (RFC 3261 §16.7 step 6):
+// with best, the best response received or made here, if there is one.
+func (c *respContext) fail(best *outcome, timeout bool) {
+	c.mu.Lock()
+	cancelled := c.byCaller
+	c.mu.Unlock()
 	switch {
 	case cancelled:
 		c.finish(sip.NewResponse(c.tx.Req, 487, c.tx.Tag), true)
@@ -713,6 +732,12 @@ func (c *respContext) recover(last *sip.Message) bool {
 		return false
 	}
 	c.mu.Lock()
+	if c.done || c.wantCancel || c.aborted {
+		// Given up while Recover ran: a CANCEL from the caller gets its 487
+		// (fail); after abort the answer is already sent.
+		c.mu.Unlock()
+		return false
+	}
 	c.d, c.waves, c.wave, c.branches, c.outcomes = d, waves(d), 0, nil, nil
 	c.mu.Unlock()
 	if d.Reject != 0 {

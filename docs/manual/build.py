@@ -559,7 +559,8 @@ story += [simple_table(["Program", "Does", "Talks to"], [
                "(with transcoding), NAT keep-alives, flood limit, session timers.",
      "Phones, I-CSCF, S-CSCF, E-CSCF, PCRF, PCF, rtpengine"],
     ["I-CSCF", "Entry point of the home network. Finds the S-CSCF of a user with the HSS: UAR for REGISTER, LIR for "
-               "requests to users; picks an S-CSCF by capabilities for a new registration.",
+               "requests to users; picks an S-CSCF by capabilities for a new registration, and another one when the "
+               "assigned S-CSCF fails (S-CSCF restoration).",
      "P-CSCF, S-CSCF, HSS"],
     ["S-CSCF", "Registrar and session controller. IMS AKA authentication (MAR), user profile (SAR), reg event, iFCs and "
                "ISC to application servers, routing of calls (static rules, ENUM, default route), network-initiated "
@@ -689,6 +690,12 @@ ROLE_NOTES = {
     "icscf": [
         "The S-CSCF URIs in `ims.scscf` must be exactly the Server-Name the HSS has for each S-CSCF (their `ims.name`).",
         "`scscf_register_timeout` must be less than 64 × `transactions.t1` (32 s with t1 500 ms).",
+        "With `scscf_restoration: true`, when the S-CSCF the HSS has assigned does not answer (a REGISTER also on 3xx "
+        "or 480), the I-CSCF asks the HSS for capabilities (UAR or LIR with User-Authorization-Type "
+        "REGISTRATION_AND_CAPABILITIES) and sends the request to another S-CSCF from `ims.scscf`. The HSS must support "
+        "IMS restoration; one that names the same S-CSCF again leaves the failure as it was. A request to an "
+        "application server hosting a PSI is never moved. A call to a user waits for the S-CSCF's transaction "
+        "timeout (32 s with t1 500 ms) unless the connection is refused at once.",
         "`transit_route` (normally the BGCF) takes calls to telephone numbers the HSS does not know, such as ported-out "
         "numbers; the BGCF's routes then place them. The BGCF must list the I-CSCF in its `ims.trusted`. Empty: 404.",
         "`psi_subdomains` lists domains of services hosted on an application server (Public Service Identities, such as "

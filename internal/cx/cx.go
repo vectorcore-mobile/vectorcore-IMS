@@ -51,6 +51,7 @@ const (
 	avpOriginatingReq   uint32 = 633
 	avpWildcardedPublic uint32 = 634
 	avpUARFlags         uint32 = 637
+	avpLIAFlags         uint32 = 653
 )
 
 const gpp = codec.Vendor3GPP
@@ -108,6 +109,9 @@ type Answer struct {
 	ServerName   string        // "" when absent
 	Capabilities *Capabilities // nil when absent; empty means any S-CSCF
 	Wildcarded   string        // LIA only
+	// PSIDirect is LIA-Flags bit 0, PSI Direct Routing Indication (TS 29.229
+	// §6.3.59): ServerName is the AS hosting a PSI. LIA only.
+	PSIDirect bool
 }
 
 // UserAuthorization is a UAR (TS 29.228 table 6.1.1.1).
@@ -260,6 +264,11 @@ func parse(m *codec.Message) Answer {
 	}
 	if w := m.FindAVP(avpWildcardedPublic, gpp); w != nil {
 		a.Wildcarded, _ = w.String()
+	}
+	if f := m.FindAVP(avpLIAFlags, gpp); f != nil {
+		// Other bits are discarded (table 6.3.59.1 NOTE).
+		v, _ := f.Uint32()
+		a.PSIDirect = v&1 != 0
 	}
 	if g := m.FindAVP(avpServerCaps, gpp); g != nil {
 		caps := &Capabilities{}
