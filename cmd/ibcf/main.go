@@ -192,6 +192,8 @@ func run(path string, debug bool) error {
 		if s != nil {
 			_ = s.Stop(c)
 		}
+		// Bindings with peers are removed while the sockets are open.
+		core.Close(c)
 		closeSIP()
 		// Every call runs its end path: its media is deleted at rtpengine.
 		engine.Close()

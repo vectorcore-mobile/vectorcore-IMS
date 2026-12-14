@@ -223,6 +223,9 @@
             "minimum": 0,
             "type": "integer"
           },
+          "registration": {
+            "$ref": "#/components/schemas/IBCFRegistration"
+          },
           "subscribe": {
             "description": "SUBSCRIBE may cross to and from the peer.",
             "type": "boolean"
@@ -249,6 +252,53 @@
           "out",
           "active",
           "refused"
+        ],
+        "type": "object"
+      },
+      "IBCFRegistration": {
+        "additionalProperties": false,
+        "properties": {
+          "aor": {
+            "type": "string"
+          },
+          "changed": {
+            "description": "When the state last changed.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "code": {
+            "description": "The last final response; absent for none or no response.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "reason": {
+            "description": "Why the last attempt failed.",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "registering",
+              "registered",
+              "failed",
+              "unregistered"
+            ],
+            "type": "string"
+          },
+          "until": {
+            "description": "When the binding expires.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "valid": {
+            "description": "A binding is in place: calls to the peer are sent.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "aor",
+          "state",
+          "valid",
+          "changed"
         ],
         "type": "object"
       },

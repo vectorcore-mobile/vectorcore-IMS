@@ -67,7 +67,19 @@ peers:
     # Whether it may send emergency calls to us (they go to inbound.ecscf). A carrier
     # routes its own subscribers' emergency calls: false.
     emergency: false
-    register: false     # registering to a peer is not built yet: must be false
+    # true: we register with the peer (a SIP trunk outside the IMS that wants it; not for a
+    # trusted peer, TS 24.229 5.10.5), with plain RFC 3261 REGISTER, answering its
+    # challenges with auth below. Calls to the peer get 503 (the BGCF tries its next exit)
+    # while no registration is in place. Calls it sends to our registered Contact take the
+    # called number from To. Needs the registration block:
+    register: false
+    # registration:
+    #   aor: "sip:trunk-user@carrier.example"   # our account at the peer (To, From)
+    #   registrar: "sip:carrier.example"        # leave out for the host of aor (RFC 3261 10.2.6)
+    #   expires: 3600s                          # asked for; the peer may grant less
+    #   refresh_before: 60s                     # refreshed this long before it expires
+    #   retry: 30s                              # after a failure; doubled each time ...
+    #   retry_max: 10m                          # ... up to this
     # true: a tel: Request-URI is sent as sip:+number@<uri host>;user=phone (RFC 3261
     # 19.1.6), for peers that take no tel URIs (most SIP trunks).
     tel_to_sip: true

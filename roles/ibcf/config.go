@@ -69,6 +69,16 @@ type PeerConfig struct {
 		User     string `yaml:"user"`
 		Password string `yaml:"password"`
 	} `yaml:"auth"`
+	// Registration is required when register is true, and not allowed
+	// otherwise.
+	Registration *struct {
+		Registrar     string          `yaml:"registrar"`
+		AOR           string          `yaml:"aor"`
+		Expires       config.Duration `yaml:"expires"`
+		RefreshBefore config.Duration `yaml:"refresh_before"`
+		Retry         config.Duration `yaml:"retry"`
+		RetryMax      config.Duration `yaml:"retry_max"`
+	} `yaml:"registration"`
 	Remove []string `yaml:"remove_headers"`
 	Codecs []string `yaml:"codecs"`
 	SRTP   string   `yaml:"srtp"`
@@ -122,14 +132,13 @@ func (c *Config) Settings() (Settings, error) {
 		// Off unless set (operator decision 2026-12-13).
 		peer.Refer = p.Refer != nil && *p.Refer
 		peer.Subscribe = p.Subscribe != nil && *p.Subscribe
-		// OPEN: TS 24.229 §5.10.5 — "The IBCF, although acting as a UA, does
-		// not initiate any registration of its associated addresses. These
-		// are assumed to be known by peer-to-peer arrangements within the IM
-		// CN subsystem." Whether that also rules out registering to a peer
-		// outside the IM CN subsystem (a SIP trunk) is not said. Registration
-		// is not built until a peer needs it (operator decision 2026-12-12).
-		if *p.Register {
-			return s, fmt.Errorf("%s.register: registering to a peer is not built yet; must be false", where)
+		peer.Register = *p.Register
+		if peer.Register != (p.Registration != nil) {
+			return s, fmt.Errorf("%s: registration is required with register: true, and only then", where)
+		}
+		if r := p.Registration; r != nil {
+			peer.Registration = &Registration{Registrar: r.Registrar, AOR: r.AOR, Expires: time.Duration(r.Expires),
+				RefreshBefore: time.Duration(r.RefreshBefore), Retry: time.Duration(r.Retry), RetryMax: time.Duration(r.RetryMax)}
 		}
 		if p.Auth != nil {
 			peer.Auth = &Credentials{User: p.Auth.User, Password: p.Auth.Password}
@@ -242,10 +251,19 @@ type Peer struct {
 	// they get 403 (§5.10.1, local policy; operator decision 2026-12-13:
 	// off unless set). NOTIFY follows the subscription it belongs to.
 	Refer, Subscribe bool
-	Auth             *Credentials // answers the peer's digest challenges
-	Remove           []string     // header fields removed in both directions
-	Codecs           []string     // codecs added to offers sent to the peer
-	SRTP             SRTPMode     // encrypted media toward the peer (media.go)
+	// Register: we register with the peer (register.go). TS 24.229
+	// §5.10.5 — "The IBCF ... does not initiate any registration of its
+	// associated addresses. These are assumed to be known by peer-to-peer
+	// arrangements within the IM CN subsystem." Read as covering peers
+	// inside the IM CN subsystem only: registering with a SIP trunk
+	// outside it is allowed, for untrusted peers only (operator decision
+	// 2026-12-13).
+	Register     bool
+	Registration *Registration
+	Auth         *Credentials // answers the peer's digest challenges
+	Remove       []string     // header fields removed in both directions
+	Codecs       []string     // codecs added to offers sent to the peer
+	SRTP         SRTPMode     // encrypted media toward the peer (media.go)
 }
 
 // SRTPMode is how a peer's media is encrypted.
@@ -257,6 +275,18 @@ const (
 	SRTPTerminate SRTPMode = "terminate" // always SRTP toward the peer, plain RTP inside
 	SRTPOpportune SRTPMode = "osrtp"     // SRTP toward the peer when it takes it (RFC 8643)
 )
+
+// Registration is how we register with a peer (RFC 3261 §10.2).
+type Registration struct {
+	// Registrar is the Request-URI of the REGISTER; "" for the host of the
+	// AOR (§10.2.6).
+	Registrar string
+	AOR       string // our account at the peer: To and From
+	// Expires is asked for; the binding is refreshed RefreshBefore its
+	// expiry (§10.2.4); a failure is retried after Retry, doubling up to
+	// RetryMax (§10.2.7).
+	Expires, RefreshBefore, Retry, RetryMax time.Duration
+}
 
 // Credentials answer a peer's challenges (RFC 3261 §22.2).
 type Credentials struct{ User, Password string }
@@ -297,6 +327,19 @@ func (s Settings) Validate() error {
 			bad(ownHeader(h), where+": remove_headers cannot name "+h+": it is built here")
 		}
 		bad(len(p.Codecs) > 0 && !s.Media, where+": codecs need rtpengine")
+		bad(p.Register != (p.Registration != nil), where+": registration is required with register: true, and only then")
+		if r := p.Registration; r != nil {
+			bad(p.Trusted, where+": register is for a peer outside the IM CN subsystem: not with trusted: true (TS 24.229 §5.10.5)")
+			a, err := sip.ParseURI(r.AOR)
+			bad(err != nil || !a.IsSIP() || !a.HasUser || a.Host == "" || a.Headers != "", where+": registration.aor must be a sip: URI with a user part")
+			if r.Registrar != "" {
+				g, err := sip.ParseURI(r.Registrar)
+				bad(err != nil || !g.IsSIP() || g.HasUser || g.Host == "" || g.Headers != "", where+": registration.registrar must be a sip: URI of a host, without user")
+			}
+			bad(r.Expires < time.Second, where+": registration.expires must be at least 1s")
+			bad(r.RefreshBefore <= 0 || r.RefreshBefore >= r.Expires, where+": registration.refresh_before must be positive and less than expires")
+			bad(r.Retry <= 0 || r.RetryMax < r.Retry, where+": registration.retry must be positive and retry_max at least retry")
+		}
 		switch p.SRTP {
 		case SRTPPass:
 		case SRTPTerminate, SRTPOpportune:

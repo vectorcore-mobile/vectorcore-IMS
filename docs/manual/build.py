@@ -781,7 +781,15 @@ ROLE_NOTES = {
         "policy, not a 3GPP procedure, for phones that do not do SRTP; they never use the NULL suites. DTLS-SRTP offers "
         "get 488.",
         "OPTIONS to the IBCF itself are answered 200 on both sides, for peers that check the link. REGISTER gets 403. "
-        "Registration to a peer (`register: true`) is not built.",
+        "Registration with a peer: for a SIP trunk outside the IMS that wants one, set `register: true` and a "
+        "`registration` block (`aor`, optional `registrar`, `expires`, `refresh_before`, `retry`, `retry_max`). The IBCF "
+        "sends a plain REGISTER (RFC 3261) from its outside address, with the AOR's user part in its Contact, answers "
+        "the peer's challenges with the peer's `auth`, refreshes before expiry and retries failures with a growing wait. "
+        "Not allowed for a trusted peer (TS 24.229 §5.10.5: inside the IMS nothing registers). While no registration is "
+        "in place (never registered, or expired), calls to the peer get 503 so the BGCF tries its next exit; a failed "
+        "refresh does not stop calls until the registration actually expires. Calls the peer sends to our registered "
+        "Contact take the called number from To. The binding is removed when the IBCF stops. The Peers page shows "
+        "registered or not registered, with the last failure; metric `ibcf_peer_registered`.",
         "REFER (call transfer) and SUBSCRIBE (event subscriptions) cross only with peers that have `refer: true` or "
         "`subscribe: true`; otherwise they get 403, inside a call or on their own. A subscription is its own pair of "
         "dialogs, ended when the subscription ends (a NOTIFY with Subscription-State terminated, or no refresh before it "

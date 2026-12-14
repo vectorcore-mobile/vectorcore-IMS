@@ -1,10 +1,6 @@
 package b2bua
 
 import (
-	"crypto/md5"
-	"crypto/sha256"
-	"encoding/hex"
-	"hash"
 	"strconv"
 	"strings"
 	"time"
@@ -505,59 +501,16 @@ func removePair(ps []*pair, p *pair) []*pair {
 }
 
 // withCredentials is the request again with an answer to the challenge in
-// r (RFC 3261 §22.2): the same Call-ID, From and To, CSeq one higher.
-// Digest of RFC 2617 with MD5 or SHA-256 (RFC 8760); qop "auth" or none.
-// It returns nil when the challenge cannot be answered.
+// r (RFC 3261 §22.2): the same Call-ID, From and To, CSeq one higher. It
+// returns nil when the challenge cannot be answered (sip.DigestAnswer).
 func withCredentials(req, r *sip.Message, cred *Credentials, l *Leg) *sip.Message {
 	chName, auName := "WWW-Authenticate", "Authorization"
 	if r.StatusCode == 407 {
 		chName, auName = "Proxy-Authenticate", "Proxy-Authorization"
 	}
-	ch := r.Get(chName)
-	scheme, parts := sip.DigestParams(ch)
-	if !strings.EqualFold(scheme, "Digest") || parts == nil {
+	v, ok := sip.DigestAnswer(r.Get(chName), req.Method, req.RequestURI, cred.User, cred.Password)
+	if !ok {
 		return nil
-	}
-	realm, nonce := sip.DigestGet(ch, "realm"), sip.DigestGet(ch, "nonce")
-	opaque, algo := sip.DigestGet(ch, "opaque"), sip.DigestGet(ch, "algorithm")
-	var h func() hash.Hash
-	switch strings.ToUpper(algo) {
-	case "", "MD5":
-		h = md5.New
-	case "SHA-256":
-		h = sha256.New
-	default:
-		return nil // -sess and others: OPEN, not answered
-	}
-	qop := ""
-	if q := sip.DigestGet(ch, "qop"); q != "" {
-		if !hasOption(q, "auth") {
-			return nil // auth-int: not answered
-		}
-		qop = "auth"
-	}
-	if nonce == "" {
-		return nil
-	}
-	H := func(s string) string { x := h(); x.Write([]byte(s)); return hex.EncodeToString(x.Sum(nil)) }
-	uri := req.RequestURI
-	ha1 := H(cred.User + ":" + realm + ":" + cred.Password)
-	ha2 := H(req.Method + ":" + uri)
-	nc, cnonce := "00000001", sip.NewTag()
-	resp := H(ha1 + ":" + nonce + ":" + ha2)
-	if qop != "" {
-		resp = H(ha1 + ":" + nonce + ":" + nc + ":" + cnonce + ":" + qop + ":" + ha2)
-	}
-	v := `Digest username="` + cred.User + `", realm="` + realm + `", nonce="` + nonce + `", uri="` + uri +
-		`", response="` + resp + `"`
-	if algo != "" {
-		v += ", algorithm=" + algo
-	}
-	if opaque != "" {
-		v += `, opaque="` + opaque + `"`
-	}
-	if qop != "" {
-		v += ", qop=" + qop + ", nc=" + nc + `, cnonce="` + cnonce + `"`
 	}
 	out := req.Clone()
 	out.Del(auName)

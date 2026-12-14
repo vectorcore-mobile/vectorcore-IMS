@@ -54,6 +54,19 @@ type IBCFPeer struct {
 	Refused       uint64     `json:"refused" doc:"Requests from the peer refused here."`
 	LastRefusal   string     `json:"last_refusal,omitempty"`
 	LastRefusalAt *time.Time `json:"last_refusal_at,omitempty"`
+	// Registration is set for a peer we register with.
+	Registration *IBCFRegistration `json:"registration,omitempty"`
+}
+
+// IBCFRegistration is our registration with a peer (RFC 3261 §10.2).
+type IBCFRegistration struct {
+	AOR     string     `json:"aor"`
+	State   string     `json:"state" enum:"registering,registered,failed,unregistered"`
+	Valid   bool       `json:"valid" doc:"A binding is in place: calls to the peer are sent."`
+	Until   *time.Time `json:"until,omitempty" doc:"When the binding expires."`
+	Code    int        `json:"code,omitempty" doc:"The last final response; absent for none or no response."`
+	Reason  string     `json:"reason,omitempty" doc:"Why the last attempt failed."`
+	Changed time.Time  `json:"changed" doc:"When the state last changed."`
 }
 
 // IBCFTarget is one entry of an inbound pool.
@@ -138,6 +151,10 @@ func (p IBCF) status() IBCFStatus {
 			LastRefusal: st.LastRefusal, LastRefusalAt: when(st.LastRefusalAt)}
 		for _, a := range peer.Addresses {
 			ip.Addresses = append(ip.Addresses, a.String())
+		}
+		if rs, ok := p.Core.RegStatus(peer.Name); ok && peer.Registration != nil {
+			ip.Registration = &IBCFRegistration{AOR: peer.Registration.AOR, State: string(rs.State),
+				Valid: time.Now().Before(rs.Until), Until: when(rs.Until), Code: rs.Code, Reason: rs.Reason, Changed: rs.Changed}
 		}
 		s.Peers = append(s.Peers, ip)
 	}
@@ -231,6 +248,21 @@ func (p IBCF) Metrics(w io.Writer) {
 				fmt.Fprintf(w, "%s{peer=%q} %d\n", m.name, x.Name, m.get(x))
 			}
 		}
+	}
+	first := true
+	for _, x := range s.Peers {
+		if x.Registration == nil {
+			continue
+		}
+		if first {
+			fmt.Fprintf(w, "# HELP ibcf_peer_registered A binding with the peer is in place (1) or not (0).\n# TYPE ibcf_peer_registered gauge\n")
+			first = false
+		}
+		v := 0
+		if x.Registration.Valid {
+			v = 1
+		}
+		fmt.Fprintf(w, "ibcf_peer_registered{peer=%q} %d\n", x.Name, v)
 	}
 	targets := append(append([]IBCFTarget{}, s.ICSCF...), s.ECSCF...)
 	if len(targets) > 0 {

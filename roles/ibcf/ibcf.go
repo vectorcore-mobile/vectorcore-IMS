@@ -10,6 +10,9 @@
 // the first I-CSCF of the pool that answers (step 4), an emergency call from a
 // peer allowed to send them to an E-CSCF (step 2C).
 //
+// Registration with peers outside the IM CN subsystem (SIP trunks): see
+// register.go.
+//
 // OPEN, not built (operator decision 2026-12-12 for the first build):
 //   - registration through the IBCF (§5.10.2.1, §5.10.3.1, roaming): REGISTER
 //     gets 403;
@@ -62,6 +65,9 @@ type IBCF struct {
 	outside *b2bua.Side
 	engine  *b2bua.Engine
 
+	regMu sync.Mutex
+	regs  map[string]*peerReg // by peer name (register.go)
+
 	mu    sync.Mutex
 	peers map[string]*PeerStats   // by peer name
 	pool  map[string]*TargetStats // by pool URI
@@ -86,7 +92,8 @@ func New(set Settings, dns resolve.DNS, rtp *rtpengine.Client, log *slog.Logger)
 	if (rtp == nil) == set.Media {
 		return nil, errors.New("ibcf: rtpengine must be given exactly when it is enabled")
 	}
-	x := &IBCF{dns: dns, log: log, rtp: rtp, peers: map[string]*PeerStats{}, pool: map[string]*TargetStats{}}
+	x := &IBCF{dns: dns, log: log, rtp: rtp, peers: map[string]*PeerStats{}, pool: map[string]*TargetStats{},
+		regs: map[string]*peerReg{}}
 	if err := x.Apply(set); err != nil {
 		return nil, err
 	}
@@ -102,6 +109,7 @@ func (x *IBCF) Apply(set Settings) error {
 		return errors.New("rtpengine.enabled changes only at restart")
 	}
 	x.set.Store(&set)
+	x.reconcile(&set)
 	return nil
 }
 
@@ -111,6 +119,7 @@ func (x *IBCF) Settings() Settings { return *x.set.Load() }
 // Attach joins the IBCF to its engine and the two sides.
 func (x *IBCF) Attach(e *b2bua.Engine, inside, outside *b2bua.Side) {
 	x.engine, x.inside, x.outside = e, inside, outside
+	x.reconcile(x.set.Load())
 }
 
 // call is the IBCF's state of one call (b2bua.Call.Data).
@@ -207,6 +216,13 @@ func (x *IBCF) exit(set *Settings, r *b2bua.Incoming) b2bua.Decision {
 	if why := notAllowed(p, m.Method); why != "" {
 		return b2bua.Decision{Reject: 403, Why: why}
 	}
+	if p.Register {
+		// No valid binding with the peer: 503, for the BGCF to try its
+		// next exit (operator decision 2026-12-13, register.go).
+		if r := x.reg(p.Name); r == nil || !r.c.Valid() {
+			return b2bua.Decision{Reject: 503, Why: "not registered with peer " + p.Name}
+		}
+	}
 	target := b2bua.Target{Dests: x.resolve(p.URI)}
 	if p.TelToSIP {
 		target.RequestURI = telToSIP(m.RequestURI, p.URI)
@@ -260,9 +276,19 @@ func (x *IBCF) entry(set *Settings, r *b2bua.Incoming) b2bua.Decision {
 		}
 		pool, what = set.ECSCF, "E-CSCF"
 	}
+	ruri := ""
+	if x.toContact(set, p, m.RequestURI) {
+		// To the Contact we registered: the called party is in To
+		// (register.go).
+		to, err := sip.ParseNameAddr(m.Get("To"))
+		if err != nil {
+			return refuse(400, "bad To")
+		}
+		ruri = to.URI
+	}
 	var targets []b2bua.Target
 	for _, u := range pool {
-		targets = append(targets, b2bua.Target{Route: []string{"<" + u + ">"}, Dests: x.resolve(u), Wait: set.TargetTimeout})
+		targets = append(targets, b2bua.Target{RequestURI: ruri, Route: []string{"<" + u + ">"}, Dests: x.resolve(u), Wait: set.TargetTimeout})
 	}
 	x.count(p.Name, func(s *PeerStats) { s.In++; s.Active++ })
 	x.log.Debug("call from a peer", "peer", p.Name, "to", what)

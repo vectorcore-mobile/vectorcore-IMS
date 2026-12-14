@@ -536,6 +536,13 @@ function IBCFPeers({ s }: { s: IBCFStatus }) {
                   {p.auth && <> <Pill tone="idle">auth</Pill></>}
                   {p.refer && <> <Pill tone="idle">REFER</Pill></>}
                   {p.subscribe && <> <Pill tone="idle">SUBSCRIBE</Pill></>}
+                  {p.registration && (
+                    <div title={p.registration.reason ?? ""}>
+                      {p.registration.valid ? <Pill tone="ok">registered</Pill> : <Pill tone="warn">not registered</Pill>}{" "}
+                      {p.registration.state === "failed" && p.registration.reason}
+                      {p.registration.until && p.registration.valid && ` until ${new Date(p.registration.until).toLocaleTimeString()}`}
+                    </div>
+                  )}
                 </td>
                 <td>{p.uri}</td>
                 <td>

@@ -220,12 +220,37 @@ export interface components {
              * @description Requests from the peer refused here.
              */
             refused: number;
+            registration?: components["schemas"]["IBCFRegistration"];
             /** @description SUBSCRIBE may cross to and from the peer. */
             subscribe: boolean;
             /** @description Inside our trust domain: no boundary screening. */
             trusted: boolean;
             /** @description Where requests to the peer go. */
             uri: string;
+        };
+        IBCFRegistration: {
+            aor: string;
+            /**
+             * Format: date-time
+             * @description When the state last changed.
+             */
+            changed: string;
+            /**
+             * Format: int64
+             * @description The last final response; absent for none or no response.
+             */
+            code?: number;
+            /** @description Why the last attempt failed. */
+            reason?: string;
+            /** @enum {string} */
+            state: "registering" | "registered" | "failed" | "unregistered";
+            /**
+             * Format: date-time
+             * @description When the binding expires.
+             */
+            until?: string;
+            /** @description A binding is in place: calls to the peer are sent. */
+            valid: boolean;
         };
         IBCFStatus: {
             /**

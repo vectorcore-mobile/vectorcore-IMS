@@ -258,7 +258,9 @@ func newRig(t *testing.T, set Settings) *rig {
 	x.Attach(r.e, side("inside", inAddr), side("outside", outAddr))
 	mk := func(name, addr string) *ua {
 		u := &ua{n: n, t: t, name: name, addr: netip.MustParseAddrPort(addr)}
+		n.mu.Lock() // a registration may be sending already
 		n.uas[u.addr.Addr()] = u
+		n.mu.Unlock()
 		return u
 	}
 	r.bgcf, r.carrier, r.other = mk("bgcf", "10.0.0.30:5060"), mk("carrier", "10.0.0.20:5060"), mk("other", "10.0.0.21:5060")
@@ -721,4 +723,78 @@ func TestReferInCall(t *testing.T) {
 			t.Errorf("calls %+v", calls)
 		}
 	})
+}
+
+// TestRegisterWithPeer: a peer we register with (operator decision
+// 2026-12-13): calls to it get 503 until a binding is in place; calls it
+// sends to our registered Contact take the called party from To; the
+// binding is removed at the end (RFC 3261 §10.2.2).
+func TestRegisterWithPeer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		set := settings()
+		set.Media = false
+		set.Peers[0].Auth = &Credentials{User: "trunk1", Password: "secret"}
+		set.Peers[0].Register = true
+		set.Peers[0].Registration = &Registration{Registrar: "sip:10.0.0.20:5060;transport=tcp", AOR: "sip:trunk1@carrier.example",
+			Expires: time.Hour, RefreshBefore: time.Minute, Retry: 30 * time.Second, RetryMax: 10 * time.Minute}
+		r := newRig(t, set)
+		defer r.e.Close()
+		reg := r.carrier.expect("REGISTER")
+		if reg.RequestURI != "sip:10.0.0.20:5060;transport=tcp" || reg.Get("Contact") != "<sip:trunk1@10.0.0.2:5060;transport=tcp>" ||
+			reg.Get("To") != "<sip:trunk1@carrier.example>" {
+			t.Errorf("REGISTER:\n%s", reg.Bytes())
+		}
+		out := func() string {
+			return request("INVITE", "tel:+15551234", "10.0.0.30:5060", "Route: <sip:ibcf.ims.example;lr>, <sip:10.0.0.20:5060;transport=tcp;lr>\n", "")
+		}
+		send(r.bgcf, inAddr, out())
+		r.bgcf.expect("503 INVITE")
+		r.carrier.reply(outAddr, reg, 401, `WWW-Authenticate: Digest realm="carrier.example", nonce="n1"`, "")
+		reg2 := r.carrier.expect("REGISTER")
+		if !strings.Contains(reg2.Get("Authorization"), `username="trunk1"`) {
+			t.Errorf("REGISTER again:\n%s", reg2.Bytes())
+		}
+		r.carrier.reply(outAddr, reg2, 200, "Expires: 600", "")
+		if st, ok := r.x.RegStatus("carrier"); !ok || st.State != "registered" {
+			t.Errorf("status %+v", st)
+		}
+		send(r.bgcf, inAddr, strings.Replace(out(), "Call-ID: call1", "Call-ID: call2", 1))
+		inv := r.carrier.expect("INVITE")
+		r.carrier.reply(outAddr, inv, 486, "", "")
+		r.bgcf.expect("486 INVITE")
+		r.carrier.expect("ACK")
+		// From the peer, to our Contact: the called party is in To.
+		send(r.carrier, outAddr, request("INVITE", "sip:trunk1@10.0.0.2:5060;transport=tcp", "10.0.0.20:5060", "", ""))
+		in := r.icscf1.expect("INVITE")
+		if in.RequestURI != "tel:+15551234" {
+			t.Errorf("Request-URI inside %s", in.RequestURI)
+		}
+		r.icscf1.reply(inAddr, in, 486, "", "")
+		r.carrier.expect("486 INVITE")
+		r.icscf1.expect("ACK")
+		done := make(chan struct{})
+		go func() { r.x.Close(context.Background()); close(done) }()
+		un := r.carrier.expect("REGISTER")
+		if un.Get("Expires") != "0" {
+			t.Errorf("removal:\n%s", un.Bytes())
+		}
+		r.carrier.reply(outAddr, un, 200, "", "")
+		<-done
+	})
+}
+
+func TestRegisterSettings(t *testing.T) {
+	set := settings()
+	set.Peers[1].Register = true // trusted
+	set.Peers[1].Registration = &Registration{AOR: "sip:carrier.example", Expires: time.Minute, RefreshBefore: time.Hour}
+	err := set.Validate()
+	for _, want := range []string{"not with trusted", "aor must be", "refresh_before", "retry must"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("want %q in %v", want, err)
+		}
+	}
+	set.Peers[1].Registration = nil
+	if err := set.Validate(); err == nil || !strings.Contains(err.Error(), "registration is required") {
+		t.Errorf("got %v", err)
+	}
 }
