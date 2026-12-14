@@ -102,8 +102,12 @@ func (s Settings) Validate() error {
 		"session_timer.interval must be whole seconds, at least 90s")
 	errs = append(errs, s.Emergency.Validate())
 	// resolve() only sends to listed core servers, and requests from an E-CSCF
-	// must be trusted too.
+	// must be trusted too. With emergency off no E-CSCF is used, so the list
+	// is not checked (Emergency.Validate skips it too).
 	for _, v := range s.Emergency.ECSCF {
+		if !s.Emergency.Enabled {
+			break
+		}
 		if u, err := sip.ParseURI(v); err == nil {
 			if a, err := netip.ParseAddr(u.Host); err == nil && !slices.Contains(s.Core, a) {
 				bad(true, "emergency.ecscf: "+u.Host+" must also be in ims.core")

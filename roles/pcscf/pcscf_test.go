@@ -556,6 +556,20 @@ func TestOneWayToFindICSCF(t *testing.T) {
 	}
 }
 
+// An E-CSCF outside ims.core is refused only when emergency calls are on.
+func TestECSCFNotInCore(t *testing.T) {
+	s := *newRig(t, nil).p.cfg()
+	s.Emergency.ECSCF = []string{"sip:192.0.2.70;lr"}
+	s.Emergency.Enabled = true
+	if s.Validate() == nil {
+		t.Error("enabled: accepted")
+	}
+	s.Emergency.Enabled = false
+	if err := s.Validate(); err != nil {
+		t.Errorf("disabled: %v", err)
+	}
+}
+
 // A Nokia 225 registers over UDP port 5060 and then calls over TCP from another
 // port. TS 33.203 §N.2.1.1 NOTE 5, §N.2.1.2.
 func TestOtherPort(t *testing.T) {
