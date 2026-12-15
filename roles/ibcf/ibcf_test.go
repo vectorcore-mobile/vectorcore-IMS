@@ -763,6 +763,9 @@ func TestRegisterWithPeer(t *testing.T) {
 		r.carrier.reply(outAddr, inv, 486, "", "")
 		r.bgcf.expect("486 INVITE")
 		r.carrier.expect("ACK")
+		// Its keep-alive to our Contact is answered here.
+		send(r.carrier, outAddr, request("OPTIONS", "sip:trunk1@10.0.0.2:5060;transport=tcp", "10.0.0.20:5060", "", ""))
+		r.carrier.expect("200 OPTIONS")
 		// From the peer, to our Contact: the called party is in To.
 		send(r.carrier, outAddr, request("INVITE", "sip:trunk1@10.0.0.2:5060;transport=tcp", "10.0.0.20:5060", "", ""))
 		in := r.icscf1.expect("INVITE")

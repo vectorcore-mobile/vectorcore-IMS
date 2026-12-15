@@ -139,6 +139,14 @@ func (x *IBCF) Route(r *b2bua.Incoming) b2bua.Decision {
 		// RFC 3261 §11.2 — OPTIONS to us (a peer's keep-alive) is answered.
 		return b2bua.Decision{Reject: 200, Why: "OPTIONS to us"}
 	}
+	if m.Method == "OPTIONS" && r.Side == x.outside {
+		// RFC 3261 §11.2 — the same for an OPTIONS to the Contact we
+		// registered with that peer (Asterisk's qualify): we are the UA
+		// there, not a user inside.
+		if p := peerByAddr(set, r.Src.Remote.Addr()); p != nil && x.toContact(set, p, m.RequestURI) {
+			return b2bua.Decision{Reject: 200, Why: "OPTIONS to our registered Contact"}
+		}
+	}
 	if m.Method == "REGISTER" {
 		d = b2bua.Decision{Reject: 403, Why: "registration through the IBCF is not supported"}
 	} else if r.Side == x.inside {
