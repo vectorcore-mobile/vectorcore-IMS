@@ -30,6 +30,7 @@
 package ibcf
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -294,6 +295,15 @@ func (x *IBCF) entry(set *Settings, r *b2bua.Incoming) b2bua.Decision {
 		}
 		ruri = to.URI
 	}
+	if !p.Trusted {
+		u, why := x.entryURI(set, p, cmp.Or(ruri, m.RequestURI))
+		if why != "" {
+			return refuse(404, why)
+		}
+		if u != "" {
+			ruri = u
+		}
+	}
 	var targets []b2bua.Target
 	for _, u := range pool {
 		targets = append(targets, b2bua.Target{RequestURI: ruri, Route: []string{"<" + u + ">"}, Dests: x.resolve(u), Wait: set.TargetTimeout})
@@ -545,11 +555,25 @@ func (x *IBCF) peerByURI(set *Settings, route string) *Peer {
 	}
 	for i := range set.Peers {
 		v, err := sip.ParseURI(set.Peers[i].URI)
-		if err == nil && v.Scheme == u.Scheme && strings.EqualFold(v.Host, u.Host) && v.Port == u.Port {
+		if err == nil && v.Scheme == u.Scheme && strings.EqualFold(v.Host, u.Host) && portOf(v) == portOf(u) {
 			return &set.Peers[i]
 		}
 	}
 	return nil
+}
+
+// portOf is the URI's port, or the default when none is written, so that
+// sip:a;lr names the same peer as sip:a:5060. Local policy for finding a peer:
+// RFC 3261 §19.1.4 would count the two URIs as different. RFC 3261 §18.2.1
+// and RFC 3263 §4.2 — 5060, or 5061 for sips and for TLS.
+func portOf(u sip.URI) int {
+	if u.Port != 0 {
+		return u.Port
+	}
+	if t, _ := u.Params.Get("transport"); u.Scheme == "sips" || strings.EqualFold(t, "tls") {
+		return 5061
+	}
+	return 5060
 }
 
 func hasParam(route, name string) bool {
@@ -580,6 +604,42 @@ func notAllowed(p *Peer, method string) string {
 func emergencyURN(s string) bool {
 	l := strings.ToLower(s)
 	return l == "urn:service:sos" || strings.HasPrefix(l, "urn:service:sos.")
+}
+
+// entryURI is the Request-URI a request from an untrusted peer enters with
+// when it is addressed to us: sip:+15551234@<IBCF> (a SIP trunk sends the
+// dialled number to the address of its peer) becomes tel:+15551234, as our
+// users register it and the I-CSCF routes it (TS 24.229 §5.3.2.1). The
+// S-CSCF finds no user at sip:+15551234@<IBCF> and answers 480.
+//
+// Local policy (operator decision 2026-12-15): TS 24.229 §5.10.3.2 names no
+// Request-URI translation on entry. A number without "+" is global only
+// with the peer's add_plus_digits; any other user part at our address is
+// refused (404) rather than guessed. Request-URIs not at our address are
+// kept. RFC 3966 §5.1.4 — global numbers start with "+"; visual separators
+// are dropped.
+//
+// It returns the new Request-URI, "" to keep it, or why it is refused.
+func (x *IBCF) entryURI(set *Settings, p *Peer, ruri string) (string, string) {
+	u, err := sip.ParseURI(ruri)
+	if err != nil || !u.IsSIP() || !u.HasUser || !x.hostIsUs(set, u) {
+		return "", ""
+	}
+	n := strings.Map(func(r rune) rune {
+		if strings.ContainsRune("-.()", r) {
+			return -1
+		}
+		return r
+	}, u.User)
+	digits := strings.TrimPrefix(n, "+")
+	ok := digits != "" && len(digits) <= 15 && strings.Trim(digits, "0123456789") == ""
+	switch {
+	case ok && n != digits:
+		return "tel:" + n, ""
+	case ok && p.AddPlus != 0 && len(digits) == p.AddPlus:
+		return "tel:+" + digits, ""
+	}
+	return "", "Request-URI at our address is not a global number"
 }
 
 // telToSIP turns tel:+15551234;x=y into sip:+15551234;x=y@host;user=phone

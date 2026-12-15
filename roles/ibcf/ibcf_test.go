@@ -370,7 +370,7 @@ func TestInFromPeer(t *testing.T) {
 			"P-Asserted-Identity: <sip:+15551234@carrier.example>\nP-Charging-Vector: icid-value=x\nFeature-Caps: *;+a\n"+
 				"Resource-Priority: esnet.0\nX-Secret: peer\n", sdpOut))
 		inv := r.icscf1.expect("INVITE")
-		if inv.Get("Route") != "<sip:10.0.0.40:5060;transport=tcp;lr>" || inv.RequestURI != "sip:+15550001@10.0.0.2" {
+		if inv.Get("Route") != "<sip:10.0.0.40:5060;transport=tcp;lr>" || inv.RequestURI != "tel:+15550001" {
 			t.Errorf("to the I-CSCF:\n%s", inv.Bytes())
 		}
 		leaks(t, inv, "10.0.0.20", "P-Asserted-Identity", "P-Charging-Vector", "Feature-Caps", "Resource-Priority", "X-Secret", "call1")
@@ -799,5 +799,66 @@ func TestRegisterSettings(t *testing.T) {
 	set.Peers[1].Registration = nil
 	if err := set.Validate(); err == nil || !strings.Contains(err.Error(), "registration is required") {
 		t.Errorf("got %v", err)
+	}
+}
+
+// A Route entry without a port names the peer whose URI has the default one.
+func TestPeerByURIPort(t *testing.T) {
+	set := settings()
+	x := &IBCF{}
+	for route, want := range map[string]string{
+		"<sip:10.0.0.20;lr>":                    "carrier",
+		"<sip:10.0.0.20:5060;transport=tcp;lr>": "carrier",
+		"<sip:10.0.0.20:5070;lr>":               "",
+		"<sips:10.0.0.20;lr>":                   "", // another scheme
+		"<sip:10.0.0.20;transport=tls;lr>":      "", // 5061
+	} {
+		got := ""
+		if p := x.peerByURI(&set, route); p != nil {
+			got = p.Name
+		}
+		if got != want {
+			t.Errorf("%s: %q, want %q", route, got, want)
+		}
+	}
+}
+
+// A number sent to our address enters as a tel URI (entryURI).
+func TestEntryURI(t *testing.T) {
+	set := settings()
+	x := &IBCF{}
+	carrier := &set.Peers[0]
+	for _, c := range []struct {
+		ruri    string
+		plus    int
+		want    string
+		refused bool
+	}{
+		{ruri: "sip:+15550001@10.0.0.2:5060;user=phone", want: "tel:+15550001"},
+		{ruri: "sip:+1-555-0001@10.0.0.2", want: "tel:+15550001"},
+		{ruri: "sip:15550001@10.0.0.2", refused: true},
+		{ruri: "sip:15550001@10.0.0.2", plus: 8, want: "tel:+15550001"},
+		{ruri: "sip:1555000@10.0.0.2", plus: 8, refused: true},
+		{ruri: "sip:alice@10.0.0.2", refused: true},
+		{ruri: "sip:+15550001@ims.example"}, // not at our address: kept
+		{ruri: "tel:+15550001"},
+	} {
+		carrier.AddPlus = c.plus
+		got, why := x.entryURI(&set, carrier, c.ruri)
+		if got != c.want || (why != "") != c.refused {
+			t.Errorf("%s (%d): %q %q", c.ruri, c.plus, got, why)
+		}
+	}
+}
+
+func TestAddPlusSettings(t *testing.T) {
+	set := settings()
+	set.Peers[0].AddPlus = 16
+	set.Peers[1].AddPlus = 11 // trusted
+	err := set.Validate()
+	for _, want := range []string{"0 to 15", "for an untrusted peer"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("want %q in %v", want, err)
+		}
 	}
 }

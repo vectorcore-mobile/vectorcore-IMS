@@ -65,6 +65,7 @@ type PeerConfig struct {
 	TelToSIP  *bool    `yaml:"tel_to_sip"`
 	Refer     *bool    `yaml:"refer"`
 	Subscribe *bool    `yaml:"subscribe"`
+	AddPlus   int      `yaml:"add_plus_digits"`
 	Auth      *struct {
 		User     string `yaml:"user"`
 		Password string `yaml:"password"`
@@ -132,6 +133,7 @@ func (c *Config) Settings() (Settings, error) {
 		// Off unless set (operator decision 2026-12-13).
 		peer.Refer = p.Refer != nil && *p.Refer
 		peer.Subscribe = p.Subscribe != nil && *p.Subscribe
+		peer.AddPlus = p.AddPlus
 		peer.Register = *p.Register
 		if peer.Register != (p.Registration != nil) {
 			return s, fmt.Errorf("%s: registration is required with register: true, and only then", where)
@@ -251,6 +253,10 @@ type Peer struct {
 	// they get 403 (§5.10.1, local policy; operator decision 2026-12-13:
 	// off unless set). NOTIFY follows the subscription it belongs to.
 	Refer, Subscribe bool
+	// AddPlus: from an untrusted peer, a Request-URI number of exactly this
+	// many digits without "+" is taken as a global number (entryURI); 0
+	// for none.
+	AddPlus int
 	// Register: we register with the peer (register.go). TS 24.229
 	// §5.10.5 — "The IBCF ... does not initiate any registration of its
 	// associated addresses. These are assumed to be known by peer-to-peer
@@ -327,6 +333,9 @@ func (s Settings) Validate() error {
 			bad(ownHeader(h), where+": remove_headers cannot name "+h+": it is built here")
 		}
 		bad(len(p.Codecs) > 0 && !s.Media, where+": codecs need rtpengine")
+		// ITU-T E.164 §6 — at most 15 digits.
+		bad(p.AddPlus < 0 || p.AddPlus > 15, where+": add_plus_digits must be 0 to 15")
+		bad(p.AddPlus != 0 && p.Trusted, where+": add_plus_digits is for an untrusted peer")
 		bad(p.Register != (p.Registration != nil), where+": registration is required with register: true, and only then")
 		if r := p.Registration; r != nil {
 			bad(p.Trusted, where+": register is for a peer outside the IM CN subsystem: not with trusted: true (TS 24.229 §5.10.5)")

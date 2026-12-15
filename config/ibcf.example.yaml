@@ -83,6 +83,10 @@ peers:
     # true: a tel: Request-URI is sent as sip:+number@<uri host>;user=phone (RFC 3261
     # 19.1.6), for peers that take no tel URIs (most SIP trunks).
     tel_to_sip: true
+    # A number this peer sends to our address without "+" (sip:15551234567@<ibcf>) is
+    # taken as global (tel:+15551234567) when it has exactly this many digits; other
+    # numbers without "+" get 404. 0 or left out: none. Not for a trusted peer.
+    add_plus_digits: 0
     # REFER (call transfer, RFC 3515) and SUBSCRIBE (event subscriptions, RFC 6665)
     # to and from this peer, in calls or on their own. Off when left out: they get 403.
     # A Refer-To crosses as sent; only the call IDs of a Replaces in it are translated.

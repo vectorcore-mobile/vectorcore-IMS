@@ -759,11 +759,16 @@ ROLE_NOTES = {
         "listen on UDP and TCP. `ims.trusted` lists the BGCFs (and E-CSCFs) that send calls out; requests over TCP come "
         "from the sender's host address.",
         "Calls out: the BGCF sends Route: <ibcf>, <peer uri;lr>. Exactly one Route must be left after our own, and it "
-        "must be a peer's `uri`; otherwise 404. With `tel_to_sip` a tel: Request-URI becomes "
+        "must be a peer's `uri` (a missing port counts as 5060, or 5061 for sips and TLS); otherwise 404. With `tel_to_sip` a tel: Request-URI becomes "
         "`sip:+number@<peer host>;user=phone`. With `auth` the IBCF answers the peer's 401/407 once (MD5 or SHA-256).",
         "Calls in: a peer is known by the source address of its requests (`addresses`); anything else on the outside gets "
         "403. Requests with `orig` in the Route get 403 (§5.10.3.2). The I-CSCFs of `inbound.icscf` are tried in order; "
         "no response within `inbound.target_timeout`, a transport error, 408, 500, 503 or 504 tries the next.",
+        "A SIP trunk sends the dialled number to its peer's address: from an untrusted peer, a Request-URI "
+        "`sip:+number@<IBCF address>` enters as `tel:+number`, as phones register it (the S-CSCF knows no user at the "
+        "IBCF's address and would answer 480). A number without + is taken as global only when it has exactly the "
+        "peer's `add_plus_digits` digits (e.g. 11 for 1NXXNXXXXXX); any other user part at the IBCF's address gets 404. "
+        "Request-URIs at other hosts cross unchanged. Local policy: TS 24.229 names no translation here.",
         "Emergency calls (urn:service:sos...) from a peer get 403 unless the peer has `emergency: true`; they then go to "
         "`inbound.ecscf` in order. A carrier routes its own subscribers' emergency calls: leave it false.",
         "With `trusted: false` (the usual case for a carrier), P-Asserted-Identity, P-Charging-Vector, "
@@ -780,7 +785,8 @@ ROLE_NOTES = {
         "cannot answers plain; the peer's SRTP or OSRTP offers are ended at rtpengine. `terminate` and `osrtp` are local "
         "policy, not a 3GPP procedure, for phones that do not do SRTP; they never use the NULL suites. DTLS-SRTP offers "
         "get 488.",
-        "OPTIONS to the IBCF itself are answered 200 on both sides, for peers that check the link. REGISTER gets 403. "
+        "OPTIONS to the IBCF itself, or from a peer to the Contact we registered with it, are answered 200, for peers "
+        "that check the link. REGISTER gets 403. "
         "Registration with a peer: for a SIP trunk outside the IMS that wants one, set `register: true` and a "
         "`registration` block (`aor`, optional `registrar`, `expires`, `refresh_before`, `retry`, `retry_max`). The IBCF "
         "sends a plain REGISTER (RFC 3261) from its outside address, with the AOR's user part in its Contact, answers "
@@ -790,6 +796,10 @@ ROLE_NOTES = {
         "refresh does not stop calls until the registration actually expires. Calls the peer sends to our registered "
         "Contact take the called number from To. The binding is removed when the IBCF stops. The Peers page shows "
         "registered or not registered, with the last failure; metric `ibcf_peer_registered`.",
+        "Asterisk (PJSIP) as the peer: an INVITE from the IBCF carries the caller in From, not the user the IBCF "
+        "registers as, so Asterisk finds no endpoint by From (\"No matching endpoint found\"). Give the endpoint "
+        "`identify_by=username,auth_username` (the IBCF's answer to Asterisk's challenge then selects it) or add a "
+        "`type=identify` section matching the IBCF's outside address.",
         "REFER (call transfer) and SUBSCRIBE (event subscriptions) cross only with peers that have `refer: true` or "
         "`subscribe: true`; otherwise they get 403, inside a call or on their own. A subscription is its own pair of "
         "dialogs, ended when the subscription ends (a NOTIFY with Subscription-State terminated, or no refresh before it "
