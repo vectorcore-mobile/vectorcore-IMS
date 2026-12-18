@@ -731,7 +731,9 @@ ROLE_NOTES = {
         "(phones that send q values: highest first). There is no setting. The HSS must allow one number on several "
         "private identities.",
         "`restoration.method` is `none`, `hss` or `pcrf` (TS 23.380 §5.4, §5.5). It needs support in the MME and PGW and "
-        "is unit-tested only.",
+        "is unit-tested only. Leave it at `none` (and the P-CSCF's `rx.restoration` at `false`) until that support is "
+        "confirmed: it ends the phone's registration here when its P-CSCF fails, and a phone the network does not then "
+        "reconnect gets no calls until it registers again. It is not needed for S-CSCF restoration.",
     ],
     "ecscf": [
         "`ims.trusted` must hold the P-CSCFs that send emergency calls and the PSAPs, BGCFs and gateways that answer "

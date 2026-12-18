@@ -165,6 +165,10 @@ api:
 
 restoration:
   # P-CSCF restoration by the terminating S-CSCF (TS 23.380 5.4 hss, 5.5 pcrf), or none.
+  # Leave it at none until the PGW (pcrf) or MME (hss) is known to support it: the
+  # phone's registration ends here when its P-CSCF fails, and a phone the network
+  # does not then reconnect gets no calls until it registers again. Not related to
+  # registration.scscf_restoration.
   method: none
   pcscf_timeout: 4s        # hss: no response from the P-CSCF in this time (less than 64*T1)
   alternative_pcscf: ""    # pcrf: SIP URI of the alternative P-CSCF
