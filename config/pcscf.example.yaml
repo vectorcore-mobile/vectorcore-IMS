@@ -1,4 +1,4 @@
-# P-CSCF example. Every field is required (one of icscf_uri and icscf); there are no hidden defaults.
+# P-CSCF example. Every field is required (one of icscf_uri and icscf) unless its comment says "Left out".
 # With rx.enabled false, the rest of rx and all of diameter may be left out.
 # With ipsec.enabled or rtpengine.enabled false, the rest of that section may be left out.
 # Limits and timeouts here are local choices, not values from a 3GPP spec.
@@ -37,6 +37,14 @@ ims:
   route_mismatch: reject            # reject (400) or replace: a phone's wrong Route list
   dns_server: 192.0.2.53:53
   dns_timeout: 2s
+  # S-CSCF restoration (TS 23.380 4.4.3, TS 24.229 5.2.6.3.2A). true: when the S-CSCF does
+  # not answer, a phone's call or other request gets 504, which tells the phone to register
+  # again and so get a working S-CSCF. Emergency calls are not affected. Left out: true.
+  scscf_restoration: true
+  # A call waits this long for any answer from the S-CSCF (100 Trying is enough); other
+  # requests wait for 64 x transactions.t1. Less than that. Left out: 4s.
+  scscf_timeout: 4s
+  scscf_restoration_reason: "Please register again"  # in the 504; the phone may show it. Left out: this text
 
 ipsec:                     # needs root or CAP_NET_ADMIN
   enabled: true

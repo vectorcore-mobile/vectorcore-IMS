@@ -56,6 +56,8 @@ value); TS 23.167 §6.2.3; RFC 4119, RFC 4479, RFC 5491 §3.4, §5.2.3 (PIDF-LO)
 OMA MLP 3.5 (OMA-TS-MLP-V3_5) §5.2.3.3, §5.2.3.7, §5.3.107, §5.3.144, §5.6 (`roles/lrf`,
 `roles/ecscf/lrf.go`, `internal/sip/uriheaders.go`).
 
+S-CSCF restoration in the P-CSCF: TS 23.380 §4.4.3, TS 24.229 §5.2.6.3.2A, §7.6 (`roles/pcscf/srestore.go`).
+
 P-CSCF restoration: TS 23.380 §5.5.2 step 5; TS 24.229 §4.14.2, §5.2.6.4.1, §7.2.11;
 TS 29.214 §4.4.7, §5.4.1 (Supported-Features, TS 29.229 §6.3.29-31). RFC 7155 §4.2.5
 (Called-Station-Id), RFC 8506 §8.47 (END_USER_IMSI).

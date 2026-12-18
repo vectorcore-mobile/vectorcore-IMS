@@ -67,6 +67,8 @@ type Settings struct {
 	RxRestoration bool
 	APN           string
 	Emergency     Emergency
+	// SCSCFRestoration tells phones to register again when the S-CSCF is down.
+	SCSCFRestoration SCSCFRestoration
 	// Flood limits new requests per source; nil means no limit.
 	Flood *flood.Config
 	// SessionInterval is the longest session interval we ask for (RFC 4028
@@ -100,6 +102,9 @@ func (s Settings) Validate() error {
 	// RFC 4028 §4 — whole seconds (delta-seconds), at least 90.
 	bad(s.SessionInterval != 0 && (s.SessionInterval < sip.MinSessionExpires*time.Second || s.SessionInterval%time.Second != 0),
 		"session_timer.interval must be whole seconds, at least 90s")
+	r := s.SCSCFRestoration
+	bad(r.Enabled && (r.Wait <= 0 || r.Wait >= 64*s.Timers.T1), "ims.scscf_timeout must be positive and less than 64 times transactions.t1")
+	bad(r.Enabled && r.Reason == "", "ims.scscf_restoration_reason must not be empty")
 	errs = append(errs, s.Emergency.Validate())
 	// resolve() only sends to listed core servers, and requests from an E-CSCF
 	// must be trusted too. With emergency off no E-CSCF is used, so the list
@@ -698,7 +703,7 @@ func (p *PCSCF) initialFromUE(m *sip.Message, reg *registration) proxy.Decision 
 		dec.OnResponse = func(r *sip.Message, local bool) { inner(r, local); answers(r, local) }
 		return p.emergencyRoute(m, dec, false)
 	}
-	return p.toCore(m, dec)
+	return p.scscfSilent(m, reg, true, p.toCore(m, dec))
 }
 
 // assert is TS 24.229 §5.2.6.3.1 and §5.2.6.3.3 6).
@@ -862,7 +867,10 @@ func (p *PCSCF) subsequentFromUE(m *sip.Message, token string, reg *registration
 		dec.RecordRoute = p.recordRoute(d, false)
 	}
 	p.subsequentMedia(m, d, far, true, &dec)
-	return p.toCore(m, dec)
+	if d.emergency != "" {
+		return p.toCore(m, dec)
+	}
+	return p.scscfSilent(m, reg, false, p.toCore(m, dec))
 }
 
 // after returns what to do when an in-dialog request has finished.

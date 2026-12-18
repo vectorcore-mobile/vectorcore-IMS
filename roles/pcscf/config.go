@@ -2,6 +2,7 @@
 package pcscf
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -26,8 +27,9 @@ import (
 )
 
 // Config is the P-CSCF configuration file. Every field is required, except that
-// only one of ims.icscf_uri and ims.icscf is set, and that diameter and the rest
-// of rx, n5, rtpengine and ipsec are not read when they are off.
+// only one of ims.icscf_uri and ims.icscf is set, that ims.scscf_* may be left
+// out, and that diameter and the rest of rx, n5, rtpengine and ipsec are not
+// read when they are off.
 type Config struct {
 	Log             config.Log          `yaml:"log"`
 	ShutdownTimeout config.Duration     `yaml:"shutdown_timeout"`
@@ -43,6 +45,10 @@ type Config struct {
 		RouteMismatch  string          `yaml:"route_mismatch" enum:"reject,replace"`
 		DNSServer      string          `yaml:"dns_server"`
 		DNSTimeout     config.Duration `yaml:"dns_timeout"`
+		// These three may be left out: true, 4s and a short English text.
+		SCSCFRestoration       *bool           `yaml:"scscf_restoration"`
+		SCSCFTimeout           config.Duration `yaml:"scscf_timeout"`
+		SCSCFRestorationReason string          `yaml:"scscf_restoration_reason"`
 	} `yaml:"ims"`
 	// When IPsec is off, a phone that demands sec-agree gets 420 and may register
 	// without it (RFC 3261 §16.3 item 5).
@@ -290,6 +296,10 @@ func (c *Config) Settings() (Settings, error) {
 	s.RxRestoration, s.APN = c.Rx.Restoration != nil && *c.Rx.Restoration, c.Rx.APN
 	s.KeepUDP, s.KeepTCP = time.Duration(c.NAT.KeepaliveUDP), time.Duration(c.NAT.KeepaliveTCP)
 	s.Emergency = c.emergency()
+	s.SCSCFRestoration = SCSCFRestoration{Enabled: c.IMS.SCSCFRestoration == nil || *c.IMS.SCSCFRestoration,
+		// The wait is a local choice, the same as the BGCF's and IBCF's target_timeout.
+		Wait:   cmp.Or(time.Duration(c.IMS.SCSCFTimeout), 4*time.Second),
+		Reason: cmp.Or(c.IMS.SCSCFRestorationReason, "Please register again")}
 	if f := c.Flood; f.Enabled != nil && *f.Enabled {
 		s.Flood = &flood.Config{Window: time.Duration(f.Window), Limit: f.Limit, Ban: time.Duration(f.Ban)}
 	}

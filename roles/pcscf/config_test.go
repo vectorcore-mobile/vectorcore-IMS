@@ -132,3 +132,42 @@ func TestExampleConfig(t *testing.T) {
 		}
 	}
 }
+
+// ims.scscf_* may be left out; the wait must end before the transaction does.
+func TestSCSCFRestorationConfig(t *testing.T) {
+	b, err := os.ReadFile("../../config/pcscf.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	load := func(change func(line string) string) (Settings, error) {
+		var out []string
+		for _, l := range strings.Split(string(b), "\n") {
+			if strings.HasPrefix(l, "  scscf_") {
+				l = change(l)
+			}
+			out = append(out, l)
+		}
+		p := filepath.Join(t.TempDir(), "c.yaml")
+		_ = os.WriteFile(p, []byte(strings.Join(out, "\n")), 0o600)
+		var c Config
+		if err := config.Load(p, &c); err != nil {
+			return Settings{}, err
+		}
+		return c.Settings()
+	}
+	want := SCSCFRestoration{Enabled: true, Wait: 4 * time.Second, Reason: "Please register again"}
+	for name, change := range map[string]func(string) string{
+		"example": func(l string) string { return l }, "left out": func(string) string { return "" }} {
+		if s, err := load(change); err != nil || s.SCSCFRestoration != want {
+			t.Errorf("%s: %v %+v", name, err, s.SCSCFRestoration)
+		}
+	}
+	if s, err := load(func(l string) string { return strings.Replace(l, "restoration: true", "restoration: false", 1) }); err != nil || s.SCSCFRestoration.Enabled {
+		t.Errorf("off: %v", err)
+	}
+	for _, v := range []string{"32s", "-1s"} {
+		if _, err := load(func(l string) string { return strings.Replace(l, "timeout: 4s", "timeout: "+v, 1) }); err == nil {
+			t.Errorf("scscf_timeout %s accepted", v)
+		}
+	}
+}

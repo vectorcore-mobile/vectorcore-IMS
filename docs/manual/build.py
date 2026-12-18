@@ -687,6 +687,11 @@ ROLE_NOTES = {
         "see docs/quirks.md.",
         "`rtpengine.servers` is rtpengine's listen-ng address. The control port has no login: let only the P-CSCF reach it.",
         "`emergency.unregistered: true` lets anyone who can reach the P-CSCF call the E-CSCF; it needs `guest_call_limit`.",
+        "`ims.scscf_restoration` (on when left out): when the S-CSCF does not answer, a call from a phone gets 504 after "
+        "`ims.scscf_timeout` (4 s), other requests after 64 × `transactions.t1` (32 s). The 504 tells the phone to register "
+        "again (log line `S-CSCF does not answer`). With a second S-CSCF and `scscf_restoration` on in the I-CSCF and the HSS, "
+        "the phone moves to it. With only one, its registration fails until that S-CSCF is back. It has nothing to do with "
+        "`rx.restoration`, which is P-CSCF restoration.",
     ],
     "icscf": [
         "The S-CSCF URIs in `ims.scscf` must be exactly the Server-Name the HSS has for each S-CSCF (their `ims.name`).",
