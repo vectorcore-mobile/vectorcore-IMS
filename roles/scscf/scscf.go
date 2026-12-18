@@ -51,6 +51,9 @@ type Settings struct {
 	// UnregisteredKeep is how long the profile of an unregistered user is
 	// kept (TS 23.228 §5.12.1: "at any time"; no spec value).
 	UnregisteredKeep time.Duration
+	// ReregistrationSAR sends the HSS an SAR RE_REGISTRATION on each
+	// reregistration (TS 23.228 §5.2.2.4 step 6, optional; registrar.go, reassign).
+	ReregistrationSAR bool
 	// Timers are the SIP timers of the requests we send (TS 24.229 table 7.7.1).
 	Timers txn.Timers
 	// DNSTimeout bounds a lookup of an application server (RFC 3263).

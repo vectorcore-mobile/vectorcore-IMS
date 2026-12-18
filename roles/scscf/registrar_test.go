@@ -173,7 +173,7 @@ func settings() Settings {
 	return Settings{Addr: self, Name: "sip:scscf.ims.example.net:6060", Realm: realm, MinExpires: 60 * time.Second,
 		MaxExpires: 3600 * time.Second, DefaultExpires: 600 * time.Second, AuthWait: 4 * time.Minute, UnregisteredKeep: time.Hour,
 		Timers: timers, DNSTimeout: time.Second, TrustAS: true, RegEventMaxExpires: 86400 * time.Second,
-		TimerC: 181 * time.Second, ASWait: 2 * time.Second, RecordRouteAS: true, ServedUserParams: true, AdminDeregister: true, Restoration: Restoration{Method: RestoreNone}, Trusted: []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")},
+		TimerC: 181 * time.Second, ASWait: 2 * time.Second, RecordRouteAS: true, ServedUserParams: true, AdminDeregister: true, ReregistrationSAR: true, Restoration: Restoration{Method: RestoreNone}, Trusted: []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")},
 		Routing: Routing{ICSCF: "sip:198.51.100.20:5060", HomeDomains: []string{"ims.example.net"},
 			Static: []staticRule{{match: regexp.MustCompilePOSIX(`^\+1555`), uri: "sip:{number}@ims.example.net"}}}}
 }
@@ -377,11 +377,16 @@ func TestReregisterAndExpire(t *testing.T) {
 		ok := r.registered("c1", ue)
 		route := ok.Get("Service-Route")
 		r.h.sars()
-		prot := `Digest username="` + private + `", realm="` + realm + `", uri="sip:` + realm + `", nonce="", response="", integrity-protected="yes"`
 		re := r.send(r.register("c1", ue, 600, prot))
-		if re.StatusCode != 200 || len(r.h.mar) != 1 || len(r.h.sars()) != 0 || re.Get("Service-Route") != route {
+		if re.StatusCode != 200 || len(r.h.mar) != 1 || re.Get("Service-Route") != route {
 			t.Fatalf("reregistration: %d, %d MARs", re.StatusCode, len(r.h.mar))
 		}
+		// TS 23.228 §5.2.2.4 step 6.
+		if q := r.h.sar; len(q) != 1 || q[0].Type != cx.AssignReRegistration || !q[0].HaveData || q[0].HSS != "hss1" ||
+			q[0].Private != private || len(q[0].Public) != 1 || q[0].Public[0] != public || q[0].ServerName != settings().Name {
+			t.Errorf("reregistration SARs: %+v", q)
+		}
+		r.h.sars()
 		if !strings.Contains(re.Get("Contact"), "expires=600") {
 			t.Errorf("Contact: %q", re.Get("Contact"))
 		}
@@ -398,6 +403,86 @@ func TestReregisterAndExpire(t *testing.T) {
 		}
 		if len(r.s.subs) != 0 {
 			t.Error("subscriber held after expiry")
+		}
+	})
+}
+
+// The SAR of a reregistration (reassign): off, not answered, refused, and
+// another S-CSCF assigned (TS 29.228 §8.1.2). The 200 does not depend on it.
+func TestReregisterSAR(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		experimental := func(code uint32) func(cx.AssignRequest) (cx.AssignAnswer, error, bool) {
+			return func(q cx.AssignRequest) (cx.AssignAnswer, error, bool) {
+				return cx.AssignAnswer{Result: cx.Result{Code: code, Experimental: true}, ServerName: "sip:other.ims.example.net"},
+					nil, q.Type == cx.AssignReRegistration
+			}
+		}
+		for name, c := range map[string]struct {
+			off    bool
+			assign func(cx.AssignRequest) (cx.AssignAnswer, error, bool)
+			sars   int
+			ends   bool
+		}{
+			"off": {off: true},
+			"not answered": {sars: 1, assign: func(q cx.AssignRequest) (cx.AssignAnswer, error, bool) {
+				return cx.AssignAnswer{}, cx.ErrNoAnswer, q.Type == cx.AssignReRegistration
+			}},
+			"refused":        {sars: 1, assign: experimental(cx.UserUnknown)},
+			"another S-CSCF": {sars: 1, assign: experimental(cx.IdentityAlreadyRegistered), ends: true},
+		} {
+			r := newRig(t)
+			r.registeredWatched()
+			r.s.cfg().ReregistrationSAR = !c.off
+			r.h.assign = c.assign
+			r.l.HandleSIP(transport.Source{Network: "udp", Remote: icscf, Local: self}, r.register("c1", ue, 600, prot))
+			synctest.Wait()
+			var ok bool
+			var last string // event of the contact in the last NOTIFY
+			zero := 0
+			for range 3 { // a NOTIFY or REGISTER may wait for the one before
+				r.mu.Lock()
+				for _, m := range r.out {
+					ok = ok || m.StatusCode == 200
+				}
+				r.out = nil
+				r.mu.Unlock()
+				for _, q := range r.requests() {
+					if q.m.Method == "NOTIFY" {
+						last = doc(t, q.m).find("tel:+15550100").Contacts[0].Event
+					} else if q.m.Get("Expires") == "0" {
+						zero++
+					}
+					r.answerAS(q, 200)
+				}
+				synctest.Wait()
+			}
+			if !ok {
+				t.Errorf("%s: no 200", name)
+			}
+			// One SAR at most: none clears the other S-CSCF's assignment.
+			if got := r.h.sars(); len(got) != c.sars {
+				t.Errorf("%s: SARs %v", name, got)
+			}
+			if c.ends != (len(r.s.subs) == 0) || c.ends != (last == "deactivated") || c.ends != (zero == 1) {
+				t.Errorf("%s: %d subscribers, last event %q, %d third-party deregistrations", name, len(r.s.subs), last, zero)
+			}
+		}
+	})
+}
+
+// A deregistration that comes first leaves nothing to tell the HSS.
+func TestReassignAfterEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.registered("c1", ue)
+		sub := r.s.subs[private]
+		reg := sub.regs[public]
+		r.s.Terminate(cx.Termination{Private: private, Reason: cx.PermanentTermination})
+		synctest.Wait()
+		r.h.sars()
+		r.s.reassign(sub, reg)
+		if got := r.h.sars(); len(got) != 0 {
+			t.Errorf("SARs %v", got)
 		}
 	})
 }

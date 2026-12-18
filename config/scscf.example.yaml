@@ -116,6 +116,13 @@ registration:
   # the HSS gets an SAR ADMINISTRATIVE_DEREGISTRATION). The API has no login yet,
   # so leave it false where the API port is reachable by others.
   admin_deregister: false
+  # true: each re-registration is also told to the HSS (SAR RE_REGISTRATION), so an
+  # HSS that lost the user's S-CSCF gets it back (TS 23.228 5.2.2.4 step 6). If the
+  # HSS does not answer or refuses, the registration stays; if it names another
+  # S-CSCF, the registration ends here and the phone is told to register again.
+  # false: the HSS is told only of registrations with authentication, which the spec
+  # allows as an optimisation. Left out: true.
+  reregistration_sar: true
 
 cx:
   answer_timeout: 5s       # wait for the HSS; less than 64 x transactions.t1

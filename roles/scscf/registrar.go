@@ -607,6 +607,49 @@ func (s *SCSCF) bind(tx *txn.Server, sub *subscriber, public string, req regRequ
 	default:
 		go s.sendAS(s.notifyAS(sub, reg, tx.Req, r, cx.ReRegistration, granted, true))
 	}
+	if !assign && !gone && s.cfg().ReregistrationSAR {
+		go s.reassign(sub, reg)
+	}
+}
+
+// reassign tells the HSS of a reregistration that was not authenticated
+// again, after its 200 (operator decision 2026-12-18), so that an HSS that
+// lost the S-CSCF name gets it back.
+//
+// TS 23.228 §5.2.2.4 step 6 — on a reregistration the S-CSCF "shall send
+// Cx-Put/Cx-Pull"; omitting it is optional, "as an optimisation". TS 24.229
+// §5.4.1.2.2 step 3 goes on at step 6 for a registered identity, without the
+// HSS. TS 29.228 §6.1.2.1 step 5 — with no S-CSCF assigned, or this one, the
+// HSS stores the name and sets the identity registered.
+//
+// The subscriber stays locked while the SAR is out, so that the SAR of a
+// deregistration cannot overtake this one.
+func (s *SCSCF) reassign(sub *subscriber, reg *registration) {
+	sub.mu.Lock()
+	defer s.release(sub)
+	if sub.gone || sub.regs[reg.public] != reg {
+		return // ended or replaced meanwhile
+	}
+	a, err := s.hss.ServerAssignment(cx.AssignRequest{Public: []string{reg.public}, Private: sub.private,
+		ServerName: s.cfg().Name, Type: cx.AssignReRegistration, HaveData: true, HSS: sub.hss})
+	switch {
+	case err != nil:
+		// OPEN: no clause says what becomes of the registration when this SAR
+		// is not answered or fails. It stays; the next reregistration sends
+		// another (operator decision 2026-12-18).
+		s.log.Warn("reregistration SAR not answered; the registration stays", "public", reg.public, "error", err)
+	case a.Result.Experimental && a.Result.Code == cx.IdentityAlreadyRegistered:
+		// TS 29.228 §8.1.2 — another S-CSCF is assigned and the HSS keeps it.
+		// OPEN: no clause says what the S-CSCF then does. The registration
+		// ends here (operator decision 2026-12-18), as TS 24.229 §5.4.1.5 with
+		// "deactivated", so that the UE registers again, through the I-CSCF at
+		// the assigned S-CSCF. No SAR: the HSS's assignment is not ours to clear.
+		s.log.Error("the HSS has another S-CSCF for a user registered here; registration ended",
+			"public", reg.public, "assigned", a.ServerName)
+		s.netDeregister(sub, []string{reg.public}, "deactivated", false, false)
+	case !a.Result.Success():
+		s.log.Warn("reregistration SAR refused; the registration stays", "public", reg.public, "result", a.Result.String())
+	}
 }
 
 // otherContact reports whether the subscriber has a binding to a contact

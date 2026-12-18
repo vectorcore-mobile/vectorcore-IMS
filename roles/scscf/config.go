@@ -48,6 +48,8 @@ type Config struct {
 		AuthWait         config.Duration `yaml:"auth_wait"`
 		UnregisteredKeep config.Duration `yaml:"unregistered_keep"`
 		AdminDeregister  *bool           `yaml:"admin_deregister"`
+		// ReregistrationSAR may be left out: true (operator decision 2026-12-18).
+		ReregistrationSAR *bool `yaml:"reregistration_sar"`
 	} `yaml:"registration"`
 	Cx struct {
 		AnswerTimeout config.Duration `yaml:"answer_timeout"`
@@ -111,6 +113,7 @@ func (c *Config) Settings() (Settings, error) {
 		return s, errors.New("registration.admin_deregister is required")
 	}
 	s.AdminDeregister = *r.AdminDeregister
+	s.ReregistrationSAR = r.ReregistrationSAR == nil || *r.ReregistrationSAR
 	s.Restoration = Restoration{Method: c.Restoration.Method, Wait: time.Duration(c.Restoration.Timeout),
 		Alternative: c.Restoration.Alternative}
 	if s.Addr, err = netip.ParseAddrPort(c.SIP.Listen); err != nil {

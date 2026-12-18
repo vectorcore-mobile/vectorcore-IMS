@@ -713,6 +713,9 @@ ROLE_NOTES = {
         "See docs/quirks.md.",
         "`isc.as_response_timeout` must be less than 64 × `transactions.t1`. `isc.record_route: true` is needed for "
         "session release and charging.",
+        "`registration.reregistration_sar` (on when left out) tells the HSS of each re-registration too, so an HSS that lost "
+        "a user's S-CSCF gets it back at the next one. If the HSS does not answer or refuses, the registration stays and "
+        "the log has a warning; if the HSS names another S-CSCF, the registration ends and the phone is told to register again.",
         "`registration.admin_deregister: true` lets the API and the Users page deregister users; the API has no login yet.",
         "A number may be shared by several SIMs (private identities); a call to it rings all their phones at once "
         "(phones that send q values: highest first). There is no setting. The HSS must allow one number on several "
