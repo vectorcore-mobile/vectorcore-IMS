@@ -176,6 +176,7 @@ function SCSCFOverview({ s, rates }: { s: SCSCFStatus; rates: number[] }) {
     ["Registered public identities", s.registered],
     ["Unregistered users with a profile (services only)", s.unregistered],
     ["Profiles fetched for unregistered users", s.unregistered_profiles],
+    ["Registrations restored from the HSS", s.restored],
     ["Reg event subscriptions", s.subscriptions],
     ["REGISTER requests", s.registers],
     ["Challenges sent (401)", s.challenges],

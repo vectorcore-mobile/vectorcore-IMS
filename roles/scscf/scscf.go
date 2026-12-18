@@ -57,6 +57,12 @@ type Settings struct {
 	// ReregistrationSAR sends the HSS an SAR RE_REGISTRATION on each
 	// reregistration (TS 23.228 §5.2.2.4 step 6, optional; registrar.go, reassign).
 	ReregistrationSAR bool
+	// SCSCFRestoration stores what we need of each registration in the HSS,
+	// and restores users from it after a restart (TS 23.380 §4; srestore.go).
+	SCSCFRestoration bool
+	// RestoredExpires is the "operator defined value" a restored registration
+	// is shortened to when the UE is asked to register again (TS 24.229 §5.4.1.6).
+	RestoredExpires time.Duration
 	// Timers are the SIP timers of the requests we send (TS 24.229 table 7.7.1).
 	Timers txn.Timers
 	// DNSTimeout bounds a lookup of an application server (RFC 3263).
@@ -129,6 +135,16 @@ func (s Settings) Validate() error {
 	default:
 		errs = append(errs, fmt.Errorf("registration.aka_version must be v1, v2 or both, not %q", s.AKAVersion))
 	}
+	if s.SCSCFRestoration {
+		// The stored expiration time would be wrong after a reregistration the
+		// HSS is not told of (TS 23.380 §4.6.2).
+		if !s.ReregistrationSAR {
+			errs = append(errs, errors.New("registration.scscf_restoration needs registration.reregistration_sar"))
+		}
+		if s.RestoredExpires < s.MinExpires || s.RestoredExpires%time.Second != 0 {
+			errs = append(errs, errors.New("registration.restored_expires must be whole seconds, at least registration.min_expires"))
+		}
+	}
 	if s.UnregisteredKeep <= 0 {
 		errs = append(errs, errors.New("registration.unregistered_keep must be positive"))
 	}
@@ -193,6 +209,8 @@ type Counters struct {
 	ProfileUpdates atomic.Uint64
 	// Restorations counts P-CSCF restorations started (restoration.go).
 	Restorations atomic.Uint64
+	// Restored counts registrations restored from the HSS (srestore.go).
+	Restored atomic.Uint64
 	// Released counts sessions released by the S-CSCF (dialogs.go).
 	Released atomic.Uint64
 	// UnregisteredProfiles counts profiles fetched for unregistered users
@@ -220,6 +238,10 @@ type SCSCF struct {
 	// identities registered with it, oldest first: TS 23.228 §5.2.1 items 10,
 	// 12 — several UEs may share a public identity.
 	public map[string][]string
+	// routes maps the "orig" token of each registration's Service-Route entry
+	// to its private identity: whether a request comes from a user still held
+	// (srestore.go).
+	routes map[string]string
 	// shared holds, by public identity (Cx form) and private identity, copies
 	// of the bindings of each user's live registrations: what the others
 	// sharing it need without taking that user's lock (regevent.go, publish).
@@ -250,7 +272,7 @@ func New(set Settings, hss HSS, dns resolve.DNS, log *slog.Logger) (*SCSCF, erro
 	}
 	u, _ := sip.ParseURI(set.Name)
 	s := &SCSCF{hss: hss, dns: dns, log: log, host: u.Host, subs: map[string]*subscriber{},
-		public: map[string][]string{}, shared: map[string]map[string][]binding{}, watches: map[string]*watch{}, visits: map[string]*visit{}, down: map[string][]netip.Addr{}, dialogs: map[string]*dialog{}, unreg: map[string]*unregistered{}}
+		public: map[string][]string{}, routes: map[string]string{}, shared: map[string]map[string][]binding{}, watches: map[string]*watch{}, visits: map[string]*visit{}, down: map[string][]netip.Addr{}, dialogs: map[string]*dialog{}, unreg: map[string]*unregistered{}}
 	// OPEN: §5.4.3.2 step 10 — pres:, im: and service URNs are not routed.
 	// The S-CSCF forks to a user's contacts (routing.go, toContacts): TS 24.229
 	// table A.162 items 6 and 81 — RFC 5393 then applies; RFC 6228 §6 and

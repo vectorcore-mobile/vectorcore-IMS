@@ -135,6 +135,11 @@ type AssignRequest struct {
 	// Restoration sets SAR-Flags bit 0, P-CSCF Restoration Indication
 	// (TS 29.229 §6.3.63; TS 23.380 §5.4.2.1 step 4).
 	Restoration bool
+	// IMSRestoration says we support S-CSCF restoration, so the HSS may send
+	// the stored information (restoration.go); Info is ours to store. Not
+	// used together with Restoration.
+	IMSRestoration bool
+	Info           *RestorationInfo
 }
 
 // AssignAnswer is what an SAA says.
@@ -145,10 +150,23 @@ type AssignAnswer struct {
 	UserData   []byte // the XML document of TS 29.228 Annex E; nil when absent
 	ServerName string // present when another S-CSCF was assigned before
 	Associated []string
+	Info       []RestorationInfo // one for each private identity registered
 }
 
 // ServerAssignment sends an SAR (TS 29.229 §6.1.3). The error is ErrNoAnswer.
+// An HSS that does not support S-CSCF restoration refuses the feature; the
+// SAR is then sent again without it (§7.2.1).
 func (c *Client) ServerAssignment(q AssignRequest) (AssignAnswer, error) {
+	a, err := c.serverAssignment(q)
+	if err == nil && q.IMSRestoration && (a.Result == Result{featureUnsupported, true} || a.Result == Result{avpUnsupported, false}) {
+		c.log.Warn("the HSS does not support S-CSCF restoration", "result", a.Result.String())
+		q.IMSRestoration, q.Info = false, nil
+		return c.serverAssignment(q)
+	}
+	return a, err
+}
+
+func (c *Client) serverAssignment(q AssignRequest) (AssignAnswer, error) {
 	c.SARs.Add(1)
 	b := c.base(cmdSA)
 	if q.HSS != "" {
@@ -164,15 +182,21 @@ func (c *Client) ServerAssignment(q AssignRequest) (AssignAnswer, error) {
 	if q.HaveData {
 		have = 1
 	}
+	features := uint32(0)
 	if q.Restoration {
+		features |= featureRestoration
+	}
+	if q.IMSRestoration {
+		features |= featureIMSRestoration
+	}
+	if features != 0 {
 		// TS 29.229 §7.2.1 — a request that uses a feature carries
-		// Supported-Features naming it, M set: Feature-List-ID 1, bit 3
-		// P-CSCF-Restoration-mechanism (table 7.1.1). Table 6.3.1: the
-		// children and SAR-Flags have V set, M not set.
+		// Supported-Features naming it, M set: Feature-List-ID 1 (table
+		// 7.1.1). Table 6.3.1: the children and SAR-Flags have V set, M not set.
 		sf, _ := codec.NewGrouped(avpSupportedFeatures, gpp, codec.FlagMandatory, []*codec.AVP{
 			u32(codec.CodeVendorID, 0, gpp),
 			codec.NewUint32(avpFeatureListID, gpp, 0, 1),
-			codec.NewUint32(avpFeatureList, gpp, 0, featureRestoration)})
+			codec.NewUint32(avpFeatureList, gpp, 0, features)})
 		b.Add(sf)
 	}
 	b.Add(str(avpServerName, gpp, q.ServerName),
@@ -181,11 +205,18 @@ func (c *Client) ServerAssignment(q AssignRequest) (AssignAnswer, error) {
 	if q.Restoration {
 		b.Add(codec.NewUint32(avpSARFlags, gpp, 0, 1))
 	}
+	if q.Info != nil {
+		g, err := q.Info.avp()
+		if err != nil {
+			return AssignAnswer{}, err
+		}
+		b.Add(g)
+	}
 	m, err := c.exchange(b.Build())
 	if err != nil {
 		return AssignAnswer{}, err
 	}
-	a := AssignAnswer{Result: result(m), HSS: originHost(m)}
+	a := AssignAnswer{Result: result(m), HSS: originHost(m), Info: restorationInfos(m)}
 	if x := m.FindAVP(codec.CodeUserName, 0); x != nil {
 		a.Private, _ = x.String()
 	}

@@ -67,7 +67,8 @@ parts), §5.3.2.2, §5.3.5 (in part); TS 29.228 §6.1.1, §6.1.4, §6.7; TS 29.2
 S-CSCF: TS 24.229 §5.4.1.1, §5.4.1.2 (IMS AKA only; RFC 3310, RFC 4169, RFC 7616 §3.4), §5.4.1.4, §5.4.1.7, §5.4.1.7A, §5.4.2.1 (reg event), §5.4.3.1, §5.4.3.2,
 §5.4.3.3, §5.4.3.4 (routing, application servers), §7.6; RFC 5502 (P-Served-User); RFC 3680, RFC 6665 (notifier); RFC 6116, RFC 3402, RFC 3403 (ENUM,
 `internal/resolve`);
-TS 29.228 §6.1.2, §6.1.3, Annex B.2, C, E, F (iFC matching); TS 23.218 §5.2, §6.3 (`roles/scscf`).
+TS 29.228 §6.1.2, §6.1.3, Annex B.2, C, E, F (iFC matching); TS 23.218 §5.2, §6.3;
+S-CSCF restoration: TS 23.380 §4.3.2, §4.4.2, §4.5.2, §4.6, TS 24.229 §5.4.1.6, TS 29.229 §6.3.46-§6.3.52, §6.3.70, §6.3.71, §7.2.1 (`roles/scscf`, `internal/cx`).
 
 Implemented from 3GPP so far: TS 24.229 §7.7 timers, and parts of §5.2.1, §5.2.2.1, §5.2.2.3, §5.2.3, §5.2.4,
 §5.2.5.1 and §5.2.6 (P-CSCF without IPsec). `OPEN:` comments mark what is missing.

@@ -122,12 +122,13 @@ func (s *SCSCF) originating(req *proxy.Request) proxy.Decision {
 	// OPEN: a P-CSCF that does would need a setting.
 	m.Del("P-Served-User")
 	served, d := s.servedFromPAI(m, req.OwnRoute) // step 1 b)
+	if d == nil && served.sub == nil {
+		// From a P-CSCF, through our Service-Route: the user registered here,
+		// and is not held now, "e.g. due to restart" (srestore.go).
+		served, d = s.originatingUnknown(m, req.OwnRoute)
+	}
 	if d != nil {
 		return *d
-	}
-	if served.sub == nil {
-		// From a P-CSCF, through our Service-Route: the user registered here.
-		return proxy.Decision{Reject: 403, Why: "P-Asserted-Identity is not a registered user"}
 	}
 	// Step 2 — "remove it from any forwarded request".
 	m.Set("P-Charging-Vector", withoutParams(m.Get("P-Charging-Vector"), "orig-ioi", "transit-ioi"))
@@ -420,6 +421,11 @@ func (s *SCSCF) terminating(req *proxy.Request) proxy.Decision {
 		// §5.4.3.3 — "destined for an unregistered served user" (unregistered.go).
 		return s.terminatingUnregistered(m, c)
 	}
+	return s.terminatingHeld(m, c, private)
+}
+
+// terminatingHeld is §5.4.3.3 for a user registered here.
+func (s *SCSCF) terminatingHeld(m *sip.Message, c, private string) proxy.Decision {
 	sub := s.subscriber(private)
 	id, svc, live := sub.identity(c)
 	var served string

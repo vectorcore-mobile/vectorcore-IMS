@@ -49,6 +49,7 @@ type SCSCFStatus struct {
 	UnregProfiles    uint64 `json:"unregistered_profiles" doc:"Profiles fetched for unregistered users (SAR UNREGISTERED_USER)."`
 	FromAS           uint64 `json:"from_as" doc:"Requests an application server started for a user (Route with orig)."`
 	Restorations     uint64 `json:"restorations" doc:"P-CSCF restorations started (TS 23.380)."`
+	Restored         uint64 `json:"restored" doc:"Registrations restored from the HSS after a restart (S-CSCF restoration, TS 23.380)."`
 	Released         uint64 `json:"sessions_released" doc:"Sessions released by the S-CSCF (TS 24.229 5.4.5.1.2)."`
 	Dialogs          int    `json:"dialogs" doc:"INVITE dialogs held: one per pass through us, so a call through an application server can count more than once."`
 	Calls            int    `json:"calls" doc:"Answered calls, as GET /calls lists them."`
@@ -146,6 +147,7 @@ func (p SCSCF) status() SCSCFStatus {
 		s.Deregistered, s.ProfileUpdates = c.Deregistered.Load(), c.ProfileUpdates.Load()
 		s.UnregProfiles, s.FromAS = c.UnregisteredProfiles.Load(), c.FromAS.Load()
 		s.AdminDeregister = p.Core.Settings().AdminDeregister
+		s.Restored = c.Restored.Load()
 		s.Restorations, s.Restoration = c.Restorations.Load(), p.Core.Settings().Restoration.Method
 		s.Released, s.Dialogs, s.Calls = c.Released.Load(), p.Core.Dialogs(), len(p.Core.Calls())
 	}
@@ -270,6 +272,7 @@ func (p SCSCF) Metrics(w io.Writer) {
 	one("scscf_dialogs", "gauge", "INVITE dialogs held.", "", uint64(s.Dialogs))
 	one("scscf_calls", "gauge", "Answered calls, as GET /calls lists them.", "", uint64(s.Calls))
 	one("scscf_restorations_total", "counter", "P-CSCF restorations started.", "", s.Restorations)
+	one("scscf_restored_total", "counter", "Registrations restored from the HSS after a restart.", "", s.Restored)
 	one("scscf_cx_rtr_total", "counter", "Registration-Termination-Requests received.", "", s.Cx.RTRs)
 	one("scscf_cx_ppr_total", "counter", "Push-Profile-Requests received.", "", s.Cx.PPRs)
 	one("scscf_cx_no_answer_total", "counter", "Cx requests without an answer.", "", s.Cx.NoAnswer)

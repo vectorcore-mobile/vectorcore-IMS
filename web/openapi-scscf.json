@@ -499,6 +499,12 @@
             "minimum": 0,
             "type": "integer"
           },
+          "restored": {
+            "description": "Registrations restored from the HSS after a restart (S-CSCF restoration, TS 23.380).",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "role": {
             "enum": [
               "scscf"
@@ -592,6 +598,7 @@
           "unregistered_profiles",
           "from_as",
           "restorations",
+          "restored",
           "sessions_released",
           "dialogs",
           "calls",

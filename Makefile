@@ -41,6 +41,7 @@ fuzz:
 	go test -run xxx -fuzz FuzzProfile -fuzztime 30s ./internal/cx
 	go test -run xxx -fuzz FuzzParse -fuzztime 30s ./internal/cx
 	go test -run xxx -fuzz FuzzServerParse -fuzztime 30s ./internal/cx
+	go test -run xxx -fuzz FuzzRestorationInfo -fuzztime 30s ./internal/cx
 	go test -run xxx -fuzz FuzzHeaders -fuzztime 30s ./roles/icscf
 	go test -run xxx -fuzz FuzzMatch -fuzztime 30s ./roles/ecscf
 	go test -run xxx -fuzz FuzzParseEmeLIA -fuzztime 30s ./roles/lrf

@@ -103,6 +103,8 @@ type registration struct {
 	services   []service          // the profile's service profiles, filters compiled
 	as         map[string]*asLink // by AS URI and To identity (TS 24.229 §5.4.0)
 	last       *sip.Message       // the last REGISTER, for a deregistration by the network
+	// restored: rebuilt from the HSS and not registered again since (srestore.go).
+	restored bool
 }
 
 // binding is one contact address bound to a registration.
@@ -115,7 +117,7 @@ type binding struct {
 	expires time.Time
 	timer   *time.Timer
 	// event is the last event of its <contact> in reg event documents
-	// (RFC 3680 §4.7.1): registered or refreshed.
+	// (RFC 3680 §4.7.1): registered, refreshed or shortened.
 	event string
 }
 
@@ -405,6 +407,7 @@ func (s *SCSCF) assign(sub *subscriber, public []string, typ cx.AssignmentType) 
 
 // protected is TS 24.229 §5.4.1.2.2: a REGISTER with integrity-protected="yes".
 func (s *SCSCF) protected(tx *txn.Server, sub *subscriber, public, auth string, req regRequest) {
+	sub.named(public)
 	if c := sub.auth; c != nil {
 		// Step 1 — only the Call-ID of the last challenge goes further;
 		// §5.4.1.2.3A — a REGISTER that does not match: 403.
@@ -438,9 +441,22 @@ func (s *SCSCF) protected(tx *txn.Server, sub *subscriber, public, auth string, 
 	// "may require authentication ... for any REGISTER request".
 	// pcap: testdata/pcaps/volte-sonim-ipsec-shared-suites.pcap frames 41–46
 	// (reregistration answered 200 without a challenge)
+	if len(sub.regs) == 0 && s.cfg().SCSCFRestoration {
+		// §5.4.1.2.3A — no registered user matches: with S-CSCF restoration,
+		// as §5.4.1.2.2. What was registered is needed for its steps 1 to 3;
+		// TS 29.228 §6.1.2.1 NOTE 6 — NO_ASSIGNMENT retrieves it.
+		a, err := s.askNoAssignment(public, sub.private)
+		if err == nil && a.Result.Success() {
+			s.restoreFrom(a, canonical(public), "", sub)
+			sub.named(public)
+		} else {
+			s.log.Info("user not restored from the HSS", "public", public, "result", a.Result.String(), "error", err)
+		}
+	}
 	if len(sub.regs) == 0 {
-		// §5.4.1.2.3A — no registered user matches, and we do not support
-		// S-CSCF restoration: 500.
+		// §5.4.1.2.3A — no registered user matches: 500. Also when the HSS has
+		// nothing to restore; the UE then makes an initial registration
+		// (§5.1.1.4), which authenticates it.
 		s.reject(tx, 500, "not registered here")
 		return
 	}
@@ -530,7 +546,8 @@ func (s *SCSCF) bind(tx *txn.Server, sub *subscriber, public string, req regRequ
 	var changes []change // for the reg event NOTIFY
 	if assign {
 		a, err := s.hss.ServerAssignment(cx.AssignRequest{Public: []string{public}, Private: sub.private,
-			ServerName: s.cfg().Name, Type: cx.AssignRegistration, HSS: sub.hss})
+			ServerName: s.cfg().Name, Type: cx.AssignRegistration, HSS: sub.hss,
+			IMSRestoration: s.cfg().SCSCFRestoration, Info: s.restorationInfo(sub, reg, contacts, req.path)})
 		// OPEN: TS 24.229 §5.4.1.2.2 gives no response for an SAR that fails or
 		// is not answered. 480 and 403 as for the MAR, for now.
 		if err != nil {
@@ -642,7 +659,7 @@ func (s *SCSCF) bind(tx *txn.Server, sub *subscriber, public string, req regRequ
 		s.assign(sub, []string{public}, cx.UserDeregistration)
 	}
 	changes = append(changes, change{reg: reg, gone: removed, event: "unregistered"})
-	reg.last = tx.Req
+	reg.last, reg.restored = tx.Req, false
 	r := s.response(tx, 200)
 	// §5.4.1.2.2F a) to c), f).
 	r.SetList("Path", req.path)
@@ -680,6 +697,9 @@ func (s *SCSCF) bind(tx *txn.Server, sub *subscriber, public string, req regRequ
 // HSS. TS 29.228 §6.1.2.1 step 5 — with no S-CSCF assigned, or this one, the
 // HSS stores the name and sets the identity registered.
 //
+// It also carries the S-CSCF restoration information (srestore.go), and is
+// sent for that alone after a new reg event subscription (TS 23.380 §4.6.3).
+//
 // The subscriber stays locked while the SAR is out, so that the SAR of a
 // deregistration cannot overtake this one.
 func (s *SCSCF) reassign(sub *subscriber, reg *registration) {
@@ -689,7 +709,8 @@ func (s *SCSCF) reassign(sub *subscriber, reg *registration) {
 		return // ended or replaced meanwhile
 	}
 	a, err := s.hss.ServerAssignment(cx.AssignRequest{Public: []string{reg.public}, Private: sub.private,
-		ServerName: s.cfg().Name, Type: cx.AssignReRegistration, HaveData: true, HSS: sub.hss})
+		ServerName: s.cfg().Name, Type: cx.AssignReRegistration, HaveData: true, HSS: sub.hss,
+		IMSRestoration: s.cfg().SCSCFRestoration, Info: s.restorationInfo(sub, reg, nil, nil)})
 	switch {
 	case err != nil:
 		// OPEN: no clause says what becomes of the registration when this SAR

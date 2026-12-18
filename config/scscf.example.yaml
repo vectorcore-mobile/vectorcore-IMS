@@ -129,6 +129,16 @@ registration:
   # false: the HSS is told only of registrations with authentication, which the spec
   # allows as an optimisation. Left out: true.
   reregistration_sar: true
+  # S-CSCF restoration (TS 23.380 4). true: the HSS also stores each registration's
+  # contact, path, expiry and reg event subscriptions, and after a restart the S-CSCF
+  # gets a user back from the HSS with the first call or request to or from that
+  # user. The HSS must support it; one that does not refuses the feature, and the SAR
+  # is sent again without it. Needs reregistration_sar. Left out: as reregistration_sar.
+  scscf_restoration: true
+  # A restored phone is asked to register again (reg event "shortened", TS 24.229
+  # 5.4.1.6); its registration is shortened to this time. At least min_expires.
+  # Left out: 10m.
+  restored_expires: 10m
 
 cx:
   answer_timeout: 5s       # wait for the HSS; less than 64 x transactions.t1

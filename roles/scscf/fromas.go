@@ -57,18 +57,29 @@ func (s *SCSCF) fromAS(req *proxy.Request) proxy.Decision {
 		// OPEN: §5.4.3.2 step 1 assumes an identity; none to serve.
 		return proxy.Decision{Reject: 403, Why: "request from an application server names no served user"}
 	}
-	if private := s.originOf(c, ""); private != "" {
-		sub := s.subscriber(private)
-		id, svc, _ := sub.identity(c)
-		s.release(sub)
-		if id != nil {
-			if id.Barred {
-				return proxy.Decision{Reject: 403, Why: "served user is barred"} // step 1 a) i)
-			}
-			return s.fromASRegistered(m, id.Identity, private, svc)
-		}
+	if d, ok := s.fromASHeld(m, c); ok {
+		return d
 	}
 	return s.fromASUnregistered(m, c)
+}
+
+// fromASHeld serves a request for a user registered here; ok is false when
+// there is none.
+func (s *SCSCF) fromASHeld(m *sip.Message, c string) (d proxy.Decision, ok bool) {
+	private := s.originOf(c, "")
+	if private == "" {
+		return d, false
+	}
+	sub := s.subscriber(private)
+	id, svc, _ := sub.identity(c)
+	s.release(sub)
+	switch {
+	case id == nil:
+		return d, false
+	case id.Barred:
+		return proxy.Decision{Reject: 403, Why: "served user is barred"}, true // step 1 a) i)
+	}
+	return s.fromASRegistered(m, id.Identity, private, svc), true
 }
 
 // fromASRegistered goes on with §5.4.3.2 from step 2 for a registered served
@@ -85,8 +96,16 @@ func (s *SCSCF) fromASRegistered(m *sip.Message, served, private string, svc *se
 // steps 10 to 15 as for any originating request.
 func (s *SCSCF) fromASUnregistered(m *sip.Message, c string) proxy.Decision {
 	u := s.unregFor(c)
-	if d, ok := s.loadUnreg(u, c); !ok {
+	d, got := s.loadUnreg(u, c)
+	switch got {
+	case unregRefused:
 		return d
+	case unregRestored:
+		// TS 23.380 §4.5.2 — "shall trigger matched originating services".
+		if d, ok := s.fromASHeld(m, c); ok {
+			return d
+		}
+		return proxy.Decision{Reject: 480, Why: "registration ended"}
 	}
 	id, svc := s.unregIdentity(u, c)
 	switch {

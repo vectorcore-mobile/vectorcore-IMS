@@ -372,6 +372,11 @@ export interface components {
              * @description P-CSCF restorations started (TS 23.380).
              */
             restorations: number;
+            /**
+             * Format: int64
+             * @description Registrations restored from the HSS after a restart (S-CSCF restoration, TS 23.380).
+             */
+            restored: number;
             /** @enum {string} */
             role: "scscf";
             /**

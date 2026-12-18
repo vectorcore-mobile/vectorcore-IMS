@@ -53,6 +53,10 @@ type Config struct {
 		AKAVersion string `yaml:"aka_version" enum:"v1,v2,both"`
 		// ReregistrationSAR may be left out: true (operator decision 2026-12-18).
 		ReregistrationSAR *bool `yaml:"reregistration_sar"`
+		// SCSCFRestoration may be left out: as ReregistrationSAR, which it needs.
+		SCSCFRestoration *bool `yaml:"scscf_restoration"`
+		// RestoredExpires may be left out: 10 minutes, or min_expires if longer.
+		RestoredExpires config.Duration `yaml:"restored_expires"`
 	} `yaml:"registration"`
 	Cx struct {
 		AnswerTimeout config.Duration `yaml:"answer_timeout"`
@@ -118,6 +122,11 @@ func (c *Config) Settings() (Settings, error) {
 	s.AdminDeregister = *r.AdminDeregister
 	s.AKAVersion = cmp.Or(r.AKAVersion, AKAVersion1)
 	s.ReregistrationSAR = r.ReregistrationSAR == nil || *r.ReregistrationSAR
+	s.SCSCFRestoration = s.ReregistrationSAR
+	if r.SCSCFRestoration != nil {
+		s.SCSCFRestoration = *r.SCSCFRestoration
+	}
+	s.RestoredExpires = cmp.Or(time.Duration(r.RestoredExpires), max(10*time.Minute, s.MinExpires))
 	s.Restoration = Restoration{Method: c.Restoration.Method, Wait: time.Duration(c.Restoration.Timeout),
 		Alternative: c.Restoration.Alternative}
 	if s.Addr, err = netip.ParseAddrPort(c.SIP.Listen); err != nil {

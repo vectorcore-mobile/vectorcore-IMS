@@ -4,6 +4,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,7 +41,9 @@ type watch struct {
 	origIOI   string
 	// fromAS: the subscriber is an AS of the user's filters, not the user or
 	// a P-CSCF on its Path (§5.4.2.1.1, §5.4.2.1.2: type 3 IOIs, not type 1).
-	fromAS  bool
+	fromAS bool
+	// pcscf: the subscriber is a P-CSCF on the user's Path, not the user.
+	pcscf   bool
 	termIOI string // §5.4.2.1.2 — stored from responses to our NOTIFYs
 	expires time.Time
 	timer   *time.Timer
@@ -100,6 +103,9 @@ func (s *SCSCF) subscribe(tx *txn.Server) {
 	private := ""
 	if err == nil && aor != "" {
 		private = s.applicablePrivate(aor, m)
+		if private == "" && s.restoreUser(aor) { // srestore.go
+			private = s.applicablePrivate(aor, m)
+		}
 	}
 	if private == "" {
 		s.refuse(tx, 480, "no binding for the Request-URI") // §5.4.2.1.1 0)
@@ -120,6 +126,7 @@ func (s *SCSCF) subscribe(tx *txn.Server) {
 		remoteTag: from.Tag(), fromURI: from.URI, toURI: to.URI, target: contact.URI, remoteSeq: uint32(seq), event: m.Get("Event"),
 		icid: pcvParam(m.Get("P-Charging-Vector"), "icid-value"), origIOI: pcvParam(m.Get("P-Charging-Vector"), "orig-ioi"), fromAS: fromAS}
 	w.routes, _ = m.List("Record-Route")
+	w.pcscf = !fromAS && !sub.asserts(m)
 	s.answerSubscribe(tx, w, life)
 	if life == 0 {
 		// RFC 6665 §4.2.1.4 — a fetch: one NOTIFY, terminated, with the state.
@@ -128,6 +135,7 @@ func (s *SCSCF) subscribe(tx *txn.Server) {
 	}
 	s.keep(w, life)
 	s.log.Info("reg-event subscription", "aor", aor, "expires", secs(life))
+	s.storeWatch(w)
 	go s.sendNotify(s.notifyFor(w, nil, ""))
 }
 
@@ -184,6 +192,13 @@ func (s *SCSCF) applicablePrivate(aor string, m *sip.Message) string {
 	return first
 }
 
+// routeToken is the "orig" value of a Service-Route entry of ours.
+func routeToken(uri string) string {
+	u, _ := sip.ParseURI(uri)
+	t, _ := u.Params.Get("orig")
+	return t
+}
+
 // sameRoute compares our Service-Route entry with a Route URI: user, host,
 // port and the "orig" token (registrar.go, serviceRoute).
 func sameRoute(ours, got string) bool {
@@ -219,6 +234,15 @@ func (s *SCSCF) refresh(tx *txn.Server, life time.Duration, seq uint32, target s
 	s.mu.Unlock()
 	from, _ := sip.ParseNameAddr(m.Get("From"))
 	to, _ := sip.ParseNameAddr(m.Get("To"))
+	if w == nil && s.cfg().SCSCFRestoration {
+		// Our Contact from before a restart: the dialog's identifiers find a
+		// restored subscription (srestore.go).
+		aor := canonical(to.URI)
+		w = s.watchOf(m.Get("Call-ID"), to.Tag(), from.Tag())
+		if w == nil && s.privateOf(aor) == "" && s.restoreUser(aor) {
+			w = s.watchOf(m.Get("Call-ID"), to.Tag(), from.Tag())
+		}
+	}
 	if w == nil {
 		s.refuse(tx, 481, "no such subscription")
 		return
@@ -234,6 +258,7 @@ func (s *SCSCF) refresh(tx *txn.Server, life time.Duration, seq uint32, target s
 		s.refuse(tx, 500, "CSeq not higher") // RFC 3261 §12.2.2
 		return
 	}
+	moved := w.target != target
 	w.remoteSeq, w.target = seq, target
 	s.answerSubscribe(tx, w, life)
 	if life == 0 {
@@ -242,7 +267,23 @@ func (s *SCSCF) refresh(tx *txn.Server, life time.Duration, seq uint32, target s
 		return
 	}
 	s.keep(w, life)
+	if moved {
+		s.storeWatch(w)
+	}
 	go s.sendNotify(s.notifyFor(w, nil, "")) // RFC 6665 §4.2.1.2
+}
+
+// watchOf finds a subscription by its dialog: the Call-ID, our tag and the
+// subscriber's.
+func (s *SCSCF) watchOf(callID, local, remote string) *watch {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, w := range s.watches {
+		if w.callID == callID && w.localTag == local && w.remoteTag == remote {
+			return w
+		}
+	}
+	return nil
 }
 
 // answerSubscribe sends the 200 (§5.4.2.1.1 3)): a type 3 "term-ioi" to an
@@ -716,6 +757,24 @@ func (s *SCSCF) authorized(sub *subscriber, m *sip.Message) (ok, fromAS bool) {
 	return false, false
 }
 
+// asserts reports a P-Asserted-Identity that is a non-barred identity of the
+// user. Caller holds sub.mu.
+func (sub *subscriber) asserts(m *sip.Message) bool {
+	list, _ := m.List("P-Asserted-Identity")
+	for _, v := range list {
+		n, err := sip.ParseNameAddr(v)
+		if err != nil {
+			continue
+		}
+		if c := canonical(n.URI); c != "" {
+			if id, _, _ := sub.identity(c); id != nil && !id.Barred {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // sameEntity compares the user, host and port of two SIP URIs, the parameters
 // left out: a P-CSCF asserts its Path URI without them.
 func sameEntity(a, b string) bool {
@@ -757,7 +816,9 @@ func (s *SCSCF) privatesOf(aor string) []string {
 // for any of them finds the user. Caller holds sub.mu.
 func (s *SCSCF) reindex(sub *subscriber) {
 	ids := map[string]bool{}
+	var routes []string
 	for _, r := range sub.regs {
+		routes = append(routes, routeToken(r.route))
 		for _, sv := range r.services {
 			for _, id := range sv.ids {
 				if c := canonical(id.Identity); c != "" {
@@ -768,6 +829,10 @@ func (s *SCSCF) reindex(sub *subscriber) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	maps.DeleteFunc(s.routes, func(_, p string) bool { return p == sub.private })
+	for _, t := range routes {
+		s.routes[t] = sub.private
+	}
 	for k, v := range s.public {
 		if i := slices.Index(v, sub.private); i >= 0 && !ids[k] {
 			v = slices.Delete(slices.Clone(v), i, i+1)

@@ -26,9 +26,6 @@ import (
 // specs say).
 //
 // Not yet:
-//   - OPEN: S-CSCF restoration (TS 23.380 §4): an SAA
-//     DIAMETER_ERROR_IN_ASSIGNMENT_TYPE with restoration information for a
-//     user registered at the HSS is answered 480.
 //   - OPEN: §5.4.3.3 NOTE 27 — P-Profile-Key and wildcarded identities are
 //     not supported (as for registered users).
 
@@ -106,8 +103,16 @@ func (s *SCSCF) dropUnregistered(private string, ids []string) {
 // here; c is the canonical Request-URI.
 func (s *SCSCF) terminatingUnregistered(m *sip.Message, c string) proxy.Decision {
 	u := s.unregFor(c)
-	if d, ok := s.loadUnreg(u, c); !ok {
+	d, got := s.loadUnreg(u, c)
+	switch got {
+	case unregRefused:
 		return d
+	case unregRestored:
+		// TS 23.380 §4.3.2 — "shall trigger matched registered services".
+		if private := s.liveOf(c); private != "" {
+			return s.terminatingHeld(m, c, private)
+		}
+		return proxy.Decision{Reject: 480, Why: "registration ended"}
 	}
 	id, svc := s.unregIdentity(u, c)
 	switch {
@@ -141,21 +146,51 @@ func (s *SCSCF) unregIdentity(u *unregistered, c string) (*cx.PublicIdentity, *s
 	return nil, nil
 }
 
+// unregLoad is what loadUnreg found.
+type unregLoad int
+
+const (
+	unregRefused  unregLoad = iota // answer the request with the decision
+	unregLoaded                    // the profile is in u
+	unregRestored                  // registered: restored from the HSS (srestore.go)
+)
+
 // loadUnreg makes sure u holds the profile: NOTE 27, SAR UNREGISTERED_USER.
-// On failure it returns the answer and drops u.
-func (s *SCSCF) loadUnreg(u *unregistered, c string) (proxy.Decision, bool) {
+// On failure it returns the answer and drops u. A user the HSS has as
+// registered, with us, is restored instead (TS 23.380 §4.3.2, §4.5.2).
+func (s *SCSCF) loadUnreg(u *unregistered, c string) (proxy.Decision, unregLoad) {
 	u.load.Lock()
 	defer u.load.Unlock()
 	if u.loaded {
-		return proxy.Decision{}, true
+		return proxy.Decision{}, unregLoaded
 	}
-	fail := func(code int, why string) (proxy.Decision, bool) {
+	drop := func() {
 		s.mu.Lock()
 		s.dropUnregLocked(u)
 		s.mu.Unlock()
-		return proxy.Decision{Reject: code, Why: why}, false
 	}
-	a, err := s.hss.ServerAssignment(cx.AssignRequest{Public: []string{c}, ServerName: s.cfg().Name, Type: cx.UnregisteredUser})
+	fail := func(code int, why string) (proxy.Decision, unregLoad) {
+		drop()
+		return proxy.Decision{Reject: code, Why: why}, unregRefused
+	}
+	q := cx.AssignRequest{Public: []string{c}, ServerName: s.cfg().Name, Type: cx.UnregisteredUser, IMSRestoration: s.cfg().SCSCFRestoration}
+	if q.IMSRestoration && s.privateOf(c) != "" {
+		drop()
+		return proxy.Decision{}, unregRestored // by the request before this one
+	}
+	a, err := s.hss.ServerAssignment(q)
+	if err == nil && a.Result.Experimental && a.Result.Code == cx.InAssignmentType {
+		ok, expired := s.restoreFrom(a, c, "", nil)
+		if ok {
+			drop()
+			return proxy.Decision{}, unregRestored
+		}
+		if expired {
+			// The HSS was told that the registration ran out: asked again, the
+			// user is unregistered.
+			a, err = s.hss.ServerAssignment(q)
+		}
+	}
 	switch {
 	case err != nil:
 		// OPEN: §5.4.3.3 names no response for an SAR that is not answered;
@@ -163,14 +198,14 @@ func (s *SCSCF) loadUnreg(u *unregistered, c string) (proxy.Decision, bool) {
 		return fail(480, "user not registered; HSS did not answer the SAR")
 	case a.Result.Experimental && a.Result.Code == cx.IdentityAlreadyRegistered && a.ServerName != "":
 		// §5.4.3.3 — "another S-CSCF assigned for the user": 305 with it.
-		d, _ := fail(305, "the HSS names another S-CSCF")
+		d, got := fail(305, "the HSS names another S-CSCF")
 		contact := "<" + a.ServerName + ">"
 		d.OnResponse = func(r *sip.Message, local bool) {
 			if local && r.StatusCode == 305 {
 				r.Set("Contact", contact)
 			}
 		}
-		return d, false
+		return d, got
 	case a.Result.Experimental && a.Result.Code == cx.UserUnknown:
 		return fail(404, "user unknown") // as §5.3.2.1 for the I-CSCF: "may be a 404"
 	case !a.Result.Success():
@@ -189,14 +224,14 @@ func (s *SCSCF) loadUnreg(u *unregistered, c string) (proxy.Decision, bool) {
 	defer s.mu.Unlock()
 	if u.gone {
 		// Dropped while the SAR was out (the user registered, or an RTR).
-		return proxy.Decision{Reject: 480, Why: "user not registered"}, false
+		return proxy.Decision{Reject: 480, Why: "user not registered"}, unregRefused
 	}
 	u.loaded, u.public, u.private, u.hss, u.services = true, c, a.Private, a.HSS, services
 	s.indexUnregLocked(u)
 	u.timer = time.AfterFunc(keep, func() { s.unregExpired(u) })
 	s.Counters.UnregisteredProfiles.Add(1)
 	s.log.Info("unregistered user's profile from the HSS", "public", c, "private", a.Private, "keep", keep)
-	return proxy.Decision{}, true
+	return proxy.Decision{}, unregLoaded
 }
 
 // indexUnregLocked indexes every identity of the profile. Caller holds s.mu.

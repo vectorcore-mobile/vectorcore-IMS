@@ -22,10 +22,10 @@ import (
 //   - OPEN: TS 23.380 §5.5.2 option b) (the INVITE kept until the UE has
 //     registered again) is not built; option a) is.
 //   - OPEN: the user becomes "Unregistered" (TS 23.380 §5.4.2.1 step 5,
-//     §5.5.2 step 4a), but this S-CSCF keeps no state for unregistered users:
-//     the registration is removed and later requests get 480, as for a user
-//     with no contact. No reg event NOTIFY or third-party REGISTER is sent:
-//     neither clause asks for one, and the P-CSCF is the one that failed.
+//     §5.5.2 step 4a): the registration is removed, and later requests are
+//     served as for an unregistered user (unregistered.go). No reg event
+//     NOTIFY or third-party REGISTER is sent: neither clause asks for one,
+//     and the P-CSCF is the one that failed.
 //   - OPEN: sessions of the contacts removed are not released (TS 23.380
 //     names no release; the P-CSCF that held them failed).
 //   - OPEN: with several contacts behind different P-CSCFs, which one failed

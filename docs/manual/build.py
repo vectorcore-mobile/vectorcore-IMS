@@ -720,6 +720,12 @@ ROLE_NOTES = {
         "`registration.reregistration_sar` (on when left out) tells the HSS of each re-registration too, so an HSS that lost "
         "a user's S-CSCF gets it back at the next one. If the HSS does not answer or refuses, the registration stays and "
         "the log has a warning; if the HSS names another S-CSCF, the registration ends and the phone is told to register again.",
+        "`registration.scscf_restoration` (on when left out, with `reregistration_sar`) is S-CSCF restoration (TS 23.380 §4): "
+        "the HSS stores what is needed of each registration, and nothing is kept on disk here. After a restart the S-CSCF "
+        "holds nobody; the first call or request to or from a user brings the registration back from the HSS (log line "
+        "`registration restored from the HSS`). The phone is then asked to register again within "
+        "`registration.restored_expires` (10 minutes). When the HSS has nothing for the user, a call from the phone gets 504, "
+        "which tells it to register again. Calls that were up at the restart are not restored. The HSS must support it too.",
         "`registration.admin_deregister: true` lets the API and the Users page deregister users; the API has no login yet.",
         "A number may be shared by several SIMs (private identities); a call to it rings all their phones at once "
         "(phones that send q values: highest first). There is no setting. The HSS must allow one number on several "
