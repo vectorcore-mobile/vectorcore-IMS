@@ -1,6 +1,7 @@
 package scscf
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -48,6 +49,8 @@ type Config struct {
 		AuthWait         config.Duration `yaml:"auth_wait"`
 		UnregisteredKeep config.Duration `yaml:"unregistered_keep"`
 		AdminDeregister  *bool           `yaml:"admin_deregister"`
+		// AKAVersion may be left out: v1 (operator decision 2026-12-18).
+		AKAVersion string `yaml:"aka_version" enum:"v1,v2,both"`
 		// ReregistrationSAR may be left out: true (operator decision 2026-12-18).
 		ReregistrationSAR *bool `yaml:"reregistration_sar"`
 	} `yaml:"registration"`
@@ -113,6 +116,7 @@ func (c *Config) Settings() (Settings, error) {
 		return s, errors.New("registration.admin_deregister is required")
 	}
 	s.AdminDeregister = *r.AdminDeregister
+	s.AKAVersion = cmp.Or(r.AKAVersion, AKAVersion1)
 	s.ReregistrationSAR = r.ReregistrationSAR == nil || *r.ReregistrationSAR
 	s.Restoration = Restoration{Method: c.Restoration.Method, Wait: time.Duration(c.Restoration.Timeout),
 		Alternative: c.Restoration.Alternative}

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -173,7 +174,7 @@ func settings() Settings {
 	return Settings{Addr: self, Name: "sip:scscf.ims.example.net:6060", Realm: realm, MinExpires: 60 * time.Second,
 		MaxExpires: 3600 * time.Second, DefaultExpires: 600 * time.Second, AuthWait: 4 * time.Minute, UnregisteredKeep: time.Hour,
 		Timers: timers, DNSTimeout: time.Second, TrustAS: true, RegEventMaxExpires: 86400 * time.Second,
-		TimerC: 181 * time.Second, ASWait: 2 * time.Second, RecordRouteAS: true, ServedUserParams: true, AdminDeregister: true, ReregistrationSAR: true, Restoration: Restoration{Method: RestoreNone}, Trusted: []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")},
+		TimerC: 181 * time.Second, ASWait: 2 * time.Second, RecordRouteAS: true, ServedUserParams: true, AdminDeregister: true, ReregistrationSAR: true, AKAVersion: AKAVersion1, Restoration: Restoration{Method: RestoreNone}, Trusted: []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")},
 		Routing: Routing{ICSCF: "sip:198.51.100.20:5060", HomeDomains: []string{"ims.example.net"},
 			Static: []staticRule{{match: regexp.MustCompilePOSIX(`^\+1555`), uri: "sip:{number}@ims.example.net"}}}}
 }
@@ -303,6 +304,86 @@ func TestRegisterAKA(t *testing.T) {
 		r2 := newRig(t)
 		if r2.registered("c9", ue).Get("Service-Route") == sr {
 			t.Error("Service-Route reused")
+		}
+	})
+}
+
+// registration.aka_version: what is offered, and which answers are accepted.
+// TS 33.203 §6.1.1, TS 24.229 §5.4.1.2.1A c), §5.4.1.2.2 steps 3 b), 4.
+func TestAKAVersions(t *testing.T) {
+	// reply answers the challenge with one algorithm, as the UE does.
+	reply := func(c *sip.Message, alg string, password []byte) string {
+		digest := sip.DigestMD5
+		if alg == akaV2 {
+			digest = sip.DigestSHA256
+		}
+		nonce, uri := sip.DigestGet(c.Get("WWW-Authenticate"), "nonce"), "sip:"+realm
+		return fmt.Sprintf(`Digest username="%s", realm="%s", uri="%s", nonce="%s", algorithm=%s, qop=auth, nc=00000001, cnonce="c1", response="%s", integrity-protected="yes"`,
+			private, realm, uri, nonce, alg, digest(private, realm, password, "REGISTER", uri, nonce, "00000001", "c1", "auth"))
+	}
+	v2pass := sip.AKAv2SHA256Password([]byte(xres), []byte{0xcd}, []byte{0xab})
+	synctest.Test(t, func(t *testing.T) {
+		for _, c := range []struct {
+			version, asked string
+			offered        []string // nil: 403
+		}{
+			{"v1", "", []string{akaV1}},
+			{"v1", "AKAv1-MD5", []string{akaV1}},
+			{"v1", "AKAv2-SHA-256", nil},
+			{"v2", "", []string{akaV2}},
+			{"v2", "akav2-sha-256", []string{akaV2}},
+			{"v2", "AKAv1-MD5", nil},
+			{"both", "", []string{akaV2, akaV1}},
+			{"both", "AKAv1-MD5", []string{akaV1}},
+			{"both", "AKAv2-SHA-256", []string{akaV2}},
+			{"both", "MD5", nil},
+		} {
+			name := c.version + " asked " + c.asked
+			first := unprotected()
+			if c.asked != "" {
+				first += ", algorithm=" + c.asked
+			}
+			for _, alg := range []string{akaV1, akaV2} {
+				r := newRig(t)
+				r.s.cfg().AKAVersion = c.version
+				ch := r.send(r.register("c1", ue, 600000, first))
+				if c.offered == nil {
+					if ch.StatusCode != 403 || len(r.h.mar) != 0 {
+						t.Errorf("%s: %d, %d MARs", name, ch.StatusCode, len(r.h.mar))
+					}
+					continue
+				}
+				var got []string
+				for _, h := range ch.Headers {
+					if h.Name != "WWW-Authenticate" {
+						continue
+					}
+					got = append(got, sip.DigestGet(h.Value, "algorithm"))
+					if sip.DigestGet(h.Value, "ck") != "ab" || sip.DigestGet(h.Value, "ik") != "cd" || sip.DigestGet(h.Value, "nonce") == "" {
+						t.Errorf("%s: %s", name, h.Value)
+					}
+				}
+				if ch.StatusCode != 401 || !slices.Equal(got, c.offered) {
+					t.Fatalf("%s: %d offering %q", name, ch.StatusCode, got)
+				}
+				password, want := []byte(xres), 403
+				if alg == akaV2 {
+					password = v2pass
+				}
+				if slices.Contains(c.offered, alg) {
+					want = 200
+				}
+				if ok := r.send(r.register("c1", ue, 600000, reply(ch, alg, password))); ok.StatusCode != want {
+					t.Errorf("%s: %s answered %d, want %d", name, alg, ok.StatusCode, want)
+				}
+			}
+		}
+		// AKAv2 with the AKAv1 password (XRES alone) is refused.
+		r := newRig(t)
+		r.s.cfg().AKAVersion = AKAVersionBoth
+		ch := r.send(r.register("c1", ue, 600000, unprotected()))
+		if no := r.send(r.register("c1", ue, 600000, reply(ch, akaV2, []byte(xres)))); no.StatusCode != 403 {
+			t.Errorf("AKAv2 with XRES as the password: %d", no.StatusCode)
 		}
 	})
 }
@@ -600,6 +681,7 @@ func TestSettings(t *testing.T) {
 		"max below min":    func(s *Settings) { s.MaxExpires = s.MinExpires - time.Second },
 		"default too long": func(s *Settings) { s.DefaultExpires = s.MaxExpires + time.Second },
 		"fraction":         func(s *Settings) { s.MinExpires += time.Millisecond },
+		"no AKA version":   func(s *Settings) { s.AKAVersion = "" },
 		"no auth wait":     func(s *Settings) { s.AuthWait = 0 },
 	} {
 		s := settings()

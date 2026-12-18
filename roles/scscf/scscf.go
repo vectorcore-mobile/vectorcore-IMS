@@ -51,6 +51,9 @@ type Settings struct {
 	// UnregisteredKeep is how long the profile of an unregistered user is
 	// kept (TS 23.228 §5.12.1: "at any time"; no spec value).
 	UnregisteredKeep time.Duration
+	// AKAVersion says which Digest AKA algorithms a challenge offers:
+	// AKAVersion1, AKAVersion2 or AKAVersionBoth (registrar.go, akaAlgorithms).
+	AKAVersion string
 	// ReregistrationSAR sends the HSS an SAR RE_REGISTRATION on each
 	// reregistration (TS 23.228 §5.2.2.4 step 6, optional; registrar.go, reassign).
 	ReregistrationSAR bool
@@ -120,6 +123,11 @@ func (s Settings) Validate() error {
 	}
 	if s.AuthWait <= 0 {
 		errs = append(errs, errors.New("registration.auth_wait must be positive"))
+	}
+	switch s.AKAVersion {
+	case AKAVersion1, AKAVersion2, AKAVersionBoth:
+	default:
+		errs = append(errs, fmt.Errorf("registration.aka_version must be v1, v2 or both, not %q", s.AKAVersion))
 	}
 	if s.UnregisteredKeep <= 0 {
 		errs = append(errs, errors.New("registration.unregistered_keep must be positive"))

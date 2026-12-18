@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -120,6 +121,36 @@ func (r *secRig) reg(answer bool, extra ...string) *sip.Message {
 
 func (r *secRig) challenge(req *sip.Message) *sip.Message {
 	return answer(req, 401, "WWW-Authenticate", `Digest realm="x", nonce="n", algorithm=AKAv1-MD5, ck="`+keyCK+`", ik="`+keyIK+`"`)
+}
+
+// TS 24.229 §5.2.2.2 2), TS 33.203 §6.1.1 — an S-CSCF offering AKAv2-SHA-256
+// and AKAv1-MD5 sends two challenges: the keys are taken out of both, the
+// order stays, and the associations are set up.
+func TestTwoChallenges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newSecRig(t)
+		fwd := r.to(r.at(phone, 5060, "udp", r.reg(false, "Security-Client", client("7002"))), icscf1)
+		ch := r.challenge(fwd)
+		v1 := ch.Get("WWW-Authenticate")
+		ch.Set("WWW-Authenticate", strings.Replace(v1, "AKAv1-MD5", "AKAv2-SHA-256", 1))
+		ch.Add("WWW-Authenticate", v1)
+		c := r.to(r.in(icscf1, "udp", ch), phone)
+		var algs []string
+		for _, h := range c.Headers {
+			if strings.EqualFold(h.Name, "WWW-Authenticate") {
+				algs = append(algs, digestGet(h.Value, "algorithm"))
+			}
+		}
+		if c.StatusCode != 401 || !slices.Equal(algs, []string{"AKAv2-SHA-256", "AKAv1-MD5"}) {
+			t.Fatalf("challenge: %s", c.Bytes())
+		}
+		if b := string(c.Bytes()); strings.Contains(b, keyCK) || strings.Contains(b, keyIK) || strings.Contains(b, "ck=") || strings.Contains(b, "ik=") {
+			t.Errorf("keys sent to the phone: %s", b)
+		}
+		if c.Get("Security-Server") == "" {
+			t.Error("no Security-Server: associations not set up")
+		}
+	})
 }
 
 func (r *secRig) ok(req *sip.Message, secs string) *sip.Message {

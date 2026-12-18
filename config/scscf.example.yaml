@@ -105,6 +105,12 @@ registration:
   max_expires: 3600s
   default_expires: 3600s   # a REGISTER with no expiration (RFC 3261 10.3); min..max
   auth_wait: 4m            # timer reg-await-auth (TS 24.229 table 7.8.1: 4 minutes)
+  # The algorithm of the login challenge (IMS AKA). v1: AKAv1-MD5 only. v2:
+  # AKAv2-SHA-256 only; phones without it cannot register. both: AKAv2-SHA-256
+  # first, then AKAv1-MD5; the phone takes the first one it knows (this is what
+  # TS 33.203 6.1.1 asks for, but an old phone may not cope with two challenges).
+  # A phone that names one gets that one, or 403 if it is not offered. Left out: v1.
+  aka_version: v1
   # How long the profile of a user who is not registered is kept after a call to
   # that user fetched it (SAR UNREGISTERED_USER, so that its terminating
   # unregistered iFCs, such as call forwarding, can run). When it ends, the HSS is

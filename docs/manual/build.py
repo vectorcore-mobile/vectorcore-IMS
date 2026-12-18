@@ -713,6 +713,10 @@ ROLE_NOTES = {
         "See docs/quirks.md.",
         "`isc.as_response_timeout` must be less than 64 × `transactions.t1`. `isc.record_route: true` is needed for "
         "session release and charging.",
+        "`registration.aka_version` sets the login challenge: `v1` (the default) offers AKAv1-MD5 only, `v2` AKAv2-SHA-256 "
+        "only (older phones cannot register), `both` offers AKAv2-SHA-256 first and then AKAv1-MD5, as TS 33.203 asks. "
+        "Try `both` with each phone model before using it: an old phone may not cope with two challenges. The log line "
+        "`challenge answered` shows the algorithm each phone used. The HSS needs no change.",
         "`registration.reregistration_sar` (on when left out) tells the HSS of each re-registration too, so an HSS that lost "
         "a user's S-CSCF gets it back at the next one. If the HSS does not answer or refuses, the registration stays and "
         "the log has a warning; if the HSS names another S-CSCF, the registration ends and the phone is told to register again.",

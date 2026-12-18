@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,10 +21,53 @@ import (
 // step 3 — one vector is selected for each challenge, so one is asked for.
 const vectorsPerRequest = 1
 
-// akaAlgorithm is the only Digest AKA algorithm we support (RFC 3310 §3).
-// OPEN: TS 24.229 §5.4.1.2.1A c) — AKAv2-SHA-256 (RFC 4169) is not supported;
-// a REGISTER asking for it is refused with 403. Which response is right?
-const akaAlgorithm = "AKAv1-MD5"
+// The Digest AKA algorithms (RFC 3310 §3; RFC 4169 §2). Both use the same
+// vector from the HSS (TS 29.229 §6.3.9 NOTE 1) and the same CK and IK.
+const (
+	akaV1 = "AKAv1-MD5"
+	akaV2 = "AKAv2-SHA-256"
+)
+
+// Values of registration.aka_version.
+const (
+	AKAVersion1    = "v1"
+	AKAVersion2    = "v2"
+	AKAVersionBoth = "both"
+)
+
+// akaAlgorithms lists the algorithms of a challenge, most preferred first;
+// asked is the "algorithm" of the REGISTER, "" when it names none.
+//
+// TS 33.203 §6.1.1 — the S-CSCF "shall offer both "AKAv2-SHA-256" and
+// "AKAv1-MD5" starting with "AKAv2-SHA-256"". That is AKAVersionBoth; one
+// version only is our own option (operator decision 2026-12-18).
+//
+// OPEN: TS 24.229 §5.4.1.2.1A c) has the "algorithm" of the challenge "set to
+// the value as received in the Authorization header field", and does not say
+// what to do when there is none, as in our phones' first REGISTERs (pcap:
+// testdata/pcaps/volte-iphone-mo-remote-bye.pcap frame 3). We offer the one
+// named, and with none named follow TS 33.203.
+//
+// OPEN: no clause gives the response to a REGISTER naming an algorithm that
+// is not offered: none is returned here, and challenge sends 403.
+func akaAlgorithms(version, asked string) []string {
+	offer := []string{akaV1}
+	switch version {
+	case AKAVersion2:
+		offer = []string{akaV2}
+	case AKAVersionBoth:
+		offer = []string{akaV2, akaV1}
+	}
+	if asked == "" {
+		return offer
+	}
+	for _, a := range offer {
+		if strings.EqualFold(a, asked) {
+			return []string{a}
+		}
+	}
+	return nil
+}
 
 // subscriber is everything we hold for one private user identity.
 type subscriber struct {
@@ -43,6 +87,7 @@ type subscriber struct {
 // challenge is a 401 sent and not yet answered: timer reg-await-auth runs.
 type challenge struct {
 	public, callID, nonce string
+	algorithms            []string // offered; the answer uses one of them
 	vec                   cx.Vector
 	timer                 *time.Timer
 }
@@ -274,8 +319,10 @@ func (s *SCSCF) challenge(tx *txn.Server, sub *subscriber, public, auth string, 
 	// TS 24.229 §5.4.1.2.3 — a new initial REGISTER while reg-await-auth runs
 	// stops it, and authentication starts over.
 	s.stopAuth(sub)
-	if alg := sip.DigestGet(auth, "algorithm"); alg != "" && !strings.EqualFold(alg, akaAlgorithm) {
-		s.reject(tx, 403, "algorithm "+alg+" is not supported")
+	asked := sip.DigestGet(auth, "algorithm")
+	algorithms := akaAlgorithms(s.cfg().AKAVersion, asked)
+	if len(algorithms) == 0 {
+		s.reject(tx, 403, "algorithm "+asked+" is not offered (registration.aka_version)")
 		return
 	}
 	a, err := s.hss.MultimediaAuth(cx.AuthRequest{Public: public, Private: sub.private, ServerName: s.cfg().Name,
@@ -306,7 +353,7 @@ func (s *SCSCF) challenge(tx *txn.Server, sub *subscriber, public, auth string, 
 	sub.hss = a.HSS
 	sub.rand = vec.RAND()
 	// RFC 3310 §3.2 — nonce: base64 of RAND and AUTN.
-	c := &challenge{public: public, callID: tx.Req.Get("Call-ID"), vec: *vec,
+	c := &challenge{public: public, callID: tx.Req.Get("Call-ID"), algorithms: algorithms, vec: *vec,
 		nonce: base64.StdEncoding.EncodeToString(vec.RANDAUTN)}
 	c.timer = time.AfterFunc(s.cfg().AuthWait, func() { s.authTimeout(sub, c) })
 	sub.auth = c
@@ -315,8 +362,12 @@ func (s *SCSCF) challenge(tx *txn.Server, sub *subscriber, public, auth string, 
 	// TS 24.229 §5.4.1.2.1A; §7.2A.1 — ck and ik in hexadecimal.
 	// RFC 2617 §3.2.1 — qop "auth".
 	// pcap: testdata/pcaps/volte-iphone-mo-remote-bye.pcap frame 5 (same parameters)
-	r.Set("WWW-Authenticate", fmt.Sprintf(`Digest realm="%s", nonce="%s", algorithm=%s, ck="%x", ik="%x", qop="auth"`,
-		s.cfg().Realm, c.nonce, akaAlgorithm, vec.CK, vec.IK))
+	// One header field for each algorithm, the preferred one first: the UE
+	// takes "the topmost header field that it supports" (§5.1.1.5.1).
+	for _, alg := range algorithms {
+		r.Add("WWW-Authenticate", fmt.Sprintf(`Digest realm="%s", nonce="%s", algorithm=%s, ck="%x", ik="%x", qop="auth"`,
+			s.cfg().Realm, c.nonce, alg, vec.CK, vec.IK))
+	}
 	tx.Respond(r)
 }
 
@@ -426,11 +477,12 @@ func (sub *subscriber) find(uri string) *binding {
 // response is refused, or "".
 func (s *SCSCF) verify(m *sip.Message, auth string, c *challenge, private string) string {
 	get := func(n string) string { return sip.DigestGet(auth, n) }
+	alg := get("algorithm")
 	switch {
 	case get("username") != private:
 		return "username differs"
-	case !strings.EqualFold(get("algorithm"), akaAlgorithm): // step 3 b)
-		return "algorithm is not " + akaAlgorithm
+	case !slices.ContainsFunc(c.algorithms, func(a string) bool { return strings.EqualFold(a, alg) }): // step 3 b)
+		return "algorithm is not " + strings.Join(c.algorithms, " or ")
 	case get("response") == "": // step 3 d)
 		return "no challenge response"
 	case get("nonce") != c.nonce:
@@ -442,11 +494,17 @@ func (s *SCSCF) verify(m *sip.Message, auth string, c *challenge, private string
 		// one of the offered values.
 		return "qop is not auth"
 	}
-	// Step 4; RFC 3310 §3.1 — XRES is the password.
-	want := sip.DigestMD5(private, get("realm"), c.vec.XRES, m.Method, get("uri"), c.nonce, get("nc"), get("cnonce"), "auth")
+	// Step 4; RFC 3310 §3.1 — XRES is the password. RFC 4169 §2.1 — with AKAv2
+	// it is derived from XRES, IK and CK.
+	digest, password := sip.DigestMD5, c.vec.XRES
+	if strings.EqualFold(alg, akaV2) {
+		digest, password = sip.DigestSHA256, sip.AKAv2SHA256Password(c.vec.XRES, c.vec.IK, c.vec.CK)
+	}
+	want := digest(private, get("realm"), password, m.Method, get("uri"), c.nonce, get("nc"), get("cnonce"), "auth")
 	if !sip.SameDigest(get("response"), want) {
 		return "challenge response does not match"
 	}
+	s.log.Info("challenge answered", "public", c.public, "algorithm", alg)
 	return ""
 }
 
