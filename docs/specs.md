@@ -75,6 +75,10 @@ S-CSCF restoration: TS 23.380 §4.3.2, §4.4.2, §4.5.2, §4.6, TS 24.229 §5.4.
 Implemented from 3GPP so far: TS 24.229 §7.7 timers, and parts of §5.2.1, §5.2.2.1, §5.2.2.3, §5.2.3, §5.2.4,
 §5.2.5.1 and §5.2.6 (P-CSCF without IPsec). `OPEN:` comments mark what is missing.
 
+MGCF (being built; only the ISUP message formats exist so far): ITU-T Q.763 (12/1999) and Q.850 (10/2018),
+Q.764 (12/1999) §2.9.5 (format errors, unrecognized information) (`internal/isup`). The ANSI variant is for lab use
+and not checked against its standard, ATIS-1000113.
+
 IETF documents used so far:
 
 | Document | Used for |
@@ -94,6 +98,7 @@ IETF documents used so far:
 | RFC 6733 | Diameter base protocol |
 | RFC 3539 | Diameter watchdog; REOPEN carries no requests (§3.4.1 [5]) |
 | RFC 4566, 3605, 5761 | Session descriptions |
+| RFC 3204 | ISUP in a SIP body starts at the message type code |
 | RFC 2045, 2046, 5621 | Multipart bodies: the SDP part next to a location object |
 | RFC 3326 | Reason header; on CANCELs of a forked request (TS 24.229 §5.4.3.3) |
 | RFC 5393 | Max-Breadth: forking proxy (S-CSCF) |
