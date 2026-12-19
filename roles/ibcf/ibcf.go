@@ -342,19 +342,7 @@ func (x *IBCF) Relay(c *b2bua.Call, in, out *sip.Message, toward *b2bua.Leg) int
 	// 2026-12-13). OPEN: a Refer-To naming a host or address inside our
 	// network (a UE's contact, a core host name) is not screened toward
 	// the peer (§5.10.4 configuration hiding is "can include").
-	if !p.Trusted {
-		if toPeer {
-			screenOut(out)
-		} else {
-			screenIn(out)
-		}
-	} else if !toPeer && !out.IsRequest() {
-		out.Del("P-Charging-Function-Addresses") // §5.10.3.2, response to an initial request
-	}
-	if toPeer && out.IsRequest() {
-		out.Del("P-Charging-Function-Addresses") // §5.10.2.2 step 9
-	}
-	removeHeaders(out, p.Remove)
+	screen(p, out, toPeer)
 	if st.media != nil {
 		all := set.Codecs
 		if toPeer {
@@ -375,6 +363,37 @@ func (x *IBCF) Relay(c *b2bua.Call, in, out *sip.Message, toward *b2bua.Leg) int
 		}
 	}
 	return 0
+}
+
+// Made implements b2bua.Maker: a BYE is screened like what is relayed (§4.4,
+// §5.10.6). The rest holds nothing of the other side: a CANCEL is made of the
+// INVITE as sent and must match it (RFC 3261 §9.1), an answer of ours of the
+// request it answers.
+func (x *IBCF) Made(c *b2bua.Call, _, out *sip.Message, toward *b2bua.Leg) {
+	st, _ := c.Data.(*call)
+	if st == nil || out.Method != "BYE" {
+		return
+	}
+	if p := peerByName(x.set.Load(), st.peer); p != nil {
+		screen(p, out, toward.Side == x.outside)
+	}
+}
+
+// screen removes what may not cross the border with p.
+func screen(p *Peer, out *sip.Message, toPeer bool) {
+	if !p.Trusted {
+		if toPeer {
+			screenOut(out)
+		} else {
+			screenIn(out)
+		}
+	} else if !toPeer && !out.IsRequest() {
+		out.Del("P-Charging-Function-Addresses") // §5.10.3.2, response to an initial request
+	}
+	if toPeer && out.IsRequest() {
+		out.Del("P-Charging-Function-Addresses") // §5.10.2.2 step 9
+	}
+	removeHeaders(out, p.Remove)
 }
 
 // Ended implements b2bua.Handler: the one end path of a call.

@@ -165,6 +165,9 @@ func (c *Call) dests(l *Leg) []transport.Dest {
 func (c *Call) legOf(s *Side, m *sip.Message) (from *Leg, p *pair, to *Leg) {
 	fromTag, toTag := tagOf(m.Get("From")), tagOf(m.Get("To"))
 	id := m.Get("Call-ID")
+	if x := c.confirmed; x != nil && s == x.a.Side && id == x.a.CallID && x.a.RemoteTag == fromTag && x.a.LocalTag == toTag {
+		return x.a, x, x.b // with OneDialog, several pairs have this A leg
+	}
 	for _, x := range c.pairs {
 		switch {
 		case s == x.a.Side && id == x.a.CallID && x.a.RemoteTag == fromTag && x.a.LocalTag == toTag:
@@ -200,6 +203,10 @@ type pending struct {
 // inDialog handles a request inside a dialog (RFC 3261 §12.2.2).
 func (c *Call) inDialog(s *Side, tx *txn.Server) {
 	m := tx.Req
+	if c.forHeld(s, m) {
+		c.heldRequest(tx)
+		return
+	}
 	from, p, to := c.legOf(s, m)
 	if from == nil {
 		// RFC 6665 §4.1.2.4 — a NOTIFY may come before the 2xx.
@@ -250,7 +257,7 @@ func (c *Call) relay(tx *txn.Server, from *Leg, p *pair, to *Leg) {
 	to.localSeq++
 	out := c.dialogRequest(to, m.Method, to.localSeq, m)
 	c.e.translateDialogs(from.Side, out)
-	if code := c.e.h.Relay(c, m, out, to); code >= 300 {
+	if code := c.e.h.Relay(c, m, out, to); code >= 200 {
 		tx.Reply(code)
 		return
 	}
@@ -427,6 +434,7 @@ func (c *Call) sendOwn(l *Leg, out *sip.Message) {
 func (c *Call) request(l *Leg, method string, in *sip.Message, _ func(*sip.Message)) {
 	l.localSeq++
 	out := c.dialogRequest(l, method, l.localSeq, in)
+	c.made(in, out, l)
 	c.sendOwn(l, out)
 }
 
@@ -440,6 +448,9 @@ func (c *Call) prack(tx *txn.Server, from *Leg, p *pair, to *Leg) {
 	}
 	rseq, err := atoi(parts[0])
 	got, ok := from.reliableOut[uint32(rseq)]
+	if ok && c.d.OneDialog && got.pair != nil {
+		p, to = got.pair, got.pair.b
+	}
 	if err != nil || !ok || got.pair != p {
 		tx.Reply(481) // RFC 3262 §3 — no matching unacknowledged response
 		return
@@ -466,10 +477,10 @@ func (c *Call) prack(tx *txn.Server, from *Leg, p *pair, to *Leg) {
 // Before the A leg's INVITE is answered, a BYE from the caller acts as a
 // CANCEL.
 func (c *Call) bye(tx *txn.Server, from *Leg, p *pair, to *Leg) {
-	tx.Reply(200)
+	c.replyBye(tx, from)
 	if c.confirmed == nil {
 		if from.isA {
-			c.cancelled()
+			c.cancelled(tx.Req)
 			return
 		}
 		// The callee left an early dialog: it is gone; others may answer.

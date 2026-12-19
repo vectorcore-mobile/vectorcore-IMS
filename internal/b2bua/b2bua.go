@@ -62,8 +62,8 @@ type Handler interface {
 	Route(r *Incoming) Decision
 	// Relay may change a message about to be sent on the leg toward: out
 	// was built from in. A request may be refused with a code of 300 or
-	// more, answered on the leg it came from; for a response the result is
-	// not used.
+	// more (or of 200, when it ends here), answered on the leg it came
+	// from; for a response the result is not used, but see Drop.
 	Relay(c *Call, in, out *sip.Message, toward *Leg) int
 	// Ended is called once when a call ends, for any reason.
 	Ended(c *Call, why string)
@@ -78,9 +78,11 @@ type Incoming struct {
 
 // Decision says what to do with a request outside a dialog.
 type Decision struct {
-	Reject int    // answer with this code (a 2xx too, e.g. OPTIONS to us)
-	Why    string // for the log
-	Side   *Side  // where the B leg goes out
+	Reject int // answer with this code (a 2xx too, e.g. OPTIONS to us)
+	// Edit may change that answer; nil for none.
+	Edit func(out *sip.Message)
+	Why  string // for the log
+	Side *Side  // where the B leg goes out
 	// Targets are tried in order: the next one after a final response
 	// TryNext accepts, no response within Target.Wait, or a transport error.
 	Targets []Target
@@ -89,6 +91,11 @@ type Decision struct {
 	// no response or a transport error.
 	Tried func(target, code int)
 	Data  any // the role's own state, kept as Call.Data
+	// Hold, when set, answers an INVITE here first (hold.go).
+	Hold *Hold
+	// OneDialog: the A leg keeps one dialog when the B leg's INVITE forks,
+	// for a side that takes no forking.
+	OneDialog bool
 }
 
 // Target is one next hop.
@@ -225,7 +232,11 @@ func (e *Engine) request(s *Side, tx *txn.Server) {
 	}
 	d := e.h.Route(&Incoming{Side: s, Src: tx.Src, Msg: m})
 	if d.Reject != 0 {
-		tx.Reply(d.Reject)
+		out := sip.NewResponse(m, d.Reject, tx.Tag)
+		if d.Edit != nil {
+			d.Edit(out)
+		}
+		tx.Respond(out)
 		return
 	}
 	if d.Side == nil || len(d.Targets) == 0 {
@@ -259,7 +270,7 @@ func (e *Engine) cancel(s *Side, tx *txn.Server) {
 	}
 	c.post(func() {
 		if inv == c.tx {
-			c.cancelled()
+			c.cancelled(tx.Req)
 		} else {
 			c.cancelledReinvite(inv)
 		}
@@ -335,6 +346,9 @@ type Call struct {
 	sentReq     *sip.Message // the B leg's request as last sent
 	anyResponse bool         // the current hop sent something
 	cancelSent  bool
+	cancelBy    *sip.Message // the A leg's CANCEL or BYE
+	held        *Leg         // the A leg's dialog made here (hold.go)
+	holding     bool         // the B leg's INVITE waits
 	reliable    map[uint32]*retransmitter
 	last        *sip.Message          // the last final response a target gave, passed on if none is left
 	acks        map[*Leg]*ackWait     // 2xx to an INVITE sent on a leg, waiting for its ACK

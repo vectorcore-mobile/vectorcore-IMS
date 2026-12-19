@@ -862,3 +862,36 @@ func TestAddPlusSettings(t *testing.T) {
 		}
 	}
 }
+
+// A BYE is screened like every other request, both ways (TS 24.229 §4.4).
+func TestByeScreened(t *testing.T) {
+	inCall := func(method, cseq, via, from, to, callID string) string {
+		s := request(method, "sip:10.0.0.1:5060", via, insideHeaders, "")
+		return strings.NewReplacer("From: <sip:+15550001@ims.example>;tag=caller1", "From: "+from, "To: <tel:+15551234>", "To: "+to,
+			"call1@10.0.0.10", callID, "CSeq: 1 ", "CSeq: "+cseq+" ").Replace(s)
+	}
+	hidden := []string{"P-Charging", "P-Access-Network-Info", "Feature-Caps", "X-Secret"}
+	start := func(t *testing.T) (*rig, *sip.Message, *sip.Message) {
+		r := newRig(t, settings())
+		send(r.bgcf, inAddr, request("INVITE", "tel:+15551234", "10.0.0.30:5060",
+			"Route: <sip:ibcf.ims.example;lr>, <sip:10.0.0.20:5060;transport=tcp;lr>\n", sdpIn))
+		inv := r.carrier.expect("INVITE")
+		r.carrier.reply(outAddr, inv, 200, "", sdpOut)
+		ok := r.bgcf.expect("200 INVITE")
+		send(r.bgcf, inAddr, inCall("ACK", "1", "10.0.0.30:5060", ok.Get("From"), ok.Get("To"), "call1@10.0.0.10"))
+		r.carrier.expect("ACK")
+		return r, inv, ok
+	}
+	synctest.Test(t, func(t *testing.T) {
+		r, _, ok := start(t)
+		defer r.e.Close()
+		send(r.bgcf, inAddr, inCall("BYE", "2", "10.0.0.30:5060", ok.Get("From"), ok.Get("To"), "call1@10.0.0.10"))
+		leaks(t, r.carrier.expect("BYE"), hidden...)
+	})
+	synctest.Test(t, func(t *testing.T) {
+		r, inv, _ := start(t)
+		defer r.e.Close()
+		send(r.carrier, outAddr, inCall("BYE", "2", "10.0.0.20:5060", inv.Get("To")+";tag=carriertag", inv.Get("From"), inv.Get("Call-ID")))
+		leaks(t, r.bgcf.expect("BYE"), hidden...)
+	})
+}

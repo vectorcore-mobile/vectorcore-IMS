@@ -27,6 +27,10 @@ func (c *Call) start() {
 		c.end("cancelled")
 		return
 	}
+	if c.d.Hold != nil {
+		c.hold()
+		return
+	}
 	c.firstRequest()
 }
 
@@ -51,7 +55,8 @@ func (c *Call) firstRequest() {
 	// through us: its IDs as the other side knows them.
 	c.e.translateDialogs(c.aSide, out)
 	if code := c.e.h.Relay(c, m, out, b); code >= 300 {
-		c.tx.Reply(code)
+		c.final = true
+		c.reply(code, nil)
 		c.end("refused by the role")
 		return
 	}
@@ -287,24 +292,36 @@ func (c *Call) pairFor(r *sip.Message) *pair {
 			return p
 		}
 	}
-	m := c.tx.Req
 	b := *c.bLeg
 	b.RemoteTag, b.target = tag, remote(r)
 	rr, _ := r.List("Record-Route")
 	b.routeSet = reversed(rr) // RFC 3261 §12.1.2
-	from, _ := sip.ParseNameAddr(m.Get("From"))
-	n, _, _ := m.CSeq()
-	arr, _ := m.List("Record-Route")
-	a := &Leg{Side: c.aSide, CallID: m.Get("Call-ID"), LocalTag: sip.NewTag(), RemoteTag: from.Tag(),
-		LocalURI: withoutTag(m.Get("To")), RemoteURI: withoutTag(m.Get("From")), remoteSeq: n,
-		target: remote(m), routeSet: arr, isA: true, reliableOut: map[uint32]rseqMap{}} // RFC 3261 §12.1.1
-	if len(c.pairs) == 0 {
-		a.LocalTag = c.tx.Tag
+	var a *Leg
+	switch {
+	case len(c.pairs) > 0 && c.d.OneDialog:
+		a = c.pairs[0].a
+	case len(c.pairs) > 0:
+		a = c.newALeg(sip.NewTag())
+	case c.held != nil:
+		a = c.held
+	default:
+		a = c.newALeg(c.tx.Tag)
 	}
 	p := &pair{a: a, b: &b}
 	c.pairs = append(c.pairs, p)
 	c.e.register(c, p)
 	return p
+}
+
+// newALeg is the A leg's dialog as its INVITE makes it (RFC 3261 §12.1.1).
+func (c *Call) newALeg(tag string) *Leg {
+	m := c.tx.Req
+	from, _ := sip.ParseNameAddr(m.Get("From"))
+	n, _, _ := m.CSeq()
+	rr, _ := m.List("Record-Route")
+	return &Leg{Side: c.aSide, CallID: m.Get("Call-ID"), LocalTag: tag, RemoteTag: from.Tag(),
+		LocalURI: withoutTag(m.Get("To")), RemoteURI: withoutTag(m.Get("From")), remoteSeq: n,
+		target: remote(m), routeSet: rr, isA: true, reliableOut: map[uint32]rseqMap{}}
 }
 
 func reversed(v []string) []string {
@@ -347,12 +364,23 @@ func (c *Call) provisional(p *pair, r *sip.Message) {
 			return
 		}
 		p.bRSeq = uint32(rseq)
+		if !hasOption(c.tx.Req.Get("Supported"), "100rel") && !hasOption(c.tx.Req.Get("Require"), "100rel") {
+			// RFC 3262 §3 — never reliable to a caller that does not support
+			// it: it ends here. The role offered 100rel for itself.
+			c.prackHere(p.b, r)
+			reliable = false
+			out.SetList("Require", without(out, "Require", "100rel"))
+		}
+	}
+	if reliable {
 		p.a.nextRSeq++
 		out.Set("RSeq", itoa(int(p.a.nextRSeq)))
 		n, _, _ := r.CSeq()
 		p.a.reliableOut[p.a.nextRSeq] = rseqMap{rseq: uint32(rseq), cseq: n, pair: p}
 	}
-	c.e.h.Relay(c, r, out, p.a)
+	if c.e.h.Relay(c, r, out, p.a) == Drop && !reliable {
+		return
+	}
 	c.tx.Respond(out)
 	if reliable {
 		// RFC 3262 §3 — retransmitted until PRACKed, for 64*T1.
@@ -378,7 +406,10 @@ func (c *Call) answer(r *sip.Message) {
 	p.b.target = remote(r)
 	rr, _ := r.List("Record-Route")
 	p.b.routeSet = reversed(rr)
-	p.b.localSeq, _, _ = c.sentReq.CSeq()
+	// Not back to the INVITE's CSeq after a PRACK or an UPDATE: the next
+	// request must count on (§12.2.1.1).
+	n, _, _ := c.sentReq.CSeq()
+	p.b.localSeq = max(p.b.localSeq, n)
 	c.mu.Lock()
 	c.confirmed, c.answered = p, time.Now()
 	c.mu.Unlock()
@@ -390,7 +421,7 @@ func (c *Call) answer(r *sip.Message) {
 	out := c.responseToA(p, r)
 	c.e.h.Relay(c, r, out, p.a)
 	c.tx.Respond(out)
-	n, _, _ := c.tx.Req.CSeq()
+	n, _, _ = c.tx.Req.CSeq()
 	bn, _, _ := r.CSeq()
 	c.waitAck(p.a, n, func() { c.tx.Respond(out) }, p.b, bn, r)
 }
@@ -418,7 +449,7 @@ func (c *Call) relayFinal(r *sip.Message) {
 func (c *Call) finalToA(code int, _ *sip.Message) {
 	if !c.final {
 		c.final = true
-		c.tx.Reply(code)
+		c.reply(code, nil)
 	}
 	if c.client == nil {
 		c.end("answered " + itoa(code) + " here")
@@ -430,6 +461,9 @@ func (c *Call) aLeg() *Leg {
 	if len(c.pairs) > 0 {
 		return c.pairs[0].a
 	}
+	if c.held != nil {
+		return c.held
+	}
 	m := c.tx.Req
 	from, _ := sip.ParseNameAddr(m.Get("From"))
 	return &Leg{Side: c.aSide, CallID: m.Get("Call-ID"), LocalTag: c.tx.Tag, RemoteTag: from.Tag(),
@@ -439,16 +473,16 @@ func (c *Call) aLeg() *Leg {
 // cancelled: the A leg sent CANCEL. 487 at once; the B leg is cancelled
 // when it has sent a provisional (RFC 3261 §9.1), and a 2xx that crosses
 // the CANCEL is acknowledged and ended.
-func (c *Call) cancelled() {
+func (c *Call) cancelled(by *sip.Message) {
 	if c.final {
 		return
 	}
-	c.cancel = true
+	c.cancel, c.cancelBy = true, by
 	for _, rt := range c.reliable {
 		rt.stop()
 	}
 	c.final = true
-	c.tx.Reply(487)
+	c.reply(487, by)
 	if c.client == nil {
 		c.end("cancelled")
 		return
@@ -464,6 +498,7 @@ func (c *Call) sendCancel() {
 	}
 	c.cancelSent = true
 	cancel := txn.CancelFor(c.client.Request())
+	c.made(c.cancelBy, cancel, c.bLeg)
 	_, _ = c.d.Side.Layer.Send(cancel, c.client.Dest(), c.d.Side.Timers, txn.Callbacks{
 		Response: func(*sip.Message) {}, Failed: func(error) {}})
 }
@@ -486,7 +521,7 @@ func (c *Call) release(why string) {
 		c.cancel = true
 		c.final = true
 		// Local choice: 480 tells the caller nobody can be reached now.
-		c.tx.Reply(480)
+		c.reply(480, nil)
 		if c.heard {
 			c.sendCancel()
 		}
@@ -502,6 +537,18 @@ func (c *Call) release(why string) {
 		c.request(p.b, "BYE", nil, nil)
 	}
 	c.end(why)
+}
+
+// without is a header field's values but one.
+func without(m *sip.Message, name, tag string) []string {
+	list, _ := m.List(name)
+	var out []string
+	for _, v := range list {
+		if !strings.EqualFold(v, tag) {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func hasOption(v, tag string) bool {
