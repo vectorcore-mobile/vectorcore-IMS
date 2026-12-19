@@ -32,6 +32,10 @@ func fromUE(m *sip.Message) {
 		return n.String()
 	})
 	m.Del("P-Media-Authorization")
+	// TS 24.229 §4.4.1, §4.4.5, RFC 6050 §5.1.2 — a P-Asserted-Service from a
+	// sender that is not trusted is replaced or removed. Removed: the service is
+	// the S-CSCF's to assert (§5.4.3.2). P-Preferred-Service is the phone's to send.
+	m.Del("P-Asserted-Service")
 }
 
 // noEarlyMedia is TS 24.229 §5.2.6.4.1 and §5.2.6.4.2. The operator chose
@@ -49,6 +53,7 @@ func toUE(m *sip.Message) {
 	m.Del("P-Charging-Function-Addresses")
 	m.Del("P-Charging-Vector")
 	m.Del("P-Media-Authorization")
+	m.Del("P-Asserted-Service") // §4.4.5, RFC 6050 §5.1.2 — never sent outside the trust domain
 }
 
 func hasParam(v, name string) bool {

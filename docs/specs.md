@@ -83,6 +83,7 @@ IETF documents used so far:
 | RFC 3263 | NAPTR, SRV and address lookup, trying the next address |
 | RFC 3403 | NAPTR order |
 | RFC 3325 | Asserted identity |
+| RFC 6050 | P-Asserted-Service, removed at the edge of the trust domain (TS 24.229 §4.4.5) |
 | RFC 3327 | Path |
 | RFC 3680 | Reg-event documents |
 | RFC 6665 | Subscriptions |

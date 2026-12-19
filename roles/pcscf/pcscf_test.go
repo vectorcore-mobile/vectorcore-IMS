@@ -495,6 +495,31 @@ func FuzzHeaders(f *testing.F) {
 	})
 }
 
+// TS 24.229 §4.4.5, RFC 6050 §5.1.2 — P-Asserted-Service crosses the edge of
+// the trust domain in neither direction; P-Preferred-Service is passed on.
+func TestAssertedService(t *testing.T) {
+	const mmtel = "urn:urn-7:3gpp-service.ims.icsi.mmtel"
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, emergencyOn)
+		r.register()
+		for _, method := range []string{"INVITE", "MESSAGE"} {
+			f := r.to(r.in(phone, "udp", request(method, phone.String(), "Route", "<"+scscf+">", "Contact", "<sip:198.18.3.50>",
+				"P-Asserted-Service", mmtel, "P-Preferred-Service", mmtel)), sAddr)
+			if f.Count("P-Asserted-Service") != 0 || f.Get("P-Preferred-Service") != mmtel {
+				t.Errorf("%s from the phone: %s", method, f.Bytes())
+			}
+			to := r.to(r.in(sAddr, "udp", request(method, sAddr.String(), "Route", r.path(), "Contact", "<sip:b@198.18.9.9>",
+				"P-Asserted-Service", mmtel)), phone)
+			if to.Method != method || to.Count("P-Asserted-Service") != 0 {
+				t.Errorf("%s to the phone: %s", method, to.Bytes())
+			}
+		}
+		if f := r.to(sosCall(r, "urn:service:sos", "P-Asserted-Service", mmtel), ecscf1); f.Count("P-Asserted-Service") != 0 {
+			t.Errorf("emergency call: %s", f.Bytes())
+		}
+	})
+}
+
 // A phone can not use us to send to any address it likes.
 func TestOnlyCoreIsReached(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
