@@ -1,4 +1,4 @@
-# S-CSCF example. Every field is required; there are no hidden defaults.
+# S-CSCF example. Every field is required unless its comment says "Left out".
 # Limits and timeouts here are local choices, not values from a 3GPP spec.
 log:
   level: info             # debug, info, warn, error

@@ -619,7 +619,7 @@ story += [Preformatted("systemctl enable --now vectorcore-pcscf\n"
                        "systemctl reload vectorcore-pcscf   # re-reads the config file (SIGHUP)", st["code"])]
 story += [H("Config file rules", 1)]
 story += B([
-    "Every setting is required; there are no hidden defaults. A missing or invalid value stops the program at start "
+    "Every setting is required, except the few whose description says what applies when it is left out. A missing or invalid value stops the program at start "
     "and every problem is reported at once. (The P-CSCF allows leaving out the rest of `rx`, `diameter`, `ipsec` and "
     "`rtpengine` when that feature is off.)",
     "Durations are written with a unit: `500ms`, `5s`, `4m`, `2h`.",
@@ -1046,7 +1046,8 @@ story += [ladder("Through the BGCF (default_route), first exit not answering",
                     "wins, and tries that route's exits in order with the Request-URI unchanged. It does not "
                     "Record-Route, so later requests of the call go straight between the S-CSCF and the exit. If the "
                     "exit given up answers after all, it gets the call and the exit tried since is cancelled. Tested end "
-                    "to end with the real P-CSCF, I-CSCF, S-CSCF and BGCF and fake exits; not yet in a lab.")]
+                    "to end with the real P-CSCF, I-CSCF, S-CSCF and BGCF and fake exits; calls out tested in a lab, "
+                    "failover between exits not yet.")]
 story += [ladder("To a carrier through the IBCF",
                  ["S-CSCF", "BGCF", "IBCF", "rtpengine", "Carrier"], [
                      ("S-CSCF", "BGCF", "INVITE tel:+15550123456", "sip"),
@@ -1065,7 +1066,8 @@ story += [ladder("To a carrier through the IBCF",
                     "carrier from `outside.listen`: own Call-ID, tags, Via and Contact, no Route or Record-Route. The "
                     "carrier sees only the IBCF and rtpengine. The IBCF ends the inside dialog (its Contact), so the S-CSCF sends the "
                     "ACK and BYE to it; the BGCF is not in the call. Tested end to end with the real P-CSCF, I-CSCF, "
-                    "S-CSCF, BGCF, IBCF and rtpengine and a fake carrier; not yet in a lab.")]
+                    "S-CSCF, BGCF, IBCF and rtpengine and a fake carrier; in a lab with an Asterisk server as the peer, "
+                    "without rtpengine at the IBCF.")]
 story += [ladder("From a carrier through the IBCF",
                  ["Carrier", "IBCF", "I-CSCF", "S-CSCF", "P-CSCF"], [
                      ("Carrier", "IBCF", "INVITE sip:+1555...;user=phone", "sip"),
