@@ -9,6 +9,7 @@ import type { components as ecscf } from "./ecscf.gen";
 import type { components as bgcf } from "./bgcf.gen";
 import type { components as ibcf } from "./ibcf.gen";
 import { Settings } from "./settings";
+import { Users } from "./users";
 import {
   LiveLog,
   Neighbours,
@@ -32,7 +33,6 @@ type Status = components["schemas"]["Status"];
 type ICSCFStatus = icscf["schemas"]["ICSCFStatus"];
 // Each program answers /status with its own kind; role tells which.
 type SCSCFStatus = scscf["schemas"]["SCSCFStatus"];
-type SCSCFUser = scscf["schemas"]["SCSCFUser"];
 type SCSCFCall = scscf["schemas"]["SCSCFCall"];
 type ECSCFStatus = ecscf["schemas"]["ECSCFStatus"];
 type ECSCFCall = ecscf["schemas"]["ECSCFCall"];
@@ -704,100 +704,6 @@ function EmergencyCalls({ allowRelease }: { allowRelease: boolean }) {
                   <button disabled={c.released} onClick={() => release(c)}>
                     Release
                   </button>
-                </td>
-              )}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </>
-  );
-}
-
-async function deregister(pub: string, reject: boolean): Promise<void> {
-  const q = new URLSearchParams({ public: pub, reject: String(reject) });
-  const r = await fetch(`/api/v1/registrations?${q}`, { method: "DELETE" });
-  if (!r.ok) {
-    const body = await r.json().catch(() => null);
-    throw new Error(body?.detail ?? `Server answered ${r.status}`);
-  }
-}
-
-async function getUsers(): Promise<SCSCFUser[]> {
-  const r = await fetch("/api/v1/registrations");
-  if (!r.ok) throw new Error(`Server answered ${r.status}`);
-  return r.json();
-}
-
-function Users({ allowDeregister }: { allowDeregister: boolean }) {
-  const { data, error, refetch } = useQuery({ queryKey: ["users"], queryFn: getUsers, refetchInterval: 5000 });
-  const [failed, setFailed] = useState("");
-  const act = async (pub: string, reject: boolean) => {
-    const what = reject
-      ? `Deregister ${pub} and tell the phone not to register again?`
-      : `Deregister ${pub}? The phone may register again at once.`;
-    if (!window.confirm(what)) return;
-    try {
-      await deregister(pub, reject);
-      setFailed("");
-    } catch (e) {
-      setFailed(`Cannot deregister ${pub}: ${(e as Error).message}`);
-    }
-    refetch();
-  };
-  if (error) return <p role="alert">Cannot read the registrations: {error.message}</p>;
-  if (!data) return null;
-  if (data.length === 0) return <p>No users are registered.</p>;
-  const subs = new Set(data.map((u) => u.private)).size;
-  return (
-    <>
-      <p>
-        {data.length} registered public identities for {subs} {subs === 1 ? "subscriber" : "subscribers"}.
-      </p>
-      {failed && <p role="alert">{failed}</p>}
-      <table>
-        <thead>
-          <tr>
-            <th>Public identity</th>
-            <th>Private identity</th>
-            <th>Model</th>
-            <th>Contact</th>
-            <th>P-CSCF</th>
-            <th>Expires</th>
-            <th>Application servers</th>
-            <th>Reg event</th>
-            {allowDeregister && <th>Deregister</th>}
-          </tr>
-        </thead>
-        <tbody>
-          {data.map((u) => (
-            <tr key={`${u.private} ${u.public}`}>
-              <td>{u.public}</td>
-              <td>{u.private}</td>
-              <td>{u.user_agent || "–"}</td>
-              <td>{u.contacts.length ? u.contacts.map((c) => <div key={c.uri}>{c.uri}</div>) : "–"}</td>
-              <td>{u.contacts.length ? u.contacts.map((c) => <div key={c.uri}>{c.pcscf || "–"}</div>) : "–"}</td>
-              <td>
-                {u.contacts.length
-                  ? u.contacts.map((c) => <div key={c.uri}>{new Date(c.expires).toLocaleTimeString()}</div>)
-                  : "–"}
-              </td>
-              <td>
-                {u.servers.length
-                  ? u.servers.map((a) => (
-                      <div key={`${a.priority} ${a.name}`}>
-                        {a.priority}: {a.name}
-                        {a.session_terminated ? " (terminate on failure)" : ""}
-                        {a.unregistered ? " (also unregistered)" : ""}
-                      </div>
-                    ))
-                  : "–"}
-              </td>
-              <td>{u.watches}</td>
-              {allowDeregister && (
-                <td>
-                  <button onClick={() => act(u.public, false)}>Deregister</button>{" "}
-                  <button onClick={() => act(u.public, true)}>Reject</button>
                 </td>
               )}
             </tr>

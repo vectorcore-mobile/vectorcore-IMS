@@ -1280,8 +1280,8 @@ story += [KeepTogether([H("A whole profile", 1),
   </ServiceProfile>
 </IMSSubscription>""", st["code"])])]
 story += [H("Checking iFCs", 1)]
-story += B(["The S-CSCF web UI's Users page lists, for each registered user, the application servers of its iFCs by "
-            "priority, and whether each is SESSION_TERMINATED.",
+story += B(["On the S-CSCF web UI's Users page, click a user: the window that opens lists the application servers of "
+            "its iFCs by priority, and what happens to a call when each fails.",
             "The log shows `sent to application server` with the server, served user and case for each request sent by "
             "an iFC, and warnings when an AS fails and DefaultHandling applies.",
             "Avoid loops: an AS that sends a request back for the same user and session case will match the same iFCs "
