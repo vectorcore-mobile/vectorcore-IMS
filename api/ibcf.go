@@ -116,6 +116,24 @@ func when(t time.Time) *time.Time {
 	return &t
 }
 
+func relayStatus(rc *rtpengine.Client) RTPEngineStatus {
+	s := RTPEngineStatus{Servers: []RTPEngineServer{}}
+	if rc == nil {
+		return s
+	}
+	c := &rc.Counters
+	s.Enabled, s.Calls = true, rc.Open()
+	s.Commands, s.Failed, s.DeleteFailed = c.Commands.Load(), c.Failed.Load(), c.DeleteFailed.Load()
+	for _, v := range rc.Status() {
+		codecs := []RTPEngineCodec{}
+		for _, x := range v.Codecs {
+			codecs = append(codecs, RTPEngineCodec{x.Name, x.State})
+		}
+		s.Servers = append(s.Servers, RTPEngineServer{v.Addr.String(), v.State, codecs})
+	}
+	return s
+}
+
 func (p IBCF) status() IBCFStatus {
 	s := IBCFStatus{Role: "ibcf", Version: p.Version, BuildDate: p.BuildDate, StartedAt: p.StartedAt,
 		Peers: []IBCFPeer{}, ICSCF: []IBCFTarget{}, ECSCF: []IBCFTarget{}}
@@ -125,19 +143,7 @@ func (p IBCF) status() IBCFStatus {
 	if p.Outside != nil {
 		s.OutsideListen, s.Outside = p.Outside.Addr().String(), sipCounters(p.Outside)
 	}
-	s.RTPEngine.Servers = []RTPEngineServer{}
-	if p.Relay != nil {
-		c := &p.Relay.Counters
-		s.RTPEngine.Enabled, s.RTPEngine.Calls = true, p.Relay.Open()
-		s.RTPEngine.Commands, s.RTPEngine.Failed, s.RTPEngine.DeleteFailed = c.Commands.Load(), c.Failed.Load(), c.DeleteFailed.Load()
-		for _, v := range p.Relay.Status() {
-			codecs := []RTPEngineCodec{}
-			for _, x := range v.Codecs {
-				codecs = append(codecs, RTPEngineCodec{x.Name, x.State})
-			}
-			s.RTPEngine.Servers = append(s.RTPEngine.Servers, RTPEngineServer{v.Addr.String(), v.State, codecs})
-		}
-	}
+	s.RTPEngine = relayStatus(p.Relay)
 	if p.Core == nil {
 		return s
 	}

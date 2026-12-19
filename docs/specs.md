@@ -75,7 +75,10 @@ S-CSCF restoration: TS 23.380 §4.3.2, §4.4.2, §4.5.2, §4.6, TS 24.229 §5.4.
 Implemented from 3GPP so far: TS 24.229 §7.7 timers, and parts of §5.2.1, §5.2.2.1, §5.2.2.3, §5.2.3, §5.2.4,
 §5.2.5.1 and §5.2.6 (P-CSCF without IPsec). `OPEN:` comments mark what is missing.
 
-MGCF (being built; only the ISUP message formats exist so far): ITU-T Q.763 (12/1999) and Q.850 (10/2018),
+MGCF, SIP-I trunks only so far (`roles/mgcf`): TS 29.235 V17.0.0 clause 7 (SIP-I interworking), which takes the mapping from
+TS 29.163 V17.3.0 §7.2.3 (tables 2 to 20, §7.2.3.1.4A early media, annex C calling party's category); TS 29.231 V17.0.0 §5 (the SIP-I
+profile); ITU-T Q.1912.5 §5.4 (ISUP in SIP bodies, profile C); TS 24.229 §5.5; RFC 3312 (preconditions), RFC 3262.
+ISUP messages: ITU-T Q.763 (12/1999) and Q.850 (10/2018),
 Q.764 (12/1999) §2.9.5 (format errors, unrecognized information) (`internal/isup`). The ANSI variant is for lab use
 and not checked against its standard, ATIS-1000113.
 
@@ -100,7 +103,8 @@ IETF documents used so far:
 | RFC 4566, 3605, 5761 | Session descriptions |
 | RFC 3204 | ISUP in a SIP body starts at the message type code |
 | RFC 2045, 2046, 5621 | Multipart bodies: the SDP part next to a location object |
-| RFC 3326 | Reason header; on CANCELs of a forked request (TS 24.229 §5.4.3.3) |
+| RFC 3326 | Reason header; on CANCELs of a forked request (TS 24.229 §5.4.3.3); Q.850 causes (MGCF) |
+| RFC 3262, 3312, 5009 | Reliable provisional responses, preconditions, P-Early-Media (MGCF) |
 | RFC 5393 | Max-Breadth: forking proxy (S-CSCF) |
 | RFC 6228 | 199 Early Dialog Terminated (S-CSCF forking) |
 | RFC 3841 | Request-Disposition "no-fork" only (S-CSCF); caller preferences not applied |

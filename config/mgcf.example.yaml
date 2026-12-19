@@ -1,0 +1,105 @@
+# MGCF example. Every field is required unless its comment says what applies when it is left out.
+# Limits and timeouts here are local choices, not values from a 3GPP spec.
+# With rtpengine.enabled false, the rest of that section may be left out.
+log:
+  level: info             # debug, info, warn, error
+  file: ""                # path of a log file (JSON lines), or "" for none
+  recent: 50              # records kept for the API's /logs, 1-1000
+shutdown_timeout: 5s
+
+# The MGCF joins our network to SIP-I trunks: SIP with ISUP messages in it (ITU-T Q.1912.5
+# profile C, 3GPP TS 29.235). It has an API, but no web UI yet.
+
+# The inside interface, toward our network (BGCF, I-CSCF). Its limits apply to the
+# outside interface too.
+sip:
+  listen: 192.0.2.80:5060  # UDP and TCP; one address, not 0.0.0.0
+  max_message_bytes: 65535 # 1-65535
+  max_tcp_connections: 1000
+  tcp_idle_timeout: 300s
+  tcp_connect_timeout: 3s
+  tcp_write_timeout: 5s
+  tcp_queue: 100           # messages waiting on one connection
+  trace: false             # true logs whole messages: they hold phone numbers
+
+# The outside interface, toward the trunks: another address, or another port.
+outside:
+  listen: 203.0.113.80:5060
+
+transactions:
+  max: 100000
+  # TS 24.229 table 7.7.1, the column for IM CN subsystem elements.
+  t1: 500ms
+  t2: 4s
+  t4: 5s
+  timer_d: 33s             # more than 32s
+  timer_c: 181s            # more than 3 minutes (not used by the MGCF)
+
+ims:
+  host: mgcf.ims.example.net  # our name inside, resolves to sip.listen; BGCFs name us with it
+  # Our network's name in charging records (inter operator identifier, TS 24.229 5.5:
+  # orig-ioi of calls from trunks, term-ioi of calls to them).
+  ioi: ims.example.net
+  # Who inside may send us calls, one by one or as ranges in CIDR notation: the BGCFs.
+  # Anything else gets 403.
+  trusted: ["192.0.2.30"]
+  dns_server: 192.0.2.53:53   # for URIs given by name
+  dns_timeout: 2s
+
+# Calls from trunks: to the first I-CSCF that answers, in order.
+inbound:
+  icscf: ["sip:icscf.ims.example.net;lr"]   # SIP URIs with lr, 1-10
+  # An I-CSCF that has sent no response at all by then is given up and the next tried; so
+  # are 408, 500, 503 and 504 answers. Less than 64 x transactions.t1.
+  target_timeout: 4s
+
+numbers:
+  # Our country code, without "+". ISUP marks a number as national or international: one
+  # with this code goes out as national without it, and a national one gets it.
+  country_code: "1"
+
+timers:
+  # A call to a trunk that is not answered by then ends with "no answer" (T9, Q.764).
+  answer: 180s
+  # A call from a trunk that our network has not yet said anything about by then is
+  # reported to the trunk as accepted (Ti/w2, TS 29.163 table 19: 4s to 20s).
+  address_complete: 4s
+
+trunks:
+  - name: carrier1
+    addresses: ["203.0.113.10"]      # addresses or CIDR ranges it sends from
+    uri: "sip:203.0.113.10:5060"     # where calls to it go: a sip: URI of a host
+    variant: itu                     # its ISUP: itu or ansi
+    # Calls from our network go to the trunk with the longest prefix of the number; "+"
+    # alone takes every number. No match: 480. Empty: no calls to this trunk.
+    prefixes: ["+"]
+    # A phone may ask that nothing rings before its radio bearer is there (preconditions,
+    # RFC 3312):
+    #   pass  the trunk knows preconditions: they go through (TS 29.235)
+    #   wait  it does not: the MGCF answers the phone itself and calls the trunk when the
+    #         phone is ready. Needs rtpengine. One speech codec is chosen before the trunk
+    #         is called (the first offered one that is in a codecs list here, else the first).
+    preconditions: pass
+    # Hop counter in the IAM: Max-Forwards divided by this (TS 29.163 table 7: the network
+    # chooses the factor). 0 or left out: no hop counter.
+    hop_counter: 0
+    # Ringing tones and announcements of the trunk are played to callers whose phone says it
+    # supports it (P-Early-Media). true: to other callers too.
+    early_media: false
+    codecs: []          # with rtpengine, codecs added to offers sent to this trunk (transcoding)
+
+rtpengine:                 # media goes through rtpengine (it stands in for the IM-MGW)
+  enabled: true
+  servers: ["192.0.2.60:2223"]  # its listen-ng address; with several, the first that works takes the call
+  timeout: 1s              # wait this long for a server
+  retransmit: 250ms        # send a command again after this time
+  ping_interval: 10s       # look this often whether a server works
+  # Codecs added to the end of offers sent inside. A call is transcoded only when the
+  # answer has none of the codecs first offered.
+  # The control port has no login: let only this MGCF reach it.
+  codecs: []
+
+api:
+  listen: 127.0.0.1:8086   # there is no login; 0.0.0.0 lets anyone on the network read it
+  read_timeout: 10s
+  idle_timeout: 60s

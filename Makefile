@@ -12,6 +12,7 @@ build: web
 	go build -ldflags "$(LDFLAGS)" -o bin/lrf ./cmd/lrf
 	go build -ldflags "$(LDFLAGS)" -o bin/bgcf ./cmd/bgcf
 	go build -ldflags "$(LDFLAGS)" -o bin/ibcf ./cmd/ibcf
+	go build -ldflags "$(LDFLAGS)" -o bin/mgcf ./cmd/mgcf
 
 # Go types -> OpenAPI -> TypeScript types -> web/dist (committed).
 web:
@@ -47,6 +48,7 @@ fuzz:
 	go test -run xxx -fuzz FuzzParseEmeLIA -fuzztime 30s ./roles/lrf
 	go test -run xxx -fuzz FuzzNumber -fuzztime 30s ./roles/bgcf
 	go test -run xxx -fuzz FuzzScreen -fuzztime 30s ./roles/ibcf
+	go test -run xxx -fuzz FuzzCalls -fuzztime 30s ./roles/mgcf
 	go test -run xxx -fuzz FuzzSave -fuzztime 30s ./internal/config
 	go test -run xxx -fuzz FuzzMerge -fuzztime 30s ./internal/sdp
 	go test -run xxx -fuzz FuzzDecode -fuzztime 30s ./internal/rtpengine
