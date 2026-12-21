@@ -81,6 +81,9 @@ profile); ITU-T Q.1912.5 §5.4 (ISUP in SIP bodies, profile C); TS 24.229 §5.5;
 ISUP messages: ITU-T Q.763 (12/1999) and Q.850 (10/2018),
 Q.764 (12/1999) §2.9.5 (format errors, unrecognized information) (`internal/isup`). The ANSI variant is for lab use
 and not checked against its standard, ATIS-1000113.
+ISUP over SIGTRAN (`internal/m3ua`, `roles/mgcf` Signalling): TS 29.163 §7.2.2 (M3UA between the MGCF and signalling
+gateways); RFC 4666 (M3UA, ASP side only); ITU-T Q.704 (07/96) §2.2 and §14.2 (routing label, SLS, service and network
+indicators); Q.763 §1.1 and §1.2 (SLS from the CIC; the CIC). ANSI point codes are for lab use, as ANSI ISUP is.
 
 IETF documents used so far:
 
@@ -105,6 +108,7 @@ IETF documents used so far:
 | RFC 2045, 2046, 5621 | Multipart bodies: the SDP part next to a location object |
 | RFC 3326 | Reason header; on CANCELs of a forked request (TS 24.229 §5.4.3.3); Q.850 causes (MGCF) |
 | RFC 3262, 3312, 5009 | Reliable provisional responses, preconditions, P-Early-Media (MGCF) |
+| RFC 4666 | M3UA: ISUP to signalling gateways over SCTP (MGCF; ASP only, no dynamic registration) |
 | RFC 5393 | Max-Breadth: forking proxy (S-CSCF) |
 | RFC 6228 | 199 Early Dialog Terminated (S-CSCF forking) |
 | RFC 3841 | Request-Disposition "no-fork" only (S-CSCF); caller preferences not applied |

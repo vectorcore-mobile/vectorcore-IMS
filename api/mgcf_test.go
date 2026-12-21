@@ -1,11 +1,18 @@
 package api
 
 import (
+	"fmt"
+	"log/slog"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
+	"vectorcore-ims/internal/isup"
+	"vectorcore-ims/internal/m3ua"
 	"vectorcore-ims/internal/mgmt"
+	"vectorcore-ims/roles/mgcf"
 )
 
 func TestMGCFRoutes(t *testing.T) {
@@ -31,5 +38,30 @@ func TestMGCFRoutes(t *testing.T) {
 		if w.Code != c.code || !strings.Contains(w.Body.String(), c.body) {
 			t.Errorf("%s %s: %d %q", c.method, c.path, w.Code, w.Body)
 		}
+	}
+}
+
+func TestMGCFSIGTRAN(t *testing.T) {
+	mc := m3ua.Config{PointCode: 9, Format: m3ua.ITU, NI: 2, Streams: 2, Destinations: []m3ua.PointCode{10},
+		Links:  []m3ua.LinkConfig{{Name: "stp1", Remote: []netip.Addr{netip.MustParseAddr("192.0.2.20")}, Port: 2905, TrafficMode: m3ua.Override}},
+		Timers: m3ua.Timers{Ack: time.Second, Connect: time.Second, Reconnect: time.Second}}
+	sig, err := mgcf.NewSignalling(mc, isup.ITU, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := MGCF{Version: "test", Signalling: sig}
+	h, _ := mgmt.New(mgmt.Options{Title: "t", Version: "1", Metrics: p.Metrics, Register: p.Register})
+	for path, want := range map[string]string{
+		"/api/v1/status": `"sigtran":{"point_code":"0-1-1","isup":0`,
+		"/metrics":       `mgcf_m3ua_link_active{link="stp1"} 0`,
+	} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != 200 || !strings.Contains(w.Body.String(), want) {
+			t.Errorf("%s: %d %s", path, w.Code, w.Body)
+		}
+	}
+	if !strings.Contains(fmt.Sprint(sigtranStatus(sig).Links), "stp1") {
+		t.Error("links")
 	}
 }

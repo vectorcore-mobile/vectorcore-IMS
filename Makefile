@@ -49,6 +49,9 @@ fuzz:
 	go test -run xxx -fuzz FuzzNumber -fuzztime 30s ./roles/bgcf
 	go test -run xxx -fuzz FuzzScreen -fuzztime 30s ./roles/ibcf
 	go test -run xxx -fuzz FuzzCalls -fuzztime 30s ./roles/mgcf
+	go test -run xxx -fuzz FuzzDecode -fuzztime 30s ./internal/m3ua
+	go test -run xxx -fuzz FuzzDecode -fuzztime 30s ./internal/isup
+	go test -run xxx -fuzz FuzzParams -fuzztime 30s ./internal/isup
 	go test -run xxx -fuzz FuzzSave -fuzztime 30s ./internal/config
 	go test -run xxx -fuzz FuzzMerge -fuzztime 30s ./internal/sdp
 	go test -run xxx -fuzz FuzzDecode -fuzztime 30s ./internal/rtpengine

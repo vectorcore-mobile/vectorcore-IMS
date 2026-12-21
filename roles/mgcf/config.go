@@ -3,6 +3,7 @@ package mgcf
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/netip"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"vectorcore-ims/internal/config"
 	"vectorcore-ims/internal/isup"
+	"vectorcore-ims/internal/m3ua"
 	"vectorcore-ims/internal/resolve"
 	"vectorcore-ims/internal/rtpengine"
 	"vectorcore-ims/internal/sip"
@@ -18,7 +20,7 @@ import (
 
 // RestartPaths are the settings put in use only at start.
 var RestartPaths = append(slices.DeleteFunc(slices.Clone(config.CommonRestart), func(p string) bool { return p == "diameter" }),
-	"outside.listen", "ims.host", "ims.dns_server", "ims.dns_timeout", "rtpengine")
+	"outside.listen", "ims.host", "ims.dns_server", "ims.dns_timeout", "rtpengine", "sigtran")
 
 // Config is the MGCF configuration file. config/mgcf.example.yaml says what
 // each field is and which may be left out.
@@ -57,7 +59,128 @@ type Config struct {
 		PingInterval config.Duration `yaml:"ping_interval"`
 		Codecs       []string        `yaml:"codecs"`
 	} `yaml:"rtpengine"`
-	API config.API `yaml:"api"`
+	SIGTRAN SIGTRANConfig `yaml:"sigtran"`
+	API     config.API    `yaml:"api"`
+}
+
+// SIGTRANConfig is ISUP over M3UA to signalling gateways (TS 29.163 §7.2.2).
+// Left out or enabled: false, there is none.
+type SIGTRANConfig struct {
+	Enabled          bool     `yaml:"enabled"`
+	PointCode        string   `yaml:"point_code"`
+	Variant          string   `yaml:"variant"`
+	NetworkIndicator string   `yaml:"network_indicator"`
+	Destinations     []string `yaml:"destinations"`
+	Streams          int      `yaml:"streams"`
+	Timers           struct {
+		Ack       config.Duration `yaml:"ack"`
+		Connect   config.Duration `yaml:"connect"`
+		Reconnect config.Duration `yaml:"reconnect"`
+		Beat      config.Duration `yaml:"beat"`
+	} `yaml:"timers"`
+	Links []SIGTRANLink `yaml:"links"`
+}
+
+// SIGTRANLink is one SCTP association to a signalling gateway.
+type SIGTRANLink struct {
+	Name              string   `yaml:"name"`
+	Remote            []string `yaml:"remote"`
+	Port              int      `yaml:"port"`
+	Local             []string `yaml:"local"`
+	LocalPort         int      `yaml:"local_port"`
+	RoutingContext    *uint32  `yaml:"routing_context"`
+	NetworkAppearance *uint32  `yaml:"network_appearance"`
+	ASPIdentifier     *uint32  `yaml:"asp_identifier"`
+	TrafficMode       string   `yaml:"traffic_mode"`
+}
+
+// Q.704 §14.2.2 — network indicator codes.
+var networkIndicators = map[string]uint8{"international": 0, "spare": 1, "national": 2, "reserved": 3}
+
+// M3UA returns the M3UA settings and the ISUP variant, or ok false when SIGTRAN
+// is off. The callbacks are left for the caller.
+func (c *Config) M3UA() (cfg m3ua.Config, variant isup.Variant, ok bool, err error) {
+	x := c.SIGTRAN
+	if !x.Enabled {
+		return cfg, 0, false, nil
+	}
+	var errs []error
+	bad := func(format string, a ...any) { errs = append(errs, fmt.Errorf("sigtran."+format, a...)) }
+	switch x.Variant {
+	case "itu":
+		cfg.Format, variant = m3ua.ITU, isup.ITU
+	case "ansi":
+		cfg.Format, variant = m3ua.ANSI, isup.ANSI
+	default:
+		bad("variant must be itu or ansi")
+	}
+	if cfg.PointCode, err = m3ua.ParsePointCode(cfg.Format, x.PointCode); err != nil {
+		bad("point_code: %v", err)
+	}
+	ni, found := networkIndicators[x.NetworkIndicator]
+	if !found {
+		bad("network_indicator must be international, national, spare or reserved")
+	}
+	cfg.NI = ni
+	for _, d := range x.Destinations {
+		pc, err := m3ua.ParsePointCode(cfg.Format, d)
+		if err != nil {
+			bad("destinations: %v", err)
+		}
+		cfg.Destinations = append(cfg.Destinations, pc)
+	}
+	if x.Streams < 2 || x.Streams > math.MaxUint16 {
+		bad("streams must be 2 to 65535 (stream 0 carries no DATA)")
+	}
+	cfg.Streams = uint16(min(max(x.Streams, 0), math.MaxUint16))
+	cfg.Timers = m3ua.Timers{Ack: time.Duration(x.Timers.Ack), Connect: time.Duration(x.Timers.Connect),
+		Reconnect: time.Duration(x.Timers.Reconnect), Beat: time.Duration(x.Timers.Beat)}
+	for i, l := range x.Links {
+		where := fmt.Sprintf("links[%d] (%s)", i, l.Name)
+		lc := linkFrom(l)
+		for _, v := range l.Remote {
+			a, err := netip.ParseAddr(v)
+			if err != nil {
+				bad("%s.remote: %v", where, err)
+			}
+			lc.Remote = append(lc.Remote, a)
+		}
+		for _, v := range l.Local {
+			a, err := netip.ParseAddr(v)
+			if err != nil {
+				bad("%s.local: %v", where, err)
+			}
+			lc.Local = append(lc.Local, a)
+		}
+		if l.Port < 1 || l.Port > math.MaxUint16 || l.LocalPort < 0 || l.LocalPort > math.MaxUint16 {
+			bad("%s: port must be 1 to 65535 and local_port 0 to 65535", where)
+		}
+		switch l.TrafficMode {
+		case "override":
+			lc.TrafficMode = m3ua.Override
+		case "loadshare":
+			lc.TrafficMode = m3ua.Loadshare
+		case "broadcast":
+			lc.TrafficMode = m3ua.Broadcast
+		default:
+			bad("%s.traffic_mode must be override, loadshare or broadcast", where)
+		}
+		cfg.Links = append(cfg.Links, lc)
+	}
+	if len(errs) == 0 {
+		cfg.OnTransfer = func(string, m3ua.ProtocolData) {} // checked by Check; the caller sets its own
+		if err := cfg.Check(); err != nil {
+			errs = append(errs, fmt.Errorf("sigtran: %w", err))
+		}
+		cfg.OnTransfer = nil
+	}
+	return cfg, variant, true, errors.Join(errs...)
+}
+
+// linkFrom copies the values that need no parsing.
+func linkFrom(l SIGTRANLink) m3ua.LinkConfig {
+	return m3ua.LinkConfig{Name: l.Name, Port: uint16(min(max(l.Port, 0), math.MaxUint16)), LocalPort: uint16(min(max(l.LocalPort, 0), math.MaxUint16)),
+		RoutingContext: l.RoutingContext, NetworkAppearance: l.NetworkAppearance, ASPIdentifier: l.ASPIdentifier}
 }
 
 // TrunkConfig is one SIP-I trunk.
@@ -298,6 +421,9 @@ func (c *Config) Validate() error {
 	}
 	if c.IMS.DNSTimeout <= 0 {
 		errs = append(errs, errors.New("ims.dns_timeout must be positive"))
+	}
+	if _, _, _, err := c.M3UA(); err != nil {
+		errs = append(errs, err)
 	}
 	if c.RTPEngine.Enabled == nil {
 		errs = append(errs, errors.New("rtpengine.enabled must be true or false"))

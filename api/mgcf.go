@@ -37,6 +37,43 @@ type MGCFStatus struct {
 	Trunks    []MGCFTrunk     `json:"trunks" nullable:"false"`
 	ICSCF     []MGCFTarget    `json:"icscf" nullable:"false" doc:"Where calls from trunks go, in order."`
 	RTPEngine RTPEngineStatus `json:"rtpengine"`
+	SIGTRAN   *MGCFSIGTRAN    `json:"sigtran,omitempty" doc:"ISUP over M3UA; left out when off."`
+}
+
+// MGCFSIGTRAN is the M3UA side: our links to signalling gateways and the
+// destinations we follow.
+type MGCFSIGTRAN struct {
+	PointCode    string            `json:"point_code"`
+	ISUP         uint64            `json:"isup" doc:"ISUP messages received. Not handled yet: there are no circuits."`
+	BadISUP      uint64            `json:"bad_isup" doc:"ISUP messages received that could not be read."`
+	OtherUser    uint64            `json:"other_user" doc:"Messages for other user parts (SCCP, ...), dropped."`
+	Links        []MGCFLink        `json:"links" nullable:"false"`
+	Destinations []MGCFDestination `json:"destinations" nullable:"false"`
+}
+
+// MGCFLink is one SCTP association to a signalling gateway (RFC 4666 ASP).
+type MGCFLink struct {
+	Name        string   `json:"name"`
+	Remote      string   `json:"remote"`
+	State       string   `json:"state" enum:"down,inactive,active" doc:"Our ASP state toward the gateway."`
+	ASState     string   `json:"as_state,omitempty" doc:"The application server's state, from the gateway's last Notify."`
+	Standby     bool     `json:"standby" doc:"Another ASP took the traffic over (override mode)."`
+	Since       string   `json:"since,omitempty"`
+	OutStreams  uint16   `json:"out_streams"`
+	LastError   string   `json:"last_error,omitempty"`
+	DataIn      uint64   `json:"data_in"`
+	DataOut     uint64   `json:"data_out"`
+	Discarded   uint64   `json:"discarded" doc:"DATA received and dropped: not active, wrong context or point code."`
+	ErrorsSent  uint64   `json:"errors_sent"`
+	Unavailable []string `json:"unavailable" nullable:"false" doc:"Point codes the gateway says it cannot reach; /n is a range of n wildcard bits."`
+	Congested   []string `json:"congested" nullable:"false"`
+}
+
+// MGCFDestination is one point code we follow.
+type MGCFDestination struct {
+	PointCode           string `json:"point_code"`
+	Available           bool   `json:"available" doc:"Reachable through some active link."`
+	UserPartUnavailable string `json:"user_part_unavailable,omitempty" doc:"The last DUPU for it."`
 }
 
 // MGCFTrunk is one SIP-I trunk and its counters.
@@ -84,6 +121,7 @@ type MGCF struct {
 	Inside, Outside    *transport.Server
 	Core               *mgcf.MGCF
 	Relay              *rtpengine.Client // nil when rtpengine is off
+	Signalling         *mgcf.Signalling  // nil when SIGTRAN is off
 	Logs               *logs.Ring        // nil: no records shown
 	Settings           *config.Manager   // nil: GET and PUT /settings answer 503
 }
@@ -97,6 +135,9 @@ func (p MGCF) status() MGCFStatus {
 		s.OutsideListen, s.Outside = p.Outside.Addr().String(), sipCounters(p.Outside)
 	}
 	s.RTPEngine = relayStatus(p.Relay)
+	if p.Signalling != nil {
+		s.SIGTRAN = sigtranStatus(p.Signalling)
+	}
 	if p.Core == nil {
 		return s
 	}
@@ -123,6 +164,22 @@ func (p MGCF) status() MGCFStatus {
 		s.ICSCF = append(s.ICSCF, MGCFTarget{u, st.Tried, st.Answered, st.Rejected, st.Failed})
 	}
 	return s
+}
+
+func sigtranStatus(g *mgcf.Signalling) *MGCFSIGTRAN {
+	st := g.Status()
+	out := &MGCFSIGTRAN{PointCode: st.PointCode, ISUP: g.Counters.ISUP.Load(), BadISUP: g.Counters.BadISUP.Load(),
+		OtherUser: g.Counters.OtherUser.Load(), Links: []MGCFLink{}, Destinations: []MGCFDestination{}}
+	for _, l := range st.Links {
+		out.Links = append(out.Links, MGCFLink{Name: l.Name, Remote: l.Remote, State: l.State, ASState: l.ASState, Standby: l.Standby,
+			Since: l.Since, OutStreams: l.OutStreams, LastError: l.LastError, DataIn: l.DataIn, DataOut: l.DataOut,
+			Discarded: l.Discarded, ErrorsSent: l.ErrorsSent, Unavailable: append([]string{}, l.Unavailable...),
+			Congested: append([]string{}, l.Congested...)})
+	}
+	for _, d := range st.Destinations {
+		out.Destinations = append(out.Destinations, MGCFDestination(d))
+	}
+	return out
 }
 
 func (p MGCF) calls() []MGCFCall {
@@ -207,4 +264,20 @@ func (p MGCF) Metrics(w io.Writer) {
 	one("mgcf_rtpengine_calls", "gauge", "Calls at rtpengine.", "", s.RTPEngine.Calls)
 	one("mgcf_rtpengine_failed_total", "counter", "Offers and answers rtpengine did not handle.", "", s.RTPEngine.Failed)
 	one("mgcf_rtpengine_delete_failed_total", "counter", "Calls not deleted at rtpengine.", "", s.RTPEngine.DeleteFailed)
+	if g := s.SIGTRAN; g != nil {
+		one("mgcf_m3ua_isup_total", "counter", "ISUP messages received over M3UA.", "", g.ISUP)
+		one("mgcf_m3ua_bad_isup_total", "counter", "ISUP messages over M3UA that could not be read.", "", g.BadISUP)
+		fmt.Fprintf(w, "# HELP mgcf_m3ua_link_active Link is ASP-ACTIVE.\n# TYPE mgcf_m3ua_link_active gauge\n")
+		for _, l := range g.Links {
+			fmt.Fprintf(w, "mgcf_m3ua_link_active{link=%q} %d\n", l.Name, map[bool]int{true: 1}[l.State == "active"])
+		}
+		fmt.Fprintf(w, "# HELP mgcf_m3ua_data_total DATA messages.\n# TYPE mgcf_m3ua_data_total counter\n")
+		for _, l := range g.Links {
+			fmt.Fprintf(w, "mgcf_m3ua_data_total{link=%q,dir=\"in\"} %d\nmgcf_m3ua_data_total{link=%q,dir=\"out\"} %d\n", l.Name, l.DataIn, l.Name, l.DataOut)
+		}
+		fmt.Fprintf(w, "# HELP mgcf_m3ua_destination_available Point code reachable.\n# TYPE mgcf_m3ua_destination_available gauge\n")
+		for _, d := range g.Destinations {
+			fmt.Fprintf(w, "mgcf_m3ua_destination_available{point_code=%q} %d\n", d.PointCode, map[bool]int{true: 1}[d.Available])
+		}
+	}
 }

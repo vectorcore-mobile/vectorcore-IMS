@@ -7,8 +7,11 @@
 // Our network to a trunk: from a BGCF, to the trunk with the longest matching
 // number prefix. A trunk to our network: to the first I-CSCF that answers.
 //
+// ISUP over M3UA (TS 29.163 §7.2.2) has links to signalling gateways but no
+// calls yet: see Signalling.
+//
 // OPEN, not built:
-//   - circuits and SS7 links, MGCP and H.248 gateways (later steps);
+//   - circuits, and MGCP and H.248 gateways (later steps);
 //   - SIP-I over SCTP (TS 29.231 §5.18 requires it on Nc): UDP and TCP only;
 //   - overlap signalling, number portability ("npdi", "rn"), carrier
 //     selection, local and service numbers, the PSTN XML body: network

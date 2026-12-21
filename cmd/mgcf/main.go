@@ -127,6 +127,22 @@ func run(path string, debug bool) error {
 	if err != nil {
 		return err
 	}
+	// ISUP over M3UA (TS 29.163 §7.2.2), when configured.
+	var sig *mgcf.Signalling
+	sigDone := make(chan struct{})
+	if mc, variant, on, err := cfg.M3UA(); err != nil {
+		return err
+	} else if on {
+		if sig, err = mgcf.NewSignalling(mc, variant, log); err != nil {
+			return err
+		}
+		go func() {
+			sig.Run(ctx)
+			close(sigDone)
+		}()
+	} else {
+		close(sigDone)
+	}
 	engine := b2bua.New(b2bua.Config{Resolve: core.Resolve}, core, log)
 	// Two interfaces, each with its socket, its transaction layer and our
 	// Contact there: our network, and the trunks (TS 29.235 §7).
@@ -197,9 +213,14 @@ func run(path string, debug bool) error {
 		if relay != nil {
 			relay.Wait(c)
 		}
+		// The links send ASP Inactive and ASP Down once ctx has ended.
+		select {
+		case <-sigDone:
+		case <-c.Done():
+		}
 	}
 	role := api.MGCF{Version: version, BuildDate: buildDate, StartedAt: time.Now(), Inside: servers[0], Outside: servers[1],
-		Core: core, Relay: relay, Logs: recent, Settings: settings}
+		Core: core, Relay: relay, Signalling: sig, Logs: recent, Settings: settings}
 	h, _ := mgmt.New(mgmt.Options{Title: "VectorCore MGCF", Version: version, Metrics: role.Metrics, Register: role.Register})
 	srv, err := mgmt.Start(cfg.API.Listen, h, cfg.API.Limits(), log)
 	if err != nil {

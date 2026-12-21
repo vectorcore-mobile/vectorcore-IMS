@@ -99,6 +99,33 @@ rtpengine:                 # media goes through rtpengine (it stands in for the 
   # The control port has no login: let only this MGCF reach it.
   codecs: []
 
+# ISUP over M3UA (SIGTRAN, RFC 4666) to signalling gateways (STPs), TS 29.163 §7.2.2.
+# The MGCF is an ASP; the gateways carry its ISUP to the SS7 network. Not used for calls
+# yet: there are no circuits or media gateway control. ISUP received is counted and logged.
+# Left out or enabled: false, the MGCF has no SS7 side. Changes need a restart.
+sigtran:
+  enabled: false
+  point_code: "0-1-1"          # ours: ITU zone-region-point (3-8-3 bits) or one number
+  variant: itu                 # itu, or ansi (24-bit point codes; lab only)
+  network_indicator: national  # international, national, spare or reserved (Q.704 §14.2.2)
+  destinations: ["0-1-2"]      # point codes we follow: asked about when a link comes up, shown in the API
+  streams: 16                  # SCTP streams asked for each way; DATA uses 1 and up, so at least 2
+  timers:
+    ack: 2s           # T(ack): send ASP Up or ASP Active again if not acknowledged (RFC 4666 default 2s)
+    connect: 5s       # an SCTP association that is not up by then is given up
+    reconnect: 5s     # wait after a lost association, or a refused ASP Up/Active, before trying again
+    beat: 0s          # T(beat): send M3UA heartbeats this often; 0 = none (SCTP has its own)
+  links:
+    - name: stp1
+      remote: ["192.0.2.20"]   # the gateway; several addresses = SCTP multihoming
+      port: 2905
+      local: []                # our addresses; empty = the one the route to remote uses
+      local_port: 0            # 0 = any; some gateways know their ASPs by port
+      routing_context: 1       # as configured at the gateway; leave out if it uses none
+      # network_appearance: 1  # only if the gateway asks for it
+      # asp_identifier: 1      # only if the gateway asks for it
+      traffic_mode: override   # override (active/standby), loadshare or broadcast
+
 api:
   listen: 127.0.0.1:8086   # there is no login; 0.0.0.0 lets anyone on the network read it
   read_timeout: 10s
