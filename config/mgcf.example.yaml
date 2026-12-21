@@ -101,7 +101,8 @@ rtpengine:                 # media goes through rtpengine (it stands in for the 
 
 # ISUP over M3UA (SIGTRAN, RFC 4666) to signalling gateways (STPs), TS 29.163 §7.2.2.
 # The MGCF is an ASP; the gateways carry its ISUP to the SS7 network. Not used for calls
-# yet: there are no circuits or media gateway control. ISUP received is counted and logged.
+# yet: there is no media gateway control. Circuits are kept (blocking, reset); call messages
+# received are counted and logged.
 # Left out or enabled: false, the MGCF has no SS7 side. Changes need a restart.
 sigtran:
   enabled: false
@@ -125,6 +126,31 @@ sigtran:
       # network_appearance: 1  # only if the gateway asks for it
       # asp_identifier: 1      # only if the gateway asks for it
       traffic_mode: override   # override (active/standby), loadshare or broadcast
+  # ISUP circuits to other exchanges: their codes (CIC) as agreed with each. At start every
+  # circuit is reset (GRS/RSC) once its exchange can be reached. Exchanges here are followed
+  # like the destinations above.
+  circuits:
+    - name: exchange1
+      point_code: "0-1-2"
+      cics: ["1-31"]            # codes or ranges "first-last"; ITU codes have 12 bits (0-4095)
+  # Answer messages for circuit codes we do not have with UCIC (national use, Q.764 §2.12);
+  # false drops them.
+  unequipped_cic: false
+  # ITU-T Q.764 table A.1; each must be within the range shown.
+  isup_timers:
+    t4: 5m      # user part test repeat (5-15 min)
+    t12: 15s    # BLO repeat (15-60 s); t13: alert and repeat at this interval (5-15 min)
+    t13: 5m
+    t14: 15s    # UBL (15-60 s, 5-15 min)
+    t15: 5m
+    t16: 15s    # RSC (15-60 s, 5-15 min)
+    t17: 5m
+    t18: 15s    # CGB (15-60 s, 5-15 min)
+    t19: 5m
+    t20: 15s    # CGU (15-60 s, 5-15 min)
+    t21: 5m
+    t22: 15s    # GRS (15-60 s, 5-15 min)
+    t23: 5m
 
 api:
   listen: 127.0.0.1:8086   # there is no login; 0.0.0.0 lets anyone on the network read it

@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"vectorcore-ims/internal/circuit"
 	"vectorcore-ims/internal/config"
 	"vectorcore-ims/internal/isup"
 	"vectorcore-ims/internal/logs"
@@ -47,8 +48,43 @@ type MGCFSIGTRAN struct {
 	ISUP         uint64            `json:"isup" doc:"ISUP messages received. Not handled yet: there are no circuits."`
 	BadISUP      uint64            `json:"bad_isup" doc:"ISUP messages received that could not be read."`
 	OtherUser    uint64            `json:"other_user" doc:"Messages for other user parts (SCCP, ...), dropped."`
+	CallMessages uint64            `json:"call_messages" doc:"ISUP call messages (IAM, REL, ...) received; not handled yet: no calls over SS7."`
 	Links        []MGCFLink        `json:"links" nullable:"false"`
 	Destinations []MGCFDestination `json:"destinations" nullable:"false"`
+	Circuits     []MGCFCircuits    `json:"circuits" nullable:"false" doc:"Circuit groups; GET /circuits/{group} has each circuit."`
+}
+
+// MGCFCircuits is one circuit group: the circuits to one exchange.
+type MGCFCircuits struct {
+	Name            string `json:"name"`
+	PointCode       string `json:"point_code"`
+	Circuits        int    `json:"circuits"`
+	Idle            int    `json:"idle" doc:"Usable for a new call now."`
+	Busy            int    `json:"busy"`
+	LocallyBlocked  int    `json:"locally_blocked" doc:"Blocked by us."`
+	RemotelyBlocked int    `json:"remotely_blocked" doc:"Blocked by the far end, for maintenance or hardware failure."`
+	Resetting       int    `json:"resetting" doc:"Reset sent, not yet acknowledged."`
+	Unequipped      int    `json:"unequipped" doc:"The far end said it does not have them (UCIC)."`
+	Reachable       bool   `json:"reachable" doc:"The exchange's ISUP can be reached: no MTP pause, user part available."`
+}
+
+// MGCFCircuit is one circuit.
+type MGCFCircuit struct {
+	CIC   uint16   `json:"cic"`
+	State []string `json:"state" nullable:"false" doc:"idle, busy, locally-blocked, remotely-blocked, remotely-hardware-blocked, resetting, unequipped."`
+}
+
+// CircuitGroupInput names a circuit group.
+type CircuitGroupInput struct {
+	Group string `path:"group" doc:"The group's name from GET /status."`
+}
+
+// CircuitActionInput names circuits of a group.
+type CircuitActionInput struct {
+	Group  string `path:"group" doc:"The group's name from GET /status."`
+	Action string `path:"action" enum:"block,unblock,reset"`
+	First  uint16 `query:"first" required:"true" doc:"The first circuit identification code."`
+	Count  int    `query:"count" default:"1" minimum:"1" maximum:"4096" doc:"How many codes from first on; all must be in the group."`
 }
 
 // MGCFLink is one SCTP association to a signalling gateway (RFC 4666 ASP).
@@ -179,6 +215,13 @@ func sigtranStatus(g *mgcf.Signalling) *MGCFSIGTRAN {
 	for _, d := range st.Destinations {
 		out.Destinations = append(out.Destinations, MGCFDestination(d))
 	}
+	out.CallMessages = g.Counters.Calls.Load()
+	out.Circuits = []MGCFCircuits{}
+	for _, c := range g.Circuits().Status() {
+		out.Circuits = append(out.Circuits, MGCFCircuits{Name: c.Name, PointCode: c.PointCode, Circuits: c.Circuits, Idle: c.Idle,
+			Busy: c.Busy, LocallyBlocked: c.LocalBlock, RemotelyBlocked: c.RemoteBlock, Resetting: c.Resetting,
+			Unequipped: c.Unequipped, Reachable: c.Reachable})
+	}
 	return out
 }
 
@@ -222,6 +265,39 @@ func (p MGCF) Register(a huma.API) {
 	}, func(o *huma.Operation) {
 		o.Description = "Releases a call: a BYE to each side once answered, else a CANCEL toward the callee and 480 to the caller."
 		o.DefaultStatus = 204
+	})
+	huma.Get(a, mgmt.BasePath+"/circuits/{group}", func(_ context.Context, in *CircuitGroupInput) (*struct{ Body []MGCFCircuit }, error) {
+		if p.Signalling == nil {
+			return nil, huma.Error404NotFound("SIGTRAN is off")
+		}
+		l, ok := p.Signalling.Circuits().Circuits(in.Group)
+		if !ok {
+			return nil, huma.Error404NotFound("no such circuit group")
+		}
+		out := []MGCFCircuit{}
+		for _, c := range l {
+			out = append(out, MGCFCircuit(c))
+		}
+		return &struct{ Body []MGCFCircuit }{out}, nil
+	}, func(o *huma.Operation) { o.Description = "The state of each circuit of a group." })
+	huma.Post(a, mgmt.BasePath+"/circuits/{group}/{action}", func(_ context.Context, in *CircuitActionInput) (*struct{}, error) {
+		if p.Signalling == nil {
+			return nil, huma.Error404NotFound("SIGTRAN is off")
+		}
+		c := p.Signalling.Circuits()
+		do := map[string]func(string, uint16, int) error{"block": c.Block, "unblock": c.Unblock, "reset": c.Reset}[in.Action]
+		switch err := do(in.Group, in.First, in.Count); {
+		case errors.Is(err, circuit.ErrNoGroup):
+			return nil, huma.Error404NotFound(err.Error())
+		case err != nil:
+			return nil, huma.Error422UnprocessableEntity(err.Error())
+		}
+		return nil, nil
+	}, func(o *huma.Operation) {
+		o.Description = "Blocks, unblocks or resets circuits toward the far exchange (ITU-T Q.764 §2.8.2, §2.9.3): " +
+			"BLO, UBL or RSC for one circuit, CGB, CGU or GRS for adjacent runs of up to 32. " +
+			"The answer comes before the far end's acknowledgement; GET /circuits/{group} shows the result."
+		o.DefaultStatus = 202
 	})
 }
 
@@ -274,6 +350,16 @@ func (p MGCF) Metrics(w io.Writer) {
 		fmt.Fprintf(w, "# HELP mgcf_m3ua_data_total DATA messages.\n# TYPE mgcf_m3ua_data_total counter\n")
 		for _, l := range g.Links {
 			fmt.Fprintf(w, "mgcf_m3ua_data_total{link=%q,dir=\"in\"} %d\nmgcf_m3ua_data_total{link=%q,dir=\"out\"} %d\n", l.Name, l.DataIn, l.Name, l.DataOut)
+		}
+		fmt.Fprintf(w, "# HELP mgcf_circuits Circuits by state (a circuit may be in more than one blocking state).\n# TYPE mgcf_circuits gauge\n")
+		for _, c := range g.Circuits {
+			for _, x := range []struct {
+				state string
+				n     int
+			}{{"idle", c.Idle}, {"busy", c.Busy}, {"locally_blocked", c.LocallyBlocked}, {"remotely_blocked", c.RemotelyBlocked},
+				{"resetting", c.Resetting}, {"unequipped", c.Unequipped}} {
+				fmt.Fprintf(w, "mgcf_circuits{group=%q,state=%q} %d\n", c.Name, x.state, x.n)
+			}
 		}
 		fmt.Fprintf(w, "# HELP mgcf_m3ua_destination_available Point code reachable.\n# TYPE mgcf_m3ua_destination_available gauge\n")
 		for _, d := range g.Destinations {

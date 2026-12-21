@@ -84,6 +84,10 @@ and not checked against its standard, ATIS-1000113.
 ISUP over SIGTRAN (`internal/m3ua`, `roles/mgcf` Signalling): TS 29.163 §7.2.2 (M3UA between the MGCF and signalling
 gateways); RFC 4666 (M3UA, ASP side only); ITU-T Q.704 (07/96) §2.2 and §14.2 (routing label, SLS, service and network
 indicators); Q.763 §1.1 and §1.2 (SLS from the CIC; the CIC). ANSI point codes are for lab use, as ANSI ISUP is.
+ISUP circuits (`internal/circuit`): Q.764 §2.8.2 (blocking), §2.9.1.3 method 2 and §2.9.1.4 a) (circuit choice, dual
+seizure control), §2.9.3 (reset), §2.9.4 (repeat), §2.12 (unequipped CIC), §2.13 (user part availability), §2.14 (MTP
+pause/resume), table A.1 (T4, T12 to T23); Q.763 §3.13 and §3.43 (group supervision type, range and status); Q.704
+§11.2.7.4 (user part unavailability causes).
 
 IETF documents used so far:
 

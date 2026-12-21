@@ -52,6 +52,7 @@ fuzz:
 	go test -run xxx -fuzz FuzzDecode -fuzztime 30s ./internal/m3ua
 	go test -run xxx -fuzz FuzzDecode -fuzztime 30s ./internal/isup
 	go test -run xxx -fuzz FuzzParams -fuzztime 30s ./internal/isup
+	go test -run xxx -fuzz FuzzReceive -fuzztime 30s ./internal/circuit
 	go test -run xxx -fuzz FuzzSave -fuzztime 30s ./internal/config
 	go test -run xxx -fuzz FuzzMerge -fuzztime 30s ./internal/sdp
 	go test -run xxx -fuzz FuzzDecode -fuzztime 30s ./internal/rtpengine

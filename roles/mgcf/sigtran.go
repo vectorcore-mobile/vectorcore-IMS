@@ -2,26 +2,28 @@ package mgcf
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"sync/atomic"
 
+	"vectorcore-ims/internal/circuit"
 	"vectorcore-ims/internal/isup"
 	"vectorcore-ims/internal/m3ua"
 )
 
 // Signalling is ISUP over M3UA to signalling gateways (TS 29.163 §7.2.2): the
-// MGCF is an ASP and the SGs carry its ISUP to the SS7 network.
+// MGCF is an ASP and the SGs carry its ISUP to the SS7 network. Its circuits
+// are kept by the circuit package: blocking, reset and the rest of Q.764
+// circuit supervision.
 //
-// OPEN, not built: calls. A call over SS7 needs circuits (CIC choice, blocking,
-// reset, the ISUP timers of Q.764) and a media gateway (MGCP or H.248) for its
-// speech. Until then ISUP received here is read, counted and logged, and
-// nothing is answered: the far exchange's own timers end what it started.
+// OPEN, not built: calls. A call over SS7 also needs a media gateway (MGCP or
+// H.248) for its speech. Until then call messages received here are counted
+// and logged, and nothing is answered: the far exchange's own timers end what
+// it started.
 type Signalling struct {
-	node    *m3ua.Node
-	variant isup.Variant
-	format  m3ua.Format
-	log     *slog.Logger
+	node     *m3ua.Node
+	circuits *circuit.Manager
+	format   m3ua.Format
+	log      *slog.Logger
 
 	Counters SignallingCounters
 }
@@ -30,16 +32,29 @@ type Signalling struct {
 type SignallingCounters struct {
 	ISUP      atomic.Uint64 // ISUP messages read
 	BadISUP   atomic.Uint64 // ISUP messages that could not be read
+	Calls     atomic.Uint64 // call messages, not handled yet
 	OtherUser atomic.Uint64 // messages for other user parts (SCCP, ...), dropped
 }
 
 // Q.704 §14.2.1 — service indicator of ISUP.
 const siISUP = 5
 
-// NewSignalling makes the M3UA side from its settings.
-func NewSignalling(cfg m3ua.Config, variant isup.Variant, log *slog.Logger) (*Signalling, error) {
-	s := &Signalling{variant: variant, format: cfg.Format, log: log.With("part", "sigtran")}
+// NewSignalling makes the M3UA side and the circuits from their settings.
+func NewSignalling(cfg m3ua.Config, cc circuit.Config, log *slog.Logger) (*Signalling, error) {
+	s := &Signalling{format: cfg.Format, log: log.With("part", "sigtran")}
+	cc.Send = func(dpc uint32, sls uint8, data []byte) error {
+		return s.node.Send(m3ua.PointCode(dpc), siISUP, sls, data)
+	}
+	cc.OnMessage = s.callMessage
+	cc.FormatPC = func(v uint32) string { return m3ua.PointCode(v).Format(s.format) }
+	cc.Log = s.log
+	mgr, err := circuit.New(cc)
+	if err != nil {
+		return nil, err
+	}
+	s.circuits = mgr
 	cfg.OnTransfer = s.transfer
+	cfg.OnEvent = s.mtpEvent
 	cfg.Log = s.log
 	n, err := m3ua.New(cfg)
 	if err != nil {
@@ -55,18 +70,21 @@ func (s *Signalling) Run(ctx context.Context) { s.node.Run(ctx) }
 // Status is the links' and destinations' state.
 func (s *Signalling) Status() m3ua.Status { return s.node.Status() }
 
-// cic reads the circuit identification code that starts an ISUP message in
-// MTP3 user data. ITU: 12 bits in 2 octets, least significant first (Q.763
-// §1.2). ANSI: 14 bits (OPEN: T1.113 not available; Wireshark reads it so).
-func (s *Signalling) cic(b []byte) (uint16, error) {
-	if len(b) < 3 {
-		return 0, errors.New("shorter than a CIC and a message type")
+// Circuits is the circuit manager.
+func (s *Signalling) Circuits() *circuit.Manager { return s.circuits }
+
+// mtpEvent passes MTP-PAUSE, MTP-RESUME and MTP-STATUS (user part) to ISUP.
+func (s *Signalling) mtpEvent(e m3ua.Event) {
+	switch e.Kind {
+	case m3ua.EventPause:
+		s.circuits.Pause(uint32(e.PC))
+	case m3ua.EventResume:
+		s.circuits.Resume(uint32(e.PC))
+	case m3ua.EventUserPart:
+		if e.User == siISUP {
+			s.circuits.UserPart(uint32(e.PC), int(e.Cause))
+		}
 	}
-	v := uint16(b[0]) | uint16(b[1])<<8
-	if s.variant == isup.ANSI {
-		return v & 0x3fff, nil
-	}
-	return v & 0x0fff, nil
 }
 
 func (s *Signalling) transfer(link string, pd m3ua.ProtocolData) {
@@ -75,17 +93,16 @@ func (s *Signalling) transfer(link string, pd m3ua.ProtocolData) {
 		s.log.Info("m3ua: message for another user part dropped", "link", link, "si", pd.SI)
 		return
 	}
-	cic, err := s.cic(pd.Data)
-	var m *isup.Message
-	if err == nil {
-		m, err = isup.Decode(s.variant, pd.Data[2:])
-	}
-	if err != nil && !errors.Is(err, isup.ErrUnrecognized) {
+	if err := s.circuits.Receive(uint32(pd.OPC), pd.Data); err != nil {
 		s.Counters.BadISUP.Add(1)
-		s.log.Info("m3ua: unreadable ISUP", "link", link, "opc", pd.OPC.Format(s.format), "error", err)
+		s.log.Info("isup: unreadable message", "link", link, "opc", pd.OPC.Format(s.format), "error", err)
 		return
 	}
 	s.Counters.ISUP.Add(1)
-	s.log.Info("m3ua: ISUP received, not handled: no circuits yet", "link", link,
-		"opc", pd.OPC.Format(s.format), "cic", cic, "message", m.Type.String())
+}
+
+func (s *Signalling) callMessage(opc uint32, cic uint16, m *isup.Message) {
+	s.Counters.Calls.Add(1)
+	s.log.Info("isup: call message not handled: no calls over SS7 yet",
+		"opc", m3ua.PointCode(opc).Format(s.format), "cic", cic, "message", m.Type.String())
 }

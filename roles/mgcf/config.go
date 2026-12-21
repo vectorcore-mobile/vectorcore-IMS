@@ -6,9 +6,11 @@ import (
 	"math"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"vectorcore-ims/internal/circuit"
 	"vectorcore-ims/internal/config"
 	"vectorcore-ims/internal/isup"
 	"vectorcore-ims/internal/m3ua"
@@ -79,6 +81,69 @@ type SIGTRANConfig struct {
 		Beat      config.Duration `yaml:"beat"`
 	} `yaml:"timers"`
 	Links []SIGTRANLink `yaml:"links"`
+	// Circuits are the ISUP circuits to other exchanges, by point code.
+	Circuits      []CircuitGroup `yaml:"circuits"`
+	UnequippedCIC bool           `yaml:"unequipped_cic"`
+	ISUPTimers    struct {
+		T4  config.Duration `yaml:"t4"`
+		T12 config.Duration `yaml:"t12"`
+		T13 config.Duration `yaml:"t13"`
+		T14 config.Duration `yaml:"t14"`
+		T15 config.Duration `yaml:"t15"`
+		T16 config.Duration `yaml:"t16"`
+		T17 config.Duration `yaml:"t17"`
+		T18 config.Duration `yaml:"t18"`
+		T19 config.Duration `yaml:"t19"`
+		T20 config.Duration `yaml:"t20"`
+		T21 config.Duration `yaml:"t21"`
+		T22 config.Duration `yaml:"t22"`
+		T23 config.Duration `yaml:"t23"`
+	} `yaml:"isup_timers"`
+}
+
+// CircuitGroup is the circuits to one exchange.
+type CircuitGroup struct {
+	Name      string   `yaml:"name"`
+	PointCode string   `yaml:"point_code"`
+	CICs      []string `yaml:"cics"`
+}
+
+// Circuits returns the circuit settings; Send, OnMessage and the rest are left
+// for the caller.
+func (c *Config) Circuits(format m3ua.Format, variant isup.Variant, own m3ua.PointCode) (circuit.Config, error) {
+	x := c.SIGTRAN
+	t := x.ISUPTimers
+	d := func(v config.Duration) time.Duration { return time.Duration(v) }
+	cc := circuit.Config{Variant: variant, OwnPC: uint32(own), UCIC: x.UnequippedCIC, Timers: circuit.Timers{
+		T4: d(t.T4), T12: d(t.T12), T13: d(t.T13), T14: d(t.T14), T15: d(t.T15), T16: d(t.T16), T17: d(t.T17),
+		T18: d(t.T18), T19: d(t.T19), T20: d(t.T20), T21: d(t.T21), T22: d(t.T22), T23: d(t.T23)}}
+	var errs []error
+	if err := cc.Timers.Check(); err != nil {
+		errs = append(errs, fmt.Errorf("sigtran.isup_timers: %w", err))
+	}
+	for i, g := range x.Circuits {
+		where := fmt.Sprintf("sigtran.circuits[%d] (%s)", i, g.Name)
+		pc, err := m3ua.ParsePointCode(format, g.PointCode)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s.point_code: %w", where, err))
+		}
+		grp := circuit.Group{Name: g.Name, DPC: uint32(pc)}
+		for _, v := range g.CICs {
+			a, b, found := strings.Cut(v, "-")
+			if !found {
+				b = a
+			}
+			first, err1 := strconv.ParseUint(a, 10, 16)
+			last, err2 := strconv.ParseUint(b, 10, 16)
+			if err1 != nil || err2 != nil {
+				errs = append(errs, fmt.Errorf(`%s.cics: %q must be a code or "first-last"`, where, v))
+				continue
+			}
+			grp.Ranges = append(grp.Ranges, circuit.Range{First: uint16(first), Last: uint16(last)})
+		}
+		cc.Groups = append(cc.Groups, grp)
+	}
+	return cc, errors.Join(errs...)
 }
 
 // SIGTRANLink is one SCTP association to a signalling gateway.
@@ -166,6 +231,22 @@ func (c *Config) M3UA() (cfg m3ua.Config, variant isup.Variant, ok bool, err err
 			bad("%s.traffic_mode must be override, loadshare or broadcast", where)
 		}
 		cfg.Links = append(cfg.Links, lc)
+	}
+	if cc, err := c.Circuits(cfg.Format, variant, cfg.PointCode); err != nil {
+		errs = append(errs, err)
+	} else {
+		// Every exchange with circuits is followed.
+		for _, g := range cc.Groups {
+			if !slices.Contains(cfg.Destinations, m3ua.PointCode(g.DPC)) {
+				cfg.Destinations = append(cfg.Destinations, m3ua.PointCode(g.DPC))
+			}
+		}
+		cc.Send = func(uint32, uint8, []byte) error { return nil }
+		cc.OnMessage = func(uint32, uint16, *isup.Message) {}
+		cc.FormatPC = func(uint32) string { return "" }
+		if _, err := circuit.New(cc); err != nil {
+			errs = append(errs, fmt.Errorf("sigtran.circuits: %w", err))
+		}
 	}
 	if len(errs) == 0 {
 		cfg.OnTransfer = func(string, m3ua.ProtocolData) {} // checked by Check; the caller sets its own

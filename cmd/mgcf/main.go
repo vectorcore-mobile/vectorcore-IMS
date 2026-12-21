@@ -133,7 +133,11 @@ func run(path string, debug bool) error {
 	if mc, variant, on, err := cfg.M3UA(); err != nil {
 		return err
 	} else if on {
-		if sig, err = mgcf.NewSignalling(mc, variant, log); err != nil {
+		cc, err := cfg.Circuits(mc.Format, variant, mc.PointCode)
+		if err == nil {
+			sig, err = mgcf.NewSignalling(mc, cc, log)
+		}
+		if err != nil {
 			return err
 		}
 		go func() {
