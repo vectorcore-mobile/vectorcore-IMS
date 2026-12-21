@@ -88,6 +88,9 @@ ISUP circuits (`internal/circuit`): Q.764 §2.8.2 (blocking), §2.9.1.3 method 2
 seizure control), §2.9.3 (reset), §2.9.4 (repeat), §2.12 (unequipped CIC), §2.13 (user part availability), §2.14 (MTP
 pause/resume), table A.1 (T4, T12 to T23); Q.763 §3.13 and §3.43 (group supervision type, range and status); Q.704
 §11.2.7.4 (user part unavailability causes).
+H.248 (MEGACO) toward media gateways (`internal/h248`): ITU-T H.248.1 Annex B (text encoding; the 03/2013 edition's
+ABNF, used at version 2), §A.1 (special context ids); TS 29.332 V17.0.0 Annex A (profile threegimscsiw version 7:
+H.248.1 version 2, table A.9/1 encodings, table A.12/1 transport).
 
 IETF documents used so far:
 
