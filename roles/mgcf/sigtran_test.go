@@ -1,6 +1,7 @@
 package mgcf
 
 import (
+	"context"
 	"log/slog"
 	"net/netip"
 	"os"
@@ -10,6 +11,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"vectorcore-ims/internal/h248"
 	"vectorcore-ims/internal/isup"
 	"vectorcore-ims/internal/m3ua"
 )
@@ -118,5 +120,72 @@ func TestSignallingTransfer(t *testing.T) {
 	s.mtpEvent(m3ua.Event{Kind: m3ua.EventUserPart, PC: 10, User: 5, Cause: 1})
 	if st := s.Circuits().Status(); st[0].Reachable {
 		t.Errorf("circuits %+v", st)
+	}
+}
+
+func TestMEGACOConfig(t *testing.T) {
+	c := sigtranConfig(t)
+	if _, on, err := c.H248(); on || err != nil {
+		t.Fatalf("off in the example: %v %v", on, err)
+	}
+	c.MEGACO.Enabled = true
+	hc, on, err := c.H248()
+	if !on || err != nil {
+		t.Fatal(on, err)
+	}
+	if hc.MID != "<mgcf.example.net>" || hc.Version != 2 || hc.Port != 2944 || hc.Streams != 1 || hc.Timers.Long != 30*time.Second ||
+		hc.Timers.PendingLimit != 5 || hc.Gateways[0].Name != "mgw1" || hc.Profiles[0] != "threegimscsiw/7" {
+		t.Fatalf("%+v", hc)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	m, err := NewMedia(hc, slog.New(slog.DiscardHandler))
+	if err != nil || m.Controller().Gateway("mgw1") == nil {
+		t.Fatal(err)
+	}
+	for want, f := range map[string]func(*MEGACOConfig){
+		"listen":   func(x *MEGACOConfig) { x.Listen = []string{"host"} },
+		"port":     func(x *MEGACOConfig) { x.Port = 0 },
+		"streams":  func(x *MEGACOConfig) { x.Streams = 0 },
+		"gateways": func(x *MEGACOConfig) { x.Gateways = nil },
+		"addresses": func(x *MEGACOConfig) {
+			x.Gateways = []MediaGateway{{Name: "a", Addresses: []string{"x"}}}
+		},
+		"long must be longer": func(x *MEGACOConfig) { x.Timers.Long = x.Timers.Max },
+		"profile":             func(x *MEGACOConfig) { x.Profiles = []string{"nover"} },
+		"mid":                 func(x *MEGACOConfig) { x.MID = "" },
+	} {
+		c := sigtranConfig(t)
+		c.MEGACO.Enabled = true
+		f(&c.MEGACO)
+		if _, _, err := c.H248(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", want, err)
+		} else if err := c.Validate(); err == nil {
+			t.Errorf("%s: Validate passed", want)
+		}
+	}
+}
+
+func TestMediaHandler(t *testing.T) {
+	c := sigtranConfig(t)
+	c.MEGACO.Enabled = true
+	hc, _, _ := c.H248()
+	m, err := NewMedia(hc, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := h248.Parse([]byte(`!/2 mg T=1{C=-{N=TDM/1/1{OE=1{g/sc}}},C=5{O-MF=a,N=b{OE=1{g/sc}}},C=6{MV=x,N=c}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	acts, e := m.handle(context.Background(), m.Controller().Gateway("mgw1"), msg.Transactions[0])
+	if e != nil || len(acts) != 3 || acts[0].Commands[0].Terms[0] != "TDM/1/1" || acts[1].Error != nil || len(acts[1].Commands) != 1 ||
+		acts[2].Error == nil || acts[2].Error.Code != 501 || len(acts[2].Commands) != 0 || m.Notifies.Load() != 2 {
+		t.Fatalf("%+v %+v %+v", acts[0], acts[1], acts[2])
+	}
+	m.event(h248.Event{Kind: h248.EventTermination})
+	if m.Terminated.Load() != 1 {
+		t.Fatal("not counted")
 	}
 }

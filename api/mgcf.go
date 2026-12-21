@@ -11,6 +11,7 @@ import (
 
 	"vectorcore-ims/internal/circuit"
 	"vectorcore-ims/internal/config"
+	"vectorcore-ims/internal/h248"
 	"vectorcore-ims/internal/isup"
 	"vectorcore-ims/internal/logs"
 	"vectorcore-ims/internal/mgmt"
@@ -39,13 +40,57 @@ type MGCFStatus struct {
 	ICSCF     []MGCFTarget    `json:"icscf" nullable:"false" doc:"Where calls from trunks go, in order."`
 	RTPEngine RTPEngineStatus `json:"rtpengine"`
 	SIGTRAN   *MGCFSIGTRAN    `json:"sigtran,omitempty" doc:"ISUP over M3UA; left out when off."`
+	MEGACO    *MGCFMEGACO     `json:"megaco,omitempty" doc:"H.248 toward media gateways; left out when off."`
+}
+
+// MGCFMEGACO is the H.248 side: the media gateways under our control.
+type MGCFMEGACO struct {
+	Notifies     uint64             `json:"notifies" doc:"Notify requests from gateways, answered. Not used yet: no calls over SS7."`
+	TermChanges  uint64             `json:"termination_changes" doc:"Service changes of terminations (out of or back in service) received."`
+	MediaGateway []MGCFMediaGateway `json:"gateways" nullable:"false"`
+}
+
+// MGCFMediaGateway is one media gateway.
+type MGCFMediaGateway struct {
+	Name         string    `json:"name"`
+	Connected    bool      `json:"connected" doc:"Its SCTP association is up."`
+	Remote       []string  `json:"remote" nullable:"false"`
+	MID          string    `json:"mid" doc:"The gateway's message identifier, as it sends it."`
+	Registered   bool      `json:"registered" doc:"It registered (or we restored it) on this association."`
+	InService    bool      `json:"in_service" doc:"Registered and not taken out of service since."`
+	Version      int       `json:"version" doc:"H.248.1 version agreed; 0 before registration."`
+	Profile      string    `json:"profile"`
+	RegisteredAt time.Time `json:"registered_at,omitzero"`
+	Waiting      int       `json:"waiting" doc:"Our requests without a reply."`
+	Requests     uint64    `json:"requests" doc:"Requests we sent."`
+	Retransmits  uint64    `json:"retransmits"`
+	Failed       uint64    `json:"failed" doc:"Our requests without a reply in time."`
+	Received     uint64    `json:"received" doc:"Requests from the gateway."`
+	Bad          uint64    `json:"bad" doc:"Messages that could not be read, or in the wrong version."`
+}
+
+// MediaGatewayInput names a media gateway.
+type MediaGatewayInput struct {
+	Gateway string `path:"gateway" doc:"The gateway's name from GET /status."`
+}
+
+// ServiceStateInput names terminations to audit.
+type ServiceStateInput struct {
+	Gateway     string `path:"gateway" doc:"The gateway's name from GET /status."`
+	Termination string `query:"termination" required:"true" doc:"A termination id; * matches, e.g. TDM/1/*."`
+}
+
+// MGCFServiceState is a termination's service state.
+type MGCFServiceState struct {
+	Termination string `json:"termination"`
+	State       string `json:"state" doc:"InService, OutOfService or Test, as the gateway says."`
 }
 
 // MGCFSIGTRAN is the M3UA side: our links to signalling gateways and the
 // destinations we follow.
 type MGCFSIGTRAN struct {
 	PointCode    string            `json:"point_code"`
-	ISUP         uint64            `json:"isup" doc:"ISUP messages received. Not handled yet: there are no circuits."`
+	ISUP         uint64            `json:"isup" doc:"ISUP messages received."`
 	BadISUP      uint64            `json:"bad_isup" doc:"ISUP messages received that could not be read."`
 	OtherUser    uint64            `json:"other_user" doc:"Messages for other user parts (SCCP, ...), dropped."`
 	CallMessages uint64            `json:"call_messages" doc:"ISUP call messages (IAM, REL, ...) received; not handled yet: no calls over SS7."`
@@ -158,6 +203,7 @@ type MGCF struct {
 	Core               *mgcf.MGCF
 	Relay              *rtpengine.Client // nil when rtpengine is off
 	Signalling         *mgcf.Signalling  // nil when SIGTRAN is off
+	Media              *mgcf.Media       // nil when MEGACO is off
 	Logs               *logs.Ring        // nil: no records shown
 	Settings           *config.Manager   // nil: GET and PUT /settings answer 503
 }
@@ -171,6 +217,9 @@ func (p MGCF) status() MGCFStatus {
 		s.OutsideListen, s.Outside = p.Outside.Addr().String(), sipCounters(p.Outside)
 	}
 	s.RTPEngine = relayStatus(p.Relay)
+	if p.Media != nil {
+		s.MEGACO = megacoStatus(p.Media)
+	}
 	if p.Signalling != nil {
 		s.SIGTRAN = sigtranStatus(p.Signalling)
 	}
@@ -200,6 +249,43 @@ func (p MGCF) status() MGCFStatus {
 		s.ICSCF = append(s.ICSCF, MGCFTarget{u, st.Tried, st.Answered, st.Rejected, st.Failed})
 	}
 	return s
+}
+
+func megacoStatus(m *mgcf.Media) *MGCFMEGACO {
+	out := &MGCFMEGACO{Notifies: m.Notifies.Load(), TermChanges: m.Terminated.Load(), MediaGateway: []MGCFMediaGateway{}}
+	for _, g := range m.Controller().Gateways() {
+		st := g.Status()
+		c := &g.Counters
+		out.MediaGateway = append(out.MediaGateway, MGCFMediaGateway{Name: st.Name, Connected: st.Connected, Remote: append([]string{}, st.Remote...),
+			MID: st.MID, Registered: st.Registered, InService: st.InService, Version: st.Version, Profile: st.Profile,
+			RegisteredAt: st.RegisteredAt, Waiting: st.Waiting, Requests: c.Requests.Load(), Retransmits: c.Retransmits.Load(),
+			Failed: c.Failed.Load(), Received: c.Received.Load(), Bad: c.Bad.Load()})
+	}
+	return out
+}
+
+// mediaGateway finds a gateway or answers 404.
+func (p MGCF) mediaGateway(name string) (*h248.Gateway, error) {
+	if p.Media == nil {
+		return nil, huma.Error404NotFound("MEGACO is off")
+	}
+	g := p.Media.Controller().Gateway(name)
+	if g == nil {
+		return nil, huma.Error404NotFound("no such media gateway")
+	}
+	return g, nil
+}
+
+// h248Error turns a failed request into an answer.
+func h248Error(err error) error {
+	var e *h248.Error
+	switch {
+	case errors.Is(err, h248.ErrNotConnected), errors.Is(err, h248.ErrNotRegistered):
+		return huma.Error409Conflict(err.Error())
+	case errors.As(err, &e):
+		return huma.Error502BadGateway(fmt.Sprintf("the gateway answered error %d %s", e.Code, e.Text))
+	}
+	return huma.Error504GatewayTimeout(err.Error())
 }
 
 func sigtranStatus(g *mgcf.Signalling) *MGCFSIGTRAN {
@@ -265,6 +351,50 @@ func (p MGCF) Register(a huma.API) {
 	}, func(o *huma.Operation) {
 		o.Description = "Releases a call: a BYE to each side once answered, else a CANCEL toward the callee and 480 to the caller."
 		o.DefaultStatus = 204
+	})
+	huma.Post(a, mgmt.BasePath+"/media-gateways/{gateway}/reregister", func(ctx context.Context, in *MediaGatewayInput) (*struct{}, error) {
+		g, err := p.mediaGateway(in.Gateway)
+		if err != nil {
+			return nil, err
+		}
+		if err := g.OrderReregister(ctx); err != nil {
+			return nil, h248Error(err)
+		}
+		return nil, nil
+	}, func(o *huma.Operation) {
+		o.Description = "Orders the gateway to register again (TS 29.232 §14.1.6: ServiceChange HandOff, 903 MGC Directed Change). " +
+			"It is not registered until it does."
+		o.DefaultStatus = 204
+	})
+	huma.Post(a, mgmt.BasePath+"/media-gateways/{gateway}/audit", func(ctx context.Context, in *MediaGatewayInput) (*struct{}, error) {
+		g, err := p.mediaGateway(in.Gateway)
+		if err != nil {
+			return nil, err
+		}
+		if err := g.AuditRoot(ctx); err != nil {
+			return nil, h248Error(err)
+		}
+		return nil, nil
+	}, func(o *huma.Operation) {
+		o.Description = "Checks the gateway answers: AuditValue on Root with an empty Audit descriptor (H.248.1 §11.6)."
+		o.DefaultStatus = 204
+	})
+	huma.Get(a, mgmt.BasePath+"/media-gateways/{gateway}/service-states", func(ctx context.Context, in *ServiceStateInput) (*struct{ Body []MGCFServiceState }, error) {
+		g, err := p.mediaGateway(in.Gateway)
+		if err != nil {
+			return nil, err
+		}
+		l, err := g.AuditServiceState(ctx, in.Termination)
+		if err != nil {
+			return nil, h248Error(err)
+		}
+		out := []MGCFServiceState{}
+		for _, x := range l {
+			out = append(out, MGCFServiceState(x))
+		}
+		return &struct{ Body []MGCFServiceState }{out}, nil
+	}, func(o *huma.Operation) {
+		o.Description = "Asks the gateway for the service state of terminations in the Null context (TS 29.232 §14.1.10)."
 	})
 	huma.Get(a, mgmt.BasePath+"/circuits/{group}", func(_ context.Context, in *CircuitGroupInput) (*struct{ Body []MGCFCircuit }, error) {
 		if p.Signalling == nil {
@@ -340,6 +470,16 @@ func (p MGCF) Metrics(w io.Writer) {
 	one("mgcf_rtpengine_calls", "gauge", "Calls at rtpengine.", "", s.RTPEngine.Calls)
 	one("mgcf_rtpengine_failed_total", "counter", "Offers and answers rtpengine did not handle.", "", s.RTPEngine.Failed)
 	one("mgcf_rtpengine_delete_failed_total", "counter", "Calls not deleted at rtpengine.", "", s.RTPEngine.DeleteFailed)
+	if g := s.MEGACO; g != nil {
+		fmt.Fprintf(w, "# HELP mgcf_megaco_gateway_registered Media gateway registered and in service.\n# TYPE mgcf_megaco_gateway_registered gauge\n")
+		for _, x := range g.MediaGateway {
+			fmt.Fprintf(w, "mgcf_megaco_gateway_registered{gateway=%q} %d\n", x.Name, map[bool]int{true: 1}[x.Registered && x.InService])
+		}
+		fmt.Fprintf(w, "# HELP mgcf_megaco_requests_failed_total Our requests to a gateway without a reply in time.\n# TYPE mgcf_megaco_requests_failed_total counter\n")
+		for _, x := range g.MediaGateway {
+			fmt.Fprintf(w, "mgcf_megaco_requests_failed_total{gateway=%q} %d\n", x.Name, x.Failed)
+		}
+	}
 	if g := s.SIGTRAN; g != nil {
 		one("mgcf_m3ua_isup_total", "counter", "ISUP messages received over M3UA.", "", g.ISUP)
 		one("mgcf_m3ua_bad_isup_total", "counter", "ISUP messages over M3UA that could not be read.", "", g.BadISUP)

@@ -152,6 +152,35 @@ sigtran:
     t22: 15s    # GRS (15-60 s, 5-15 min)
     t23: 5m
 
+# H.248 (MEGACO) toward media gateways, the Mn interface (TS 29.332): over SCTP the gateway
+# opens the association to us (table A.12/1). Gateways register, are audited and can be told to
+# register again; calls through them are not built yet.
+megaco:
+  enabled: false
+  mid: "<mgcf.example.net>"   # our message identifier: <domain name>, [address]:port or a device name
+  version: 2                  # H.248.1 version; TS 29.332 §A.3 asks for 2
+  listen: ["192.0.2.80"]
+  port: 2944                  # H.248.4 §1: 2944 for the text encoding
+  streams: 1                  # SCTP streams each way; TS 29.332 A.12/1 assumes one
+  # ServiceChangeProfiles a gateway may register with, the preferred first; one we do not list
+  # gets ours back and the gateway stays out of service (TS 29.332 §A.17.1.2, table A.1/1).
+  profiles: ["threegimscsiw/7"]
+  gateways:                   # only these addresses may connect
+    - name: mgw1
+      addresses: ["192.0.2.30"]
+  # H.248.1 leaves these to the operator (TS 29.332 table A.10/7 "Provisioned"); agree them with
+  # the gateway's own settings.
+  timers:
+    retransmit: 1s        # first repeat of a request with no answer (H.248.4 §8: a short interval)
+    retransmit_long: 4s   # later repeats (H.248.1 D.1.3 suggests at most 4 s)
+    max: 25s              # T-MAX: nothing heard for this long and the request has failed
+    pending: 10s          # wait after the gateway's TransactionPending before repeating
+    pending_limit: 5      # TransactionPendings allowed per request (MGOriginatedPendingLimit)
+    reply_pending: 2s     # send TransactionPending when our answer takes longer than this
+    long: 30s             # LONG-TIMER: replies kept against repeats (H.248.1 D.1.1 suggests 30 s)
+    restore_wait: 10s     # Tw (Q.1950 §9.1.2.1): no registration by then and we restore the
+                          # gateway ourselves (ServiceChange Restart); 0s: never
+
 api:
   listen: 127.0.0.1:8086   # there is no login; 0.0.0.0 lets anyone on the network read it
   read_timeout: 10s

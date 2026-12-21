@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -40,7 +41,10 @@ type Config struct {
 	Port   uint16
 	// Streams is the number of SCTP streams offered each way. TS 29.332
 	// table A.12/1 NOTE 1: one ("Single-Stream Mode") is the default.
-	Streams  uint16
+	Streams uint16
+	// Profiles are the ServiceChangeProfiles ("name/version") a gateway may
+	// register with, the preferred first (TS 29.332 §A.17.1.2, table A.1/1).
+	Profiles []string
 	Gateways []GatewayConfig
 	Timers   Timers
 	// Handler answers a request from a gateway: the actions of the reply, or
@@ -82,6 +86,11 @@ type Timers struct {
 	// Long is LONG-TIMER (Annex D.1.1, H.248.4 §6): how long the replies we
 	// sent are kept to answer a repeated request without running it again.
 	Long time.Duration
+	// RestoreWait is Tw (Q.1950 §9.1.2.1): after an association comes up,
+	// how long to wait for the gateway to register or report itself before
+	// we send MGCF Restoration. Zero: we never do (the procedure is optional,
+	// TS 29.332 table A.17.1/1).
+	RestoreWait time.Duration
 }
 
 // Check reports timers that are missing or out of order.
@@ -92,6 +101,9 @@ func (t Timers) Check() error {
 		if d <= 0 {
 			errs = append(errs, fmt.Errorf("%s must be more than zero", name))
 		}
+	}
+	if t.RestoreWait < 0 {
+		errs = append(errs, errors.New("restore_wait must not be negative"))
 	}
 	if t.PendingLimit < 1 {
 		errs = append(errs, errors.New("pending_limit must be at least 1"))
@@ -123,6 +135,16 @@ func (c *Config) check() error {
 	if len(c.Listen) == 0 || c.Port == 0 || c.Streams == 0 {
 		errs = append(errs, errors.New("listen, port and streams are needed"))
 	}
+	if len(c.Profiles) == 0 {
+		errs = append(errs, errors.New("no profile"))
+	}
+	for _, p := range c.Profiles {
+		// Annex B.2 serviceChangeProfile = ProfileToken EQUAL NAME SLASH Version
+		name, ver, ok := strings.Cut(p, "/")
+		if !ok || !allSafe(name) || strings.ContainsAny(name, "/*$") || !isAlpha(name[0]) || len(ver) < 1 || len(ver) > 2 || strings.Trim(ver, "0123456789") != "" {
+			errs = append(errs, fmt.Errorf("profile %q is not name/version", p))
+		}
+	}
 	if c.Handler == nil {
 		errs = append(errs, errors.New("no handler"))
 	}
@@ -149,20 +171,32 @@ func (c *Config) check() error {
 	return errors.Join(errs...)
 }
 
-// Event tells the caller what happened to a gateway's association.
+// Event tells the caller what happened to a gateway.
 type Event struct {
 	Kind    EventKind
 	Gateway string // empty for an association from an unknown address
 	Text    string
+	// Of a service change: its method and reason code; Forced for Forced
+	// (connections are gone now, not drained); for EventTermination the
+	// terminations, their context, and whether they are back in service.
+	Method    string
+	Reason    int
+	Forced    bool
+	Terms     []string
+	Context   ContextID
+	InService bool
 }
 
 type EventKind int
 
 const (
-	EventUp       EventKind = iota + 1 // association up
-	EventDown                          // association ended
-	EventRejected                      // association from an address of no gateway
-	EventError                         // something received that could not be used
+	EventUp           EventKind = iota + 1 // association up
+	EventDown                              // association ended
+	EventRejected                          // association from an address of no gateway
+	EventError                             // something received that could not be used
+	EventRegistered                        // the gateway registered or was restored: in service
+	EventOutOfService                      // the gateway goes out of service (Graceful or Forced)
+	EventTermination                       // terminations out of or back in service
 )
 
 // Errors of Request.
@@ -171,6 +205,7 @@ var (
 	ErrDown         = errors.New("h248: association ended before the reply")
 	ErrTimeout      = errors.New("h248: no reply (T-MAX)")
 	ErrPendingLimit = errors.New("h248: too many TransactionPending")
+	ErrVersion      = errors.New("h248: version not supported")
 )
 
 // Gateway is a media gateway and its association, if any.
@@ -184,6 +219,13 @@ type Gateway struct {
 	out     map[uint32]chan *Transaction
 	answers map[uint32]*answer
 	since   time.Time
+
+	registered, inService bool
+	restored              bool // registered or restored since we started
+	negotiated            int  // H.248.1 §11.3 version; 0 before any
+	profile               string
+	regAt                 time.Time
+	tw                    *time.Timer
 
 	Counters GatewayCounters
 }
@@ -329,6 +371,7 @@ func (g *Gateway) attach(ctx context.Context, cn conn) *assoc {
 	g.as, g.since = a, time.Now()
 	g.mu.Unlock()
 	g.c.event(Event{Kind: EventUp, Gateway: g.cfg.Name, Text: fmt.Sprintf("association up from %v", cn.remote())})
+	g.startRestoreWait(a)
 	return a
 }
 
@@ -340,6 +383,13 @@ func (g *Gateway) drop(a *assoc) {
 		return
 	}
 	a, g.as = g.as, nil
+	// Q.1950 §9.2.1: a failed association puts the gateway out of service;
+	// it registers again (or reports Disconnected) on the next one.
+	g.registered, g.inService = false, false
+	if g.tw != nil {
+		g.tw.Stop()
+		g.tw = nil
+	}
 	g.mu.Unlock()
 	a.cancel()
 	close(a.closed)
@@ -368,8 +418,20 @@ func (g *Gateway) send(a *assoc, b []byte, stream uint16) {
 	}
 }
 
-func (g *Gateway) message(t ...*Transaction) []byte {
-	b, err := Encode(&Message{Version: g.c.cfg.Version, MID: g.c.cfg.MID, Transactions: t})
+// version is the one to write: negotiated (H.248.1 §11.3), else ours.
+func (g *Gateway) version() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.negotiated != 0 {
+		return g.negotiated
+	}
+	return g.c.cfg.Version
+}
+
+func (g *Gateway) message(t ...*Transaction) []byte { return g.messageV(g.version(), t...) }
+
+func (g *Gateway) messageV(v int, t ...*Transaction) []byte {
+	b, err := Encode(&Message{Version: v, MID: g.c.cfg.MID, Transactions: t})
 	if err != nil {
 		// Only what we built ourselves is encoded here.
 		g.c.log.Error("h248: cannot encode our own message", "error", err)
@@ -401,10 +463,25 @@ func (g *Gateway) received(a *assoc, b []byte, stream uint16) {
 		g.c.event(Event{Kind: EventError, Gateway: g.cfg.Name, Text: fmt.Sprintf("message error %d %s", m.Error.Code, m.Error.Text)})
 		return
 	}
+	g.mu.Lock()
+	neg := g.negotiated
+	g.mu.Unlock()
+	if neg != 0 && m.Version != neg && !registering(m) {
+		// H.248.1 §11.3: "Any subsequent messaging that does not conform to the
+		// negotiated version shall be rejected with Error Code 406".
+		g.Counters.Bad.Add(1)
+		for _, t := range m.Transactions {
+			if t.Kind == Request {
+				g.send(a, g.message(&Transaction{Kind: Reply, ID: t.ID, Error: &Error{Code: 406, Text: "Version Not Supported"}}), stream)
+			}
+		}
+		g.c.event(Event{Kind: EventError, Gateway: g.cfg.Name, Text: fmt.Sprintf("message in version %d, %d was negotiated", m.Version, neg)})
+		return
+	}
 	for _, t := range m.Transactions {
 		switch t.Kind {
 		case Request:
-			g.request(a, t, stream)
+			g.incoming(a, t, stream)
 		case Reply, Pending:
 			g.mu.Lock()
 			ch := g.out[t.ID]
@@ -428,7 +505,7 @@ func (g *Gateway) received(a *assoc, b []byte, stream uint16) {
 	}
 }
 
-func (g *Gateway) request(a *assoc, t *Transaction, stream uint16) {
+func (g *Gateway) incoming(a *assoc, t *Transaction, stream uint16) {
 	g.Counters.Received.Add(1)
 	g.mu.Lock()
 	if prev, ok := g.answers[t.ID]; ok {
@@ -453,10 +530,18 @@ func (g *Gateway) request(a *assoc, t *Transaction, stream uint16) {
 			err     *Error
 		}
 		done := make(chan result, 1)
-		go func() {
-			acts, err := g.c.cfg.Handler(a.ctx, g, t)
+		version := 0
+		if onlyServiceChanges(t) {
+			// Registration and service state are handled here.
+			acts, err, v := g.serviceChanges(t)
+			version = v
 			done <- result{acts, err}
-		}()
+		} else {
+			go func() {
+				acts, err := g.c.cfg.Handler(a.ctx, g, t)
+				done <- result{acts, err}
+			}()
+		}
 		tick := time.NewTicker(g.c.cfg.Timers.ReplyPending)
 		defer tick.Stop()
 		var r result
@@ -478,7 +563,10 @@ func (g *Gateway) request(a *assoc, t *Transaction, stream uint16) {
 			g.c.log.Error("h248: handler gave no actions and no error", "gateway", g.cfg.Name, "transaction", t.ID)
 			reply.Error = &Error{Code: 500, Text: "Internal software failure in the MGC"}
 		}
-		b := g.message(reply)
+		if version == 0 {
+			version = g.version()
+		}
+		b := g.messageV(version, reply)
 		g.mu.Lock()
 		ans.reply = b
 		g.mu.Unlock()
@@ -501,11 +589,17 @@ func (g *Gateway) forget(id uint32, d time.Duration) {
 // along with that error (an *Error); errors of single actions and commands
 // are in the reply.
 func (g *Gateway) Request(ctx context.Context, actions []*Action) (*Transaction, error) {
+	return g.request(ctx, actions, true)
+}
+
+// request sends a transaction; only MGCF Restoration goes to a gateway that
+// has not registered (registered false).
+func (g *Gateway) request(ctx context.Context, actions []*Action, registered bool) (*Transaction, error) {
 	if len(actions) == 0 {
 		return nil, errors.New("h248: request without actions")
 	}
 	id := g.c.nextID()
-	b, err := Encode(&Message{Version: g.c.cfg.Version, MID: g.c.cfg.MID,
+	b, err := Encode(&Message{Version: g.version(), MID: g.c.cfg.MID,
 		Transactions: []*Transaction{{Kind: Request, ID: id, Actions: actions}}})
 	if err != nil {
 		return nil, err
@@ -516,6 +610,10 @@ func (g *Gateway) Request(ctx context.Context, actions []*Action) (*Transaction,
 	if a == nil {
 		g.mu.Unlock()
 		return nil, ErrNotConnected
+	}
+	if registered && !g.registered {
+		g.mu.Unlock()
+		return nil, ErrNotRegistered
 	}
 	g.out[id] = ch
 	g.mu.Unlock()
@@ -581,13 +679,23 @@ type GatewayStatus struct {
 	Remote    []string
 	MID       string // as the gateway sent it
 	Waiting   int    // our requests without a reply
+	// Registered: the gateway registered (or we restored it) on this
+	// association; InService: and has not gone out of service since.
+	Registered, InService bool
+	Version               int // negotiated; 0 before registration
+	Profile               string
+	RegisteredAt          time.Time
 }
 
 // Status returns the gateway's state.
 func (g *Gateway) Status() GatewayStatus {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	s := GatewayStatus{Name: g.cfg.Name, Connected: g.as != nil, MID: g.mid, Waiting: len(g.out)}
+	s := GatewayStatus{Name: g.cfg.Name, Connected: g.as != nil, MID: g.mid, Waiting: len(g.out),
+		Registered: g.registered, InService: g.inService, Version: g.negotiated, Profile: g.profile}
+	if g.registered {
+		s.RegisteredAt = g.regAt
+	}
 	if g.as != nil {
 		s.Since = g.since
 		for _, a := range g.as.conn.remote() {

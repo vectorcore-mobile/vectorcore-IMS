@@ -112,11 +112,13 @@ type rig struct {
 	block  chan struct{} // handler waits on it when not nil
 }
 
-func newRig(t *testing.T) *rig {
+func newRig(t *testing.T) *rig { t.Helper(); return newRigTimers(t, fastTimers()) }
+
+func newRigTimers(t *testing.T, timers Timers) *rig {
 	t.Helper()
 	r := &rig{l: &fakeListener{ch: make(chan conn, 4)}, events: make(chan Event, 64)}
-	c, err := New(Config{MID: "<mgcf.example>", Version: 2, Listen: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Port: TextPort, Streams: 1,
-		Gateways: []GatewayConfig{{Name: "mgw1", Addrs: []netip.Addr{mgAddr}}}, Timers: fastTimers(),
+	c, err := New(Config{MID: "<mgcf.example>", Version: 2, Listen: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Port: TextPort, Streams: 1, Profiles: []string{"threegimscsiw/7"},
+		Gateways: []GatewayConfig{{Name: "mgw1", Addrs: []netip.Addr{mgAddr}}}, Timers: timers,
 		Handler: func(ctx context.Context, gw *Gateway, req *Transaction) ([]*Action, *Error) {
 			r.calls.Add(1)
 			if r.block != nil {
@@ -150,6 +152,15 @@ func (r *rig) connect(t *testing.T, addr netip.Addr) *mg {
 	return &mg{t: t, p: theirs}
 }
 
+// register is the gateway registering (TS 29.232 §14.1.4) and our reply.
+func (m *mg) register() {
+	m.t.Helper()
+	m.send(`!/1 [192.0.2.10]:2944 T=1000{C=-{SC=ROOT{SV{MT=RS,RE="901 Cold Boot",V=2,PF=threegimscsiw/7}}}}`)
+	if rep := m.next(); rep.Version != 1 || rep.Transactions[0].Error != nil {
+		m.t.Fatalf("%+v", rep)
+	}
+}
+
 func (r *rig) waitEvent(t *testing.T, k EventKind) Event {
 	t.Helper()
 	for {
@@ -172,6 +183,10 @@ func TestRequestReply(t *testing.T) {
 	}
 	m := r.connect(t, mgAddr)
 	r.waitEvent(t, EventUp)
+	if _, err := gw.Request(context.Background(), []*Action{{Context: NullContext, Commands: []*Command{{Type: AuditValueToken, Terms: []string{"ROOT"}}}}}); !errors.Is(err, ErrNotRegistered) {
+		t.Fatal(err)
+	}
+	m.register()
 	type res struct {
 		t   *Transaction
 		err error
@@ -222,6 +237,7 @@ func TestRequestFails(t *testing.T) {
 	gw := r.c.Gateway("mgw1")
 	m := r.connect(t, mgAddr)
 	r.waitEvent(t, EventUp)
+	m.register()
 	act := []*Action{{Context: 7, Commands: []*Command{{Type: ModifyToken, Terms: []string{"t1"}}}}}
 	// Nothing heard for Max: T-MAX.
 	start := time.Now()
@@ -261,6 +277,7 @@ func TestGatewayRequests(t *testing.T) {
 	r := newRig(t)
 	m := r.connect(t, mgAddr)
 	r.waitEvent(t, EventUp)
+	m.register()
 	notify := "!/2 [192.0.2.10]:2944 T=17{C=-{N=TDM/1/1{OE=1{g/sc}}}}"
 	m.send(notify)
 	rep := m.next().Transactions[0]
@@ -301,7 +318,7 @@ func TestGatewayRequests(t *testing.T) {
 	r.block = nil
 	// A command we do not answer, and a message we cannot read (§8.2.2: 403
 	// with transaction id 0).
-	m.send("!/2 mg T=19{C=-{SC=ROOT{SV{MT=RS,RE=\"901\"}}}}")
+	m.send("!/2 mg T=19{C=-{MF=a}}")
 	if rep := m.next().Transactions[0]; rep.Error == nil || rep.Error.Code != 501 {
 		t.Fatalf("%+v", rep)
 	}
@@ -313,7 +330,7 @@ func TestGatewayRequests(t *testing.T) {
 	m.send("!/2 mg K{1-3}")
 	m.send("!/2 mg P=999{C=-{N=a}}")
 	m.quiet(100 * time.Millisecond)
-	if gw := r.c.Gateway("mgw1"); gw.Counters.Received.Load() != 6 || gw.Counters.Repeated.Load() != 2 || gw.Counters.Bad.Load() != 1 {
+	if gw := r.c.Gateway("mgw1"); gw.Counters.Received.Load() != 7 || gw.Counters.Repeated.Load() != 2 || gw.Counters.Bad.Load() != 1 {
 		t.Fatalf("%d %d %d", gw.Counters.Received.Load(), gw.Counters.Repeated.Load(), gw.Counters.Bad.Load())
 	}
 }
@@ -345,7 +362,7 @@ func TestAssociations(t *testing.T) {
 }
 
 func TestConfigCheck(t *testing.T) {
-	good := Config{MID: "<mgcf.example>", Version: 2, Listen: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Port: TextPort, Streams: 1,
+	good := Config{MID: "<mgcf.example>", Version: 2, Listen: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Port: TextPort, Streams: 1, Profiles: []string{"threegimscsiw/7"},
 		Gateways: []GatewayConfig{{Name: "a", Addrs: []netip.Addr{mgAddr}}}, Timers: fastTimers(),
 		Handler: func(context.Context, *Gateway, *Transaction) ([]*Action, *Error) { return nil, nil }}
 	if _, err := New(good); err != nil {
@@ -375,11 +392,11 @@ func TestConfigCheck(t *testing.T) {
 func TestSCTP(t *testing.T) {
 	lo := netip.MustParseAddr("127.0.0.1")
 	got := make(chan *Transaction, 1)
-	c, err := New(Config{MID: "[127.0.0.1]:29440", Version: 2, Listen: []netip.Addr{lo}, Port: 29440, Streams: 1,
+	c, err := New(Config{MID: "[127.0.0.1]:29440", Version: 2, Listen: []netip.Addr{lo}, Port: 29440, Streams: 1, Profiles: []string{"threegimscsiw/7"},
 		Gateways: []GatewayConfig{{Name: "lo", Addrs: []netip.Addr{lo}}}, Timers: fastTimers(),
 		Handler: func(_ context.Context, _ *Gateway, req *Transaction) ([]*Action, *Error) {
 			got <- req
-			return []*Action{{Context: NullContext, Commands: []*Command{{Type: ServiceChangeToken, Terms: []string{"ROOT"}}}}}, nil
+			return []*Action{{Context: NullContext, Commands: []*Command{{Type: NotifyToken, Terms: []string{"a"}}}}}, nil
 		}})
 	if err != nil {
 		t.Fatal(err)
@@ -403,13 +420,20 @@ func TestSCTP(t *testing.T) {
 	if err := cn.SubscribeEvents(sctp.SCTP_EVENT_DATA_IO); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cn.SCTPWrite([]byte(`!/2 [127.0.0.1]:2944 T=1{C=-{SC=ROOT{SV{MT=RS,RE="901"}}}}`), &sctp.SndRcvInfo{PPID: PPID}); err != nil {
+	// Registration (H.248.1 §11.3: a version 1 message), then a Notify.
+	buf := make([]byte, 4096)
+	if _, err := cn.SCTPWrite([]byte(`!/1 [127.0.0.1]:2944 T=1{C=-{SC=ROOT{SV{MT=RS,RE="901",V=2,PF=threegimscsiw/7}}}}`), &sctp.SndRcvInfo{PPID: PPID}); err != nil {
 		t.Fatal(err)
 	}
-	if req := <-got; req.ID != 1 {
+	if n, _, err := cn.SCTPRead(buf); err != nil || !strings.HasPrefix(string(buf[:n]), "MEGACO/1 ") {
+		t.Fatalf("%q %v", buf[:n], err)
+	}
+	if _, err := cn.SCTPWrite([]byte(`!/2 [127.0.0.1]:2944 T=2{C=-{N=a{OE=1{g/sc}}}}`), &sctp.SndRcvInfo{PPID: PPID}); err != nil {
+		t.Fatal(err)
+	}
+	if req := <-got; req.ID != 2 {
 		t.Fatalf("%+v", req)
 	}
-	buf := make([]byte, 4096)
 	n, info, err := cn.SCTPRead(buf)
 	if err != nil {
 		t.Fatal(err)

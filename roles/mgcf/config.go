@@ -1,6 +1,7 @@
 package mgcf
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -12,6 +13,7 @@ import (
 
 	"vectorcore-ims/internal/circuit"
 	"vectorcore-ims/internal/config"
+	"vectorcore-ims/internal/h248"
 	"vectorcore-ims/internal/isup"
 	"vectorcore-ims/internal/m3ua"
 	"vectorcore-ims/internal/resolve"
@@ -22,7 +24,7 @@ import (
 
 // RestartPaths are the settings put in use only at start.
 var RestartPaths = append(slices.DeleteFunc(slices.Clone(config.CommonRestart), func(p string) bool { return p == "diameter" }),
-	"outside.listen", "ims.host", "ims.dns_server", "ims.dns_timeout", "rtpengine", "sigtran")
+	"outside.listen", "ims.host", "ims.dns_server", "ims.dns_timeout", "rtpengine", "sigtran", "megaco")
 
 // Config is the MGCF configuration file. config/mgcf.example.yaml says what
 // each field is and which may be left out.
@@ -62,6 +64,7 @@ type Config struct {
 		Codecs       []string        `yaml:"codecs"`
 	} `yaml:"rtpengine"`
 	SIGTRAN SIGTRANConfig `yaml:"sigtran"`
+	MEGACO  MEGACOConfig  `yaml:"megaco"`
 	API     config.API    `yaml:"api"`
 }
 
@@ -157,6 +160,83 @@ type SIGTRANLink struct {
 	NetworkAppearance *uint32  `yaml:"network_appearance"`
 	ASPIdentifier     *uint32  `yaml:"asp_identifier"`
 	TrafficMode       string   `yaml:"traffic_mode"`
+}
+
+// MEGACOConfig is H.248 toward media gateways (TS 29.332).
+type MEGACOConfig struct {
+	Enabled  bool           `yaml:"enabled"`
+	MID      string         `yaml:"mid"`
+	Version  int            `yaml:"version"`
+	Listen   []string       `yaml:"listen"`
+	Port     int            `yaml:"port"`
+	Streams  int            `yaml:"streams"`
+	Profiles []string       `yaml:"profiles"`
+	Gateways []MediaGateway `yaml:"gateways"`
+	Timers   struct {
+		Retransmit     config.Duration `yaml:"retransmit"`
+		RetransmitLong config.Duration `yaml:"retransmit_long"`
+		Max            config.Duration `yaml:"max"`
+		Pending        config.Duration `yaml:"pending"`
+		PendingLimit   int             `yaml:"pending_limit"`
+		ReplyPending   config.Duration `yaml:"reply_pending"`
+		Long           config.Duration `yaml:"long"`
+		RestoreWait    config.Duration `yaml:"restore_wait"`
+	} `yaml:"timers"`
+}
+
+// MediaGateway is a gateway allowed to connect.
+type MediaGateway struct {
+	Name      string   `yaml:"name"`
+	Addresses []string `yaml:"addresses"`
+}
+
+// H248 returns the H.248 controller settings, or ok false when MEGACO is
+// off. Handler and the callbacks are left for the caller.
+func (c *Config) H248() (cfg h248.Config, ok bool, err error) {
+	x := c.MEGACO
+	if !x.Enabled {
+		return cfg, false, nil
+	}
+	var errs []error
+	bad := func(format string, a ...any) { errs = append(errs, fmt.Errorf("megaco."+format, a...)) }
+	addrs := func(where string, l []string) []netip.Addr {
+		var out []netip.Addr
+		for _, v := range l {
+			a, err := netip.ParseAddr(v)
+			if err != nil {
+				bad("%s: %v", where, err)
+				continue
+			}
+			out = append(out, a)
+		}
+		return out
+	}
+	t := x.Timers
+	d := func(v config.Duration) time.Duration { return time.Duration(v) }
+	cfg = h248.Config{MID: x.MID, Version: x.Version, Listen: addrs("listen", x.Listen), Profiles: x.Profiles,
+		Timers: h248.Timers{Retransmit: d(t.Retransmit), RetransmitLong: d(t.RetransmitLong), Max: d(t.Max), Pending: d(t.Pending),
+			PendingLimit: t.PendingLimit, ReplyPending: d(t.ReplyPending), Long: d(t.Long), RestoreWait: d(t.RestoreWait)}}
+	if x.Port < 1 || x.Port > math.MaxUint16 {
+		bad("port must be 1 to 65535")
+	}
+	if x.Streams < 1 || x.Streams > math.MaxUint16 {
+		bad("streams must be 1 to 65535")
+	}
+	cfg.Port, cfg.Streams = uint16(min(max(x.Port, 0), math.MaxUint16)), uint16(min(max(x.Streams, 0), math.MaxUint16))
+	for i, g := range x.Gateways {
+		cfg.Gateways = append(cfg.Gateways, h248.GatewayConfig{Name: g.Name, Addrs: addrs(fmt.Sprintf("gateways[%d].addresses", i), g.Addresses)})
+	}
+	if len(x.Gateways) == 0 {
+		bad("gateways: none")
+	}
+	if len(errs) == 0 {
+		cfg.Handler = func(context.Context, *h248.Gateway, *h248.Transaction) ([]*h248.Action, *h248.Error) { return nil, nil }
+		if _, err := h248.New(cfg); err != nil {
+			errs = append(errs, fmt.Errorf("megaco: %w", err))
+		}
+		cfg.Handler = nil
+	}
+	return cfg, true, errors.Join(errs...)
 }
 
 // Q.704 §14.2.2 — network indicator codes.
@@ -504,6 +584,9 @@ func (c *Config) Validate() error {
 		errs = append(errs, errors.New("ims.dns_timeout must be positive"))
 	}
 	if _, _, _, err := c.M3UA(); err != nil {
+		errs = append(errs, err)
+	}
+	if _, _, err := c.H248(); err != nil {
 		errs = append(errs, err)
 	}
 	if c.RTPEngine.Enabled == nil {

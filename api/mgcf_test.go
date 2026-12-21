@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"vectorcore-ims/internal/circuit"
+	"vectorcore-ims/internal/h248"
 	"vectorcore-ims/internal/isup"
 	"vectorcore-ims/internal/m3ua"
 	"vectorcore-ims/internal/mgmt"
@@ -81,5 +82,45 @@ func TestMGCFSIGTRAN(t *testing.T) {
 	}
 	if !strings.Contains(fmt.Sprint(sigtranStatus(sig).Links), "stp1") {
 		t.Error("links")
+	}
+}
+
+func TestMGCFMEGACO(t *testing.T) {
+	hc := h248.Config{MID: "<mgcf.example>", Version: 2, Listen: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Port: 2944, Streams: 1,
+		Profiles: []string{"threegimscsiw/7"}, Gateways: []h248.GatewayConfig{{Name: "mgw1", Addrs: []netip.Addr{netip.MustParseAddr("192.0.2.30")}}},
+		Timers: h248.Timers{Retransmit: time.Second, RetransmitLong: 4 * time.Second, Max: 25 * time.Second, Pending: 10 * time.Second,
+			PendingLimit: 5, ReplyPending: 2 * time.Second, Long: 30 * time.Second}}
+	med, err := mgcf.NewMedia(hc, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := MGCF{Version: "test", Media: med}
+	h, _ := mgmt.New(mgmt.Options{Title: "t", Version: "1", Metrics: p.Metrics, Register: p.Register})
+	for _, c := range []struct {
+		method, path string
+		code         int
+		want         string
+	}{
+		{"GET", "/api/v1/status", 200, `"megaco":{"notifies":0,"termination_changes":0,"gateways":[{"name":"mgw1","connected":false`},
+		{"GET", "/metrics", 200, `mgcf_megaco_gateway_registered{gateway="mgw1"} 0`},
+		{"POST", "/api/v1/media-gateways/mgw1/reregister", 409, "not connected"},
+		{"POST", "/api/v1/media-gateways/mgw1/audit", 409, ""},
+		{"GET", "/api/v1/media-gateways/mgw1/service-states?termination=TDM/1/*", 409, ""},
+		{"GET", "/api/v1/media-gateways/nope/service-states?termination=a", 404, ""},
+		{"POST", "/api/v1/media-gateways/nope/audit", 404, ""},
+	} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(c.method, c.path, nil))
+		if w.Code != c.code || !strings.Contains(w.Body.String(), c.want) {
+			t.Errorf("%s %s: %d %s", c.method, c.path, w.Code, w.Body)
+		}
+	}
+	// Off: 404.
+	p = MGCF{Version: "test"}
+	h, _ = mgmt.New(mgmt.Options{Title: "t", Version: "1", Metrics: p.Metrics, Register: p.Register})
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/media-gateways/mgw1/audit", nil))
+	if w.Code != 404 || strings.Contains(w.Body.String(), "megaco") {
+		t.Errorf("%d %s", w.Code, w.Body)
 	}
 }

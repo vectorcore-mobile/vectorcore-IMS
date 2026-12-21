@@ -147,6 +147,24 @@ func run(path string, debug bool) error {
 	} else {
 		close(sigDone)
 	}
+	// H.248 toward media gateways (TS 29.332), when configured.
+	var med *mgcf.Media
+	medDone := make(chan struct{})
+	if hc, on, err := cfg.H248(); err != nil {
+		return err
+	} else if on {
+		if med, err = mgcf.NewMedia(hc, log); err != nil {
+			return err
+		}
+		go func() {
+			if err := med.Run(ctx); err != nil {
+				log.Error("megaco stopped", "error", err)
+			}
+			close(medDone)
+		}()
+	} else {
+		close(medDone)
+	}
 	engine := b2bua.New(b2bua.Config{Resolve: core.Resolve}, core, log)
 	// Two interfaces, each with its socket, its transaction layer and our
 	// Contact there: our network, and the trunks (TS 29.235 §7).
@@ -222,9 +240,13 @@ func run(path string, debug bool) error {
 		case <-sigDone:
 		case <-c.Done():
 		}
+		select {
+		case <-medDone:
+		case <-c.Done():
+		}
 	}
 	role := api.MGCF{Version: version, BuildDate: buildDate, StartedAt: time.Now(), Inside: servers[0], Outside: servers[1],
-		Core: core, Relay: relay, Signalling: sig, Logs: recent, Settings: settings}
+		Core: core, Relay: relay, Signalling: sig, Media: med, Logs: recent, Settings: settings}
 	h, _ := mgmt.New(mgmt.Options{Title: "VectorCore MGCF", Version: version, Metrics: role.Metrics, Register: role.Register})
 	srv, err := mgmt.Start(cfg.API.Listen, h, cfg.API.Limits(), log)
 	if err != nil {

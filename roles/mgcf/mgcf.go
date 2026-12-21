@@ -11,7 +11,8 @@
 // circuits, but has no calls yet: see Signalling.
 //
 // OPEN, not built:
-//   - MGCP and H.248 gateways (later steps);
+//   - calls through media gateways: H.248 gateways register and are kept
+//     (Media), but no contexts are made yet; MGCP is not built;
 //   - SIP-I over SCTP (TS 29.231 §5.18 requires it on Nc): UDP and TCP only;
 //   - overlap signalling, number portability ("npdi", "rn"), carrier
 //     selection, local and service numbers, the PSTN XML body: network

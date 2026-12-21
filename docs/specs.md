@@ -90,7 +90,11 @@ pause/resume), table A.1 (T4, T12 to T23); Q.763 §3.13 and §3.43 (group superv
 §11.2.7.4 (user part unavailability causes).
 H.248 (MEGACO) toward media gateways (`internal/h248`): ITU-T H.248.1 Annex B (text encoding; the 03/2013 edition's
 ABNF, used at version 2), §A.1 (special context ids); TS 29.332 V17.0.0 Annex A (profile threegimscsiw version 7:
-H.248.1 version 2, table A.9/1 encodings, table A.12/1 transport).
+H.248.1 version 2, table A.9/1 encodings, table A.12/1 transport, table A.8.8 service changes, §A.17.1 call-independent
+procedures). Transactions and transport: H.248.1 §8, §11 (cold start, version negotiation, §11.6 monitoring), Annex D.1
+(at-most-once, LONG-TIMER, T-MAX, pending), Annex E.2.1 (pending timers and limits); ITU-T H.248.4 (12/2009) (SCTP: PPID 7,
+port 2944, no TransactionResponseAck). Gateway registration and maintenance: TS 29.232 V17.0.0 §14.1.1 to §14.1.10, which
+use ITU-T Q.1950 (12/2002) §8.2.1, §8.3.1 and §9 (Tw).
 
 IETF documents used so far:
 
