@@ -87,6 +87,16 @@ trunks:
     # supports it (P-Early-Media). true: to other callers too.
     early_media: false
     codecs: []          # with rtpengine, codecs added to offers sent to this trunk (transcoding)
+  # A trunk over ISUP circuits (sigtran below), the speech through a media gateway (megaco
+  # below): it names a circuit group and has no addresses or uri. variant must be sigtran's,
+  # preconditions pass, codecs empty (the gateway transcodes; its codecs are megaco.codecs).
+  # - name: pstn1
+  #   circuits: exchange1
+  #   variant: itu
+  #   prefixes: ["+1"]
+  #   preconditions: pass
+  #   hop_counter: 0
+  #   early_media: false
 
 rtpengine:                 # media goes through rtpengine (it stands in for the IM-MGW)
   enabled: true
@@ -100,9 +110,9 @@ rtpengine:                 # media goes through rtpengine (it stands in for the 
   codecs: []
 
 # ISUP over M3UA (SIGTRAN, RFC 4666) to signalling gateways (STPs), TS 29.163 §7.2.2.
-# The MGCF is an ASP; the gateways carry its ISUP to the SS7 network. Not used for calls
-# yet: there is no media gateway control. Circuits are kept (blocking, reset); call messages
-# received are counted and logged.
+# The MGCF is an ASP; the gateways carry its ISUP to the SS7 network. Circuits are kept
+# (blocking, reset); calls on them need a trunk over circuits (trunks above) and a media
+# gateway (megaco below). Without one, call messages are counted and logged.
 # Left out or enabled: false, the MGCF has no SS7 side. Changes need a restart.
 sigtran:
   enabled: false
@@ -133,11 +143,18 @@ sigtran:
     - name: exchange1
       point_code: "0-1-2"
       cics: ["1-31"]            # codes or ranges "first-last"; ITU codes have 12 bits (0-4095)
+      # For calls: the media gateway with these circuits (a megaco gateway's name), and their
+      # TDM termination names at it, in the order of cics (TS 29.332 §A.6.1.3: the last level
+      # a channel or a range of them, e.g. tdm/s_2/e1_17/1-31). Leave out for no calls.
+      gateway: mgw1
+      terminations: ["tdm/e1_1/1-31"]
   # Answer messages for circuit codes we do not have with UCIC (national use, Q.764 §2.12);
   # false drops them.
   unequipped_cic: false
   # ITU-T Q.764 table A.1; each must be within the range shown.
   isup_timers:
+    t1: 15s     # REL repeat (15-60 s)
+    t5: 5m      # no RLC by then: reset the circuit and alert (5-15 min)
     t4: 5m      # user part test repeat (5-15 min)
     t12: 15s    # BLO repeat (15-60 s); t13: alert and repeat at this interval (5-15 min)
     t13: 5m
@@ -154,7 +171,7 @@ sigtran:
 
 # H.248 (MEGACO) toward media gateways, the Mn interface (TS 29.332): over SCTP the gateway
 # opens the association to us (table A.12/1). Gateways register, are audited and can be told to
-# register again; calls through them are not built yet.
+# register again; calls over circuits go through them (sigtran.circuits[].gateway).
 megaco:
   enabled: false
   mid: "<mgcf.example.net>"   # our message identifier: <domain name>, [address]:port or a device name
@@ -165,6 +182,9 @@ megaco:
   # ServiceChangeProfiles a gateway may register with, the preferred first; one we do not list
   # gets ours back and the gateway stays out of service (TS 29.332 §A.17.1.2, table A.1/1).
   profiles: ["threegimscsiw/7"]
+  # Codecs the gateways take on their IMS side for calls, preferred first: name/rate as in an
+  # rtpmap (TS 29.163 §9.2.3.3.3). The calling phone's offer keeps only these.
+  codecs: ["AMR-WB/16000", "AMR/8000", "PCMA/8000", "PCMU/8000", "telephone-event/8000"]
   gateways:                   # only these addresses may connect
     - name: mgw1
       addresses: ["192.0.2.30"]

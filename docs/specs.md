@@ -96,6 +96,14 @@ procedures). Transactions and transport: H.248.1 §8, §11 (cold start, version 
 port 2944, no TransactionResponseAck). Gateway registration and maintenance: TS 29.232 V17.0.0 §14.1.1 to §14.1.10, which
 use ITU-T Q.1950 (12/2002) §8.2.1, §8.3.1 and §9 (Tw).
 
+Calls over ISUP circuits through a media gateway (`roles/mgcf/ss7.go`): TS 29.163 §9.2.2.3 and §9.2.3.3 (what the MGCF asks of
+the gateway), §7.2.3.1.7 (REL coding), §7.2.3.1.9 (reset during a call), §9.2.6 and §9.2.7 (release by the MGCF or the
+gateway); TS 29.332 §A.6.1.3 (termination names), §A.15 (SDP in descriptors), §A.17.2 and §A.17.3 (IMS and TDM termination
+procedures), table A.14.11/1 (ringing tone cg/rt); H.248.1 §7.1.4, §7.1.7, §7.1.8, §7.1.11, §7.2.1 to §7.2.3. The SIP-I kept in
+memory between the two halves: ITU-T Q.1912.5 (01/2018) §6.5 to §6.11, tables 6-30 and 6-35 (profile C), on addresses of RFC
+6666's discard-only prefix 100::/64. Circuits: ITU-T Q.764 (12/1999) §2.3.1 (release, collisions), §2.9.1.4 (dual seizure),
+§2.9.6 and table A.1 (T1, T5). Static payload types: RFC 3551 table 4.
+
 IETF documents used so far:
 
 | Document | Used for |

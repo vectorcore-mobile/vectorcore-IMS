@@ -15,15 +15,15 @@ import (
 // are kept by the circuit package: blocking, reset and the rest of Q.764
 // circuit supervision.
 //
-// OPEN, not built: calls. A call over SS7 also needs a media gateway (MGCP or
-// H.248) for its speech. Until then call messages received here are counted
-// and logged, and nothing is answered: the far exchange's own timers end what
-// it started.
+// Calls on the circuits are SS7's (ss7.go), when a trunk is over circuits;
+// otherwise call messages are counted and logged, and nothing is answered:
+// the far exchange's own timers end what it started.
 type Signalling struct {
 	node     *m3ua.Node
 	circuits *circuit.Manager
 	format   m3ua.Format
 	log      *slog.Logger
+	calls    atomic.Pointer[func(opc uint32, cic uint16, m *isup.Message)] // SS7, when calls go over circuits
 
 	Counters SignallingCounters
 }
@@ -32,7 +32,7 @@ type Signalling struct {
 type SignallingCounters struct {
 	ISUP      atomic.Uint64 // ISUP messages read
 	BadISUP   atomic.Uint64 // ISUP messages that could not be read
-	Calls     atomic.Uint64 // call messages, not handled yet
+	Calls     atomic.Uint64 // call messages
 	OtherUser atomic.Uint64 // messages for other user parts (SCCP, ...), dropped
 }
 
@@ -103,6 +103,10 @@ func (s *Signalling) transfer(link string, pd m3ua.ProtocolData) {
 
 func (s *Signalling) callMessage(opc uint32, cic uint16, m *isup.Message) {
 	s.Counters.Calls.Add(1)
-	s.log.Info("isup: call message not handled: no calls over SS7 yet",
+	if f := s.calls.Load(); f != nil {
+		(*f)(opc, cic, m)
+		return
+	}
+	s.log.Info("isup: call message not handled: no trunk takes calls over circuits",
 		"opc", m3ua.PointCode(opc).Format(s.format), "cic", cic, "message", m.Type.String())
 }

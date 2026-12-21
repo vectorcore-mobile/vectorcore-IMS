@@ -93,10 +93,20 @@ type MGCFSIGTRAN struct {
 	ISUP         uint64            `json:"isup" doc:"ISUP messages received."`
 	BadISUP      uint64            `json:"bad_isup" doc:"ISUP messages received that could not be read."`
 	OtherUser    uint64            `json:"other_user" doc:"Messages for other user parts (SCCP, ...), dropped."`
-	CallMessages uint64            `json:"call_messages" doc:"ISUP call messages (IAM, REL, ...) received; not handled yet: no calls over SS7."`
+	CallMessages uint64            `json:"call_messages" doc:"ISUP call messages (IAM, REL, ...) received."`
+	Calls        *MGCFSS7Calls     `json:"calls,omitempty" doc:"Calls over circuits; left out when no trunk is over circuits."`
 	Links        []MGCFLink        `json:"links" nullable:"false"`
 	Destinations []MGCFDestination `json:"destinations" nullable:"false"`
 	Circuits     []MGCFCircuits    `json:"circuits" nullable:"false" doc:"Circuit groups; GET /circuits/{group} has each circuit."`
+}
+
+// MGCFSS7Calls counts calls over circuits, through media gateways.
+type MGCFSS7Calls struct {
+	Active   int64  `json:"active"`
+	In       uint64 `json:"in" doc:"Calls from the CS network (IAM received)."`
+	Out      uint64 `json:"out" doc:"Calls to the CS network."`
+	Answered uint64 `json:"answered"`
+	Failed   uint64 `json:"failed" doc:"Calls ended by a media gateway or circuit problem."`
 }
 
 // MGCFCircuits is one circuit group: the circuits to one exchange.
@@ -204,6 +214,7 @@ type MGCF struct {
 	Relay              *rtpengine.Client // nil when rtpengine is off
 	Signalling         *mgcf.Signalling  // nil when SIGTRAN is off
 	Media              *mgcf.Media       // nil when MEGACO is off
+	SS7                *mgcf.SS7         // nil when no trunk is over circuits
 	Logs               *logs.Ring        // nil: no records shown
 	Settings           *config.Manager   // nil: GET and PUT /settings answer 503
 }
@@ -222,6 +233,10 @@ func (p MGCF) status() MGCFStatus {
 	}
 	if p.Signalling != nil {
 		s.SIGTRAN = sigtranStatus(p.Signalling)
+		if x := p.SS7; x != nil {
+			c := &x.Counters
+			s.SIGTRAN.Calls = &MGCFSS7Calls{Active: c.Active.Load(), In: c.In.Load(), Out: c.Out.Load(), Answered: c.Answered.Load(), Failed: c.Failed.Load()}
+		}
 	}
 	if p.Core == nil {
 		return s
@@ -483,6 +498,10 @@ func (p MGCF) Metrics(w io.Writer) {
 	if g := s.SIGTRAN; g != nil {
 		one("mgcf_m3ua_isup_total", "counter", "ISUP messages received over M3UA.", "", g.ISUP)
 		one("mgcf_m3ua_bad_isup_total", "counter", "ISUP messages over M3UA that could not be read.", "", g.BadISUP)
+		if c := g.Calls; c != nil {
+			one("mgcf_ss7_calls_active", "gauge", "Calls over circuits now.", "", uint64(max(c.Active, 0)))
+			one("mgcf_ss7_calls_failed_total", "counter", "Calls over circuits ended by a media gateway or circuit problem.", "", c.Failed)
+		}
 		fmt.Fprintf(w, "# HELP mgcf_m3ua_link_active Link is ASP-ACTIVE.\n# TYPE mgcf_m3ua_link_active gauge\n")
 		for _, l := range g.Links {
 			fmt.Fprintf(w, "mgcf_m3ua_link_active{link=%q} %d\n", l.Name, map[bool]int{true: 1}[l.State == "active"])

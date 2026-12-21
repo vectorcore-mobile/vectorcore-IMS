@@ -207,6 +207,17 @@ func run(path string, debug bool) error {
 		return err
 	}
 	core.Attach(engine, inside, outside)
+	// Trunks over circuits: SIP-I kept in memory between the outside side and
+	// the circuits (roles/mgcf/ss7.go).
+	ss7, err := mgcf.NewSS7(&cfg, sig, med, timers, log)
+	if err != nil {
+		closeSIP()
+		return err
+	}
+	if ss7 != nil {
+		wires[1].Out = ss7.Sender(wires[1].Out)
+		ss7.Attach(wires[1], servers[1].Addr())
+	}
 	for i, srv := range servers {
 		srv.Start(wires[i])
 	}
@@ -230,6 +241,9 @@ func run(path string, debug bool) error {
 			_ = s.Stop(c)
 		}
 		closeSIP()
+		if ss7 != nil {
+			ss7.Close()
+		}
 		// Every call runs its end path: its media is deleted at rtpengine.
 		engine.Close()
 		if relay != nil {
@@ -246,7 +260,7 @@ func run(path string, debug bool) error {
 		}
 	}
 	role := api.MGCF{Version: version, BuildDate: buildDate, StartedAt: time.Now(), Inside: servers[0], Outside: servers[1],
-		Core: core, Relay: relay, Signalling: sig, Media: med, Logs: recent, Settings: settings}
+		Core: core, Relay: relay, Signalling: sig, Media: med, SS7: ss7, Logs: recent, Settings: settings}
 	h, _ := mgmt.New(mgmt.Options{Title: "VectorCore MGCF", Version: version, Metrics: role.Metrics, Register: role.Register})
 	srv, err := mgmt.Start(cfg.API.Listen, h, cfg.API.Limits(), log)
 	if err != nil {

@@ -47,6 +47,11 @@ func TestSIGTRANConfig(t *testing.T) {
 		l.NetworkAppearance != nil || l.TrafficMode != m3ua.Override {
 		t.Fatalf("%+v %+v", mc, l)
 	}
+	// A group's gateway must be a megaco gateway.
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), `"mgw1" is no megaco gateway`) {
+		t.Fatal(err)
+	}
+	c.MEGACO.Enabled = true
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}

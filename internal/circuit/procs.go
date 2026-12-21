@@ -12,7 +12,7 @@ import (
 // destination, the message sent and the CIC in its label.
 type procKey struct {
 	dpc  uint32
-	kind isup.Type // BLO, UBL, RSC, GRS, CGB or CGU
+	kind isup.Type // BLO, UBL, RSC, GRS, CGB, CGU or REL
 	cic  uint16
 }
 
@@ -34,6 +34,8 @@ type proc struct {
 func (m *Manager) timers(kind isup.Type) (short, long time.Duration) {
 	t := m.cfg.Timers
 	switch kind {
+	case isup.REL:
+		return t.T1, t.T5
 	case isup.BLO:
 		return t.T12, t.T13
 	case isup.UBL:
@@ -80,6 +82,16 @@ func (m *Manager) start(dpc uint32, kind isup.Type, cics []*circuit, msg *isup.M
 			return
 		}
 		p.late = true
+		if kind == isup.REL {
+			// Q.764 §2.9.6 — no RLC within T5: RSC, maintenance alerted, the
+			// circuit out of service until the reset is acknowledged; the RSC
+			// is repeated by its own procedure (T16, T17).
+			m.done(p)
+			m.event(Event{Alert: true, DPC: dpc, CIC: k.cic, Text: "no RLC for our REL within T5: circuit reset"})
+			p.cics[0].busy = false
+			m.resetCircuits(p.cics[0].group.dest, p.cics)
+			return
+		}
 		m.event(Event{Alert: true, DPC: dpc, CIC: k.cic, Text: fmt.Sprintf("no acknowledgement of %s; sending it every %s", kind, long)})
 		// Sent now, then at every long interval.
 		p.repeat.Stop()

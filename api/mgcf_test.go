@@ -48,7 +48,7 @@ func TestMGCFSIGTRAN(t *testing.T) {
 		Links:  []m3ua.LinkConfig{{Name: "stp1", Remote: []netip.Addr{netip.MustParseAddr("192.0.2.20")}, Port: 2905, TrafficMode: m3ua.Override}},
 		Timers: m3ua.Timers{Ack: time.Second, Connect: time.Second, Reconnect: time.Second}}
 	cc := circuit.Config{Variant: isup.ITU, OwnPC: 9, Groups: []circuit.Group{{Name: "x1", DPC: 10, Ranges: []circuit.Range{{First: 1, Last: 31}}}},
-		Timers: circuit.Timers{T4: 5 * time.Minute, T12: 15 * time.Second, T13: 5 * time.Minute, T14: 15 * time.Second, T15: 5 * time.Minute,
+		Timers: circuit.Timers{T1: 15 * time.Second, T5: 5 * time.Minute, T4: 5 * time.Minute, T12: 15 * time.Second, T13: 5 * time.Minute, T14: 15 * time.Second, T15: 5 * time.Minute,
 			T16: 15 * time.Second, T17: 5 * time.Minute, T18: 15 * time.Second, T19: 5 * time.Minute, T20: 15 * time.Second,
 			T21: 5 * time.Minute, T22: 15 * time.Second, T23: 5 * time.Minute}}
 	sig, err := mgcf.NewSignalling(mc, cc, slog.New(slog.DiscardHandler))

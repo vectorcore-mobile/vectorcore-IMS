@@ -44,7 +44,7 @@ func (r *rig) alerts() []string {
 
 func fast() Timers {
 	ms := time.Millisecond
-	return Timers{T4: 300 * ms, T12: 60 * ms, T13: 250 * ms, T14: 60 * ms, T15: 250 * ms, T16: 60 * ms, T17: 250 * ms,
+	return Timers{T1: 60 * ms, T5: 250 * ms, T4: 300 * ms, T12: 60 * ms, T13: 250 * ms, T14: 60 * ms, T15: 250 * ms, T16: 60 * ms, T17: 250 * ms,
 		T18: 60 * ms, T19: 250 * ms, T20: 60 * ms, T21: 250 * ms, T22: 60 * ms, T23: 250 * ms}
 }
 
@@ -92,7 +92,7 @@ func newRig(t *testing.T, timers Timers, ucic bool) *rig {
 }
 
 func slow() Timers {
-	return Timers{T4: time.Hour, T12: time.Hour, T13: time.Hour, T14: time.Hour, T15: time.Hour, T16: time.Hour, T17: time.Hour,
+	return Timers{T1: time.Hour, T5: time.Hour, T4: time.Hour, T12: time.Hour, T13: time.Hour, T14: time.Hour, T15: time.Hour, T16: time.Hour, T17: time.Hour,
 		T18: time.Hour, T19: time.Hour, T20: time.Hour, T21: time.Hour, T22: time.Hour, T23: time.Hour}
 }
 
@@ -507,7 +507,7 @@ func TestSeize(t *testing.T) {
 
 func TestConfig(t *testing.T) {
 	good := Config{Send: func(uint32, uint8, []byte) error { return nil }, OnMessage: func(uint32, uint16, *isup.Message) {},
-		FormatPC: func(uint32) string { return "" }, Timers: Timers{T4: 5 * time.Minute, T12: 15 * time.Second, T13: 5 * time.Minute,
+		FormatPC: func(uint32) string { return "" }, Timers: Timers{T1: 15 * time.Second, T5: 5 * time.Minute, T4: 5 * time.Minute, T12: 15 * time.Second, T13: 5 * time.Minute,
 			T14: 15 * time.Second, T15: 5 * time.Minute, T16: 15 * time.Second, T17: 5 * time.Minute, T18: 15 * time.Second,
 			T19: 5 * time.Minute, T20: 15 * time.Second, T21: 5 * time.Minute, T22: 15 * time.Second, T23: 5 * time.Minute},
 		Groups: []Group{{Name: "a", DPC: 1, Ranges: []Range{{1, 31}}}}}
@@ -567,4 +567,94 @@ func FuzzReceive(f *testing.F) {
 		_ = r.m.Receive(us, b)
 		r.m.Status()
 	})
+}
+
+func TestCallCircuits(t *testing.T) {
+	r := newRig(t, fast(), false)
+	r.started()
+	if r.m.Variant() != isup.ITU || r.m.GroupOf(them, 5) != "g" || r.m.GroupOf(them, 32) != "" {
+		t.Fatal("variant or group")
+	}
+	// SeizeIn: ours (odd) first.
+	dpc, cic, ok := r.m.SeizeIn("g")
+	if !ok || dpc != them || cic%2 == 0 {
+		t.Fatalf("%d %d %v", dpc, cic, ok)
+	}
+	if _, _, ok := r.m.SeizeIn("nope"); ok {
+		t.Fatal("seized in no group")
+	}
+	// Their IAM on a circuit we seized and control: ignored (§2.9.1.4).
+	if ok, dual := r.m.Incoming(them, cic); ok || !dual {
+		t.Fatalf("dual on ours: %v %v", ok, dual)
+	}
+	// On one they control that we seized: theirs goes on.
+	if ok, _ := r.m.Incoming(them, 2); !ok {
+		t.Fatal("free circuit not taken")
+	}
+	if ok, dual := r.m.Incoming(them, 2); !ok || !dual {
+		t.Fatalf("dual on theirs: %v %v", ok, dual)
+	}
+	if ok, _ := r.m.Incoming(them, 99); ok {
+		t.Fatal("unknown circuit taken")
+	}
+	r.m.Send(them, cic, msg(isup.ANM))
+	r.expect(isup.ANM, cic)
+
+	// Release: REL now, again every T1; RLC makes it idle.
+	r.m.Release(them, cic, relMsg())
+	r.expect(isup.REL, cic)
+	if !r.m.Released(them, cic) {
+		t.Fatal("not waiting for RLC")
+	}
+	r.expect(isup.REL, cic) // T1
+	r.recv(cic, msg(isup.RLC))
+	if r.m.Released(them, cic) || !usable(r.m, cic) {
+		t.Fatal("not idle after RLC")
+	}
+	r.mu.Lock()
+	calls := len(r.calls)
+	r.mu.Unlock()
+	if calls != 0 {
+		t.Fatal("the RLC went to the call layer")
+	}
+
+	// No RLC within T5: RSC, alert, out of service until acknowledged.
+	_, cic, _ = r.m.SeizeIn("g")
+	r.m.Release(them, cic, relMsg())
+	rels := 0
+	for {
+		x := <-r.out
+		if x.m.Type == isup.RSC && x.cic == cic {
+			break // T5, at 250 ms
+		}
+		if x.m.Type != isup.REL || x.cic != cic {
+			t.Fatalf("sent %s cic %d", x.m.Type, x.cic)
+		}
+		rels++
+	}
+	if rels < 4 { // at 0 and every T1 (60 ms)
+		t.Fatalf("%d RELs before the reset", rels)
+	}
+	if a := r.alerts(); len(a) != 1 || !strings.Contains(a[0], "T5") {
+		t.Fatalf("alerts %v", a)
+	}
+	if r.m.Released(them, cic) || usable(r.m, cic) {
+		t.Fatal("circuit usable before the reset is acknowledged")
+	}
+	r.recv(cic, msg(isup.RLC))
+	if !usable(r.m, cic) {
+		t.Fatal("not idle after the reset")
+	}
+}
+
+func usable(m *Manager, cic uint16) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.circuit(them, cic).usable()
+}
+
+func relMsg() *isup.Message {
+	m := &isup.Message{Type: isup.REL}
+	m.Set(isup.CauseIndicators, []byte{0x80, 0x90})
+	return m
 }

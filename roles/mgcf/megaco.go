@@ -11,12 +11,12 @@ import (
 // Media is H.248 toward media gateways, the Mn interface (TS 29.332): the
 // gateways register here and stay under our control. TS 29.163 §4: the IM-MGW
 // carries a call's speech; the MGCF tells it what to connect.
-//
-// OPEN, not built: calls. No contexts are made yet; the gateway's Notify
-// requests are answered and counted, nothing more.
+// Calls through it are SS7's (ss7.go). The gateway's Notify requests are
+// answered and counted: we ask for no events (see ss7.go).
 type Media struct {
-	ctrl *h248.Controller
-	log  *slog.Logger
+	ctrl  *h248.Controller
+	log   *slog.Logger
+	calls atomic.Pointer[func(h248.Event)] // SS7, when calls go over circuits
 
 	Notifies   atomic.Uint64 // Notify requests from gateways, answered
 	Terminated atomic.Uint64 // termination service changes received
@@ -45,6 +45,9 @@ func (m *Media) Controller() *h248.Controller { return m.ctrl }
 func (m *Media) event(e h248.Event) {
 	if e.Kind == h248.EventTermination {
 		m.Terminated.Add(1)
+	}
+	if f := m.calls.Load(); f != nil {
+		(*f)(e)
 	}
 }
 

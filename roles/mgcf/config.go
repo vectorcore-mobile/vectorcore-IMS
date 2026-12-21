@@ -88,6 +88,8 @@ type SIGTRANConfig struct {
 	Circuits      []CircuitGroup `yaml:"circuits"`
 	UnequippedCIC bool           `yaml:"unequipped_cic"`
 	ISUPTimers    struct {
+		T1  config.Duration `yaml:"t1"`
+		T5  config.Duration `yaml:"t5"`
 		T4  config.Duration `yaml:"t4"`
 		T12 config.Duration `yaml:"t12"`
 		T13 config.Duration `yaml:"t13"`
@@ -109,6 +111,10 @@ type CircuitGroup struct {
 	Name      string   `yaml:"name"`
 	PointCode string   `yaml:"point_code"`
 	CICs      []string `yaml:"cics"`
+	// Gateway is the media gateway (megaco.gateways) that has these circuits,
+	// Terminations their TDM termination names in CIC order: for calls.
+	Gateway      string   `yaml:"gateway"`
+	Terminations []string `yaml:"terminations"`
 }
 
 // Circuits returns the circuit settings; Send, OnMessage and the rest are left
@@ -118,7 +124,7 @@ func (c *Config) Circuits(format m3ua.Format, variant isup.Variant, own m3ua.Poi
 	t := x.ISUPTimers
 	d := func(v config.Duration) time.Duration { return time.Duration(v) }
 	cc := circuit.Config{Variant: variant, OwnPC: uint32(own), UCIC: x.UnequippedCIC, Timers: circuit.Timers{
-		T4: d(t.T4), T12: d(t.T12), T13: d(t.T13), T14: d(t.T14), T15: d(t.T15), T16: d(t.T16), T17: d(t.T17),
+		T1: d(t.T1), T5: d(t.T5), T4: d(t.T4), T12: d(t.T12), T13: d(t.T13), T14: d(t.T14), T15: d(t.T15), T16: d(t.T16), T17: d(t.T17),
 		T18: d(t.T18), T19: d(t.T19), T20: d(t.T20), T21: d(t.T21), T22: d(t.T22), T23: d(t.T23)}}
 	var errs []error
 	if err := cc.Timers.Check(); err != nil {
@@ -172,7 +178,10 @@ type MEGACOConfig struct {
 	Streams  int            `yaml:"streams"`
 	Profiles []string       `yaml:"profiles"`
 	Gateways []MediaGateway `yaml:"gateways"`
-	Timers   struct {
+	// Codecs the gateways take on their IP side, for calls over circuits
+	// (TS 29.163 §9.2.3.3.3: "derive from configuration data"), preferred first.
+	Codecs []string `yaml:"codecs"`
+	Timers struct {
 		Retransmit     config.Duration `yaml:"retransmit"`
 		RetransmitLong config.Duration `yaml:"retransmit_long"`
 		Max            config.Duration `yaml:"max"`
@@ -355,6 +364,10 @@ type TrunkConfig struct {
 	HopCounter    int      `yaml:"hop_counter"`
 	EarlyMedia    *bool    `yaml:"early_media"`
 	Codecs        []string `yaml:"codecs"`
+	// Circuits names a sigtran circuit group: the trunk is the SS7 network
+	// over those circuits (ISUP over M3UA, speech through a media gateway),
+	// and has no addresses or uri.
+	Circuits string `yaml:"circuits"`
 }
 
 // Settings are the MGCF's own settings.
@@ -385,6 +398,7 @@ type Trunk struct {
 	HopFactor  int      // TS 29.163 table 7; 0: no hop counter
 	EarlyMedia bool     // authorise early media without being asked
 	Codecs     []string // added to offers sent to the trunk
+	Circuits   string   // the circuit group of an SS7 trunk, else ""
 }
 
 // ApplyConfig puts the settings of a re-read file in use.
@@ -418,7 +432,15 @@ func (c *Config) Settings() (Settings, error) {
 	}
 	for i, p := range c.Trunks {
 		where := fmt.Sprintf("trunks[%d] (%s)", i, p.Name)
-		t := Trunk{Name: p.Name, URI: p.URI, HopFactor: p.HopCounter, Codecs: p.Codecs}
+		t := Trunk{Name: p.Name, URI: p.URI, HopFactor: p.HopCounter, Codecs: p.Codecs, Circuits: p.Circuits}
+		if p.Circuits != "" {
+			if len(p.Addresses) > 0 || p.URI != "" {
+				return s, fmt.Errorf("%s: a trunk over circuits has no addresses or uri", where)
+			}
+			a := ss7Address(p.Circuits)
+			p.Addresses = []string{a.Addr().String()}
+			t.URI = ss7URI(a)
+		}
 		for _, v := range p.Addresses {
 			a, err := config.ParsePrefix(v)
 			if err != nil {
@@ -498,6 +520,7 @@ func (s Settings) Validate() error {
 		bad(t.HopFactor < 0, "%s: hop_counter must not be negative", where)
 		bad(t.Wait && !s.Media, "%s: preconditions: wait needs rtpengine (the MGCF answers the caller with its address)", where)
 		bad(len(t.Codecs) > 0 && !s.Media, "%s: codecs need rtpengine", where)
+		bad(t.Circuits != "" && (t.Wait || len(t.Codecs) > 0), "%s: a trunk over circuits takes preconditions: pass and no codecs (its media gateway transcodes)", where)
 		for _, p := range t.Prefixes {
 			bad(prefixes[p] != "", "%s: prefix +%s is also of trunk %s", where, p, prefixes[p])
 			prefixes[p] = t.Name
@@ -589,6 +612,9 @@ func (c *Config) Validate() error {
 	if _, _, err := c.H248(); err != nil {
 		errs = append(errs, err)
 	}
+	if _, err := c.CircuitMedia(); err != nil {
+		errs = append(errs, err)
+	}
 	if c.RTPEngine.Enabled == nil {
 		errs = append(errs, errors.New("rtpengine.enabled must be true or false"))
 	} else if *c.RTPEngine.Enabled {
@@ -597,4 +623,116 @@ func (c *Config) Validate() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// GroupMedia is where the speech of a circuit group is: its media gateway and
+// the TDM termination of each circuit (TS 29.163 §9.2.3.3.1: the gateway is
+// chosen by the circuit; TS 29.332 §A.6.1.3 names its terminations).
+type GroupMedia struct {
+	Gateway string
+	Terms   map[uint16]string // by CIC
+}
+
+// CircuitMedia returns the media of each circuit group that has a gateway,
+// and checks the trunks over circuits against sigtran and megaco.
+func (c *Config) CircuitMedia() (map[string]GroupMedia, error) {
+	out := map[string]GroupMedia{}
+	var errs []error
+	gws := map[string]bool{}
+	for _, g := range c.MEGACO.Gateways {
+		gws[g.Name] = true
+	}
+	for i, g := range c.SIGTRAN.Circuits {
+		where := fmt.Sprintf("sigtran.circuits[%d] (%s)", i, g.Name)
+		if !c.SIGTRAN.Enabled {
+			break
+		}
+		if g.Gateway == "" {
+			if len(g.Terminations) > 0 {
+				errs = append(errs, fmt.Errorf("%s: terminations need a gateway", where))
+			}
+			continue
+		}
+		if !c.MEGACO.Enabled || !gws[g.Gateway] {
+			errs = append(errs, fmt.Errorf("%s.gateway: %q is no megaco gateway", where, g.Gateway))
+		}
+		var cics []uint16
+		for _, v := range g.CICs {
+			a, b, found := strings.Cut(v, "-")
+			if !found {
+				b = a
+			}
+			first, err1 := strconv.ParseUint(a, 10, 16)
+			last, err2 := strconv.ParseUint(b, 10, 16)
+			if err1 != nil || err2 != nil {
+				continue // reported by Circuits
+			}
+			for n := first; n <= last && n-first < 1<<14; n++ {
+				cics = append(cics, uint16(n))
+			}
+		}
+		terms, err := expandTerms(g.Terminations)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s.terminations: %w", where, err))
+			continue
+		}
+		if len(terms) != len(cics) {
+			errs = append(errs, fmt.Errorf("%s.terminations: %d names for %d circuits", where, len(terms), len(cics)))
+			continue
+		}
+		gm := GroupMedia{Gateway: g.Gateway, Terms: map[uint16]string{}}
+		for j, cic := range cics {
+			gm.Terms[cic] = terms[j]
+		}
+		out[g.Name] = gm
+	}
+	for i, t := range c.Trunks {
+		if t.Circuits == "" {
+			continue
+		}
+		where := fmt.Sprintf("trunks[%d] (%s)", i, t.Name)
+		if _, ok := out[t.Circuits]; !ok || !c.SIGTRAN.Enabled {
+			errs = append(errs, fmt.Errorf("%s.circuits: %q is no sigtran circuit group with a gateway", where, t.Circuits))
+		}
+		if t.Variant != c.SIGTRAN.Variant {
+			errs = append(errs, fmt.Errorf("%s.variant must be sigtran's (%s)", where, c.SIGTRAN.Variant))
+		}
+		for _, o := range c.Trunks[:i] {
+			if o.Circuits == t.Circuits {
+				errs = append(errs, fmt.Errorf("%s.circuits: group %q is also of trunk %s", where, t.Circuits, o.Name))
+			}
+		}
+	}
+	if len(out) > 0 {
+		if _, err := mgwCodecs(c.MEGACO.Codecs); err != nil {
+			errs = append(errs, fmt.Errorf("megaco.codecs: %w", err))
+		}
+	}
+	return out, errors.Join(errs...)
+}
+
+// expandTerms reads termination names: "tdm/e1_1/1-31" is tdm/e1_1/1 to
+// tdm/e1_1/31, the last level a channel or a range of them (TS 29.332
+// §A.6.1.3.1.2; leading zeroes are not allowed in its numbers).
+func expandTerms(list []string) ([]string, error) {
+	var out []string
+	for _, v := range list {
+		i := strings.LastIndexByte(v, '/')
+		if i < 1 || strings.ContainsAny(v, " *$,{}") {
+			return nil, fmt.Errorf("%q must be a path such as tdm/e1_1/1-31", v)
+		}
+		a, b, found := strings.Cut(v[i+1:], "-")
+		if !found {
+			b = a
+		}
+		first, err1 := strconv.ParseUint(a, 10, 16)
+		last, err2 := strconv.ParseUint(b, 10, 16)
+		if err1 != nil || err2 != nil || first > last || len(a) > 1 && a[0] == '0' || len(b) > 1 && b[0] == '0' {
+			return nil, fmt.Errorf("%q: the last level must be a channel or first-last, without leading zeroes", v)
+		}
+		for n := first; n <= last; n++ {
+			out = append(out, v[:i+1]+strconv.FormatUint(n, 10))
+		}
+	}
+	return out, nil
 }

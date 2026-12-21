@@ -37,6 +37,7 @@ type Group struct {
 
 // Timers are the Q.764 table A.1 timers this package runs.
 type Timers struct {
+	T1, T5   time.Duration // release: repeat REL, then reset (15-60 s, 5-15 min)
 	T4       time.Duration // user part test repeat (5-15 min)
 	T12, T13 time.Duration // blocking: repeat, alert (15-60 s, 5-15 min)
 	T14, T15 time.Duration // unblocking
@@ -55,6 +56,7 @@ func (t Timers) Check() error {
 		v    time.Duration
 		r    [2]time.Duration
 	}{
+		{"t1", t.T1, short}, {"t5", t.T5, long},
 		{"t4", t.T4, long}, {"t12", t.T12, short}, {"t13", t.T13, long}, {"t14", t.T14, short}, {"t15", t.T15, long},
 		{"t16", t.T16, short}, {"t17", t.T17, long}, {"t18", t.T18, short}, {"t19", t.T19, long},
 		{"t20", t.T20, short}, {"t21", t.T21, long}, {"t22", t.T22, short}, {"t23", t.T23, long},
@@ -414,6 +416,14 @@ func (m *Manager) Receive(opc uint32, data []byte) error {
 			m.resetDone(c)
 			return nil
 		}
+		if p := m.procs[procKey{opc, isup.REL, cic}]; p != nil {
+			// Q.764 §2.3.1 a), e) — our release is complete: the circuit is
+			// idle (an RLC for the far end's REL, in a collision, is the call
+			// layer's, sent before).
+			m.done(p)
+			c.busy, c.freed = false, time.Now()
+			return nil
+		}
 		m.pass(opc, cic, msg)
 	case isup.GRS:
 		m.gotGRS(d, c, msg)
@@ -488,6 +498,7 @@ func (m *Manager) unequipped(opc uint32, cic uint16, msg *isup.Message) {
 // gotRSC: Q.764 §2.9.3.1.
 func (m *Manager) gotRSC(c *circuit) {
 	dpc := c.group.dest.dpc
+	m.stop(c, isup.REL) // §2.9.3.1 a): a reset circuit is idle
 	if c.busy {
 		// a), e), g) — the call is released by the call layer.
 		m.pass(dpc, c.cic, &isup.Message{Type: isup.RSC})
@@ -767,6 +778,95 @@ func (m *Manager) Free(dpc uint32, cic uint16) {
 	if c := m.circuit(dpc, cic); c != nil {
 		c.busy, c.freed = false, time.Now()
 	}
+}
+
+// Variant is the ISUP the circuits speak.
+func (m *Manager) Variant() isup.Variant { return m.cfg.Variant }
+
+// Incoming takes a circuit for a received IAM (Q.764 §2.1). If we had
+// seized it ourselves, this is a dual seizure (§2.9.1.4): ok is true when the
+// far end is the control exchange and its call goes on; our own call on the
+// circuit must then be tried again on another (§2.9.1.4 b)). ok is false
+// when we control the circuit: the IAM is ignored.
+func (m *Manager) Incoming(dpc uint32, cic uint16) (ok, dual bool) {
+	m.mu.Lock()
+	defer m.unlock()
+	c := m.circuit(dpc, cic)
+	if c == nil {
+		return false, false
+	}
+	if c.busy {
+		return !m.Controls(dpc, cic), true
+	}
+	c.busy = true
+	return true, false
+}
+
+// SeizeIn is Seize, limited to one group's circuits. ok is false when the
+// group has none free (or does not exist).
+func (m *Manager) SeizeIn(name string) (dpc uint32, cic uint16, ok bool) {
+	m.mu.Lock()
+	defer m.unlock()
+	g := m.group(name)
+	if g == nil || g.dest.paused || g.dest.upu {
+		return 0, 0, false
+	}
+	dpc = g.dest.dpc
+	var best *circuit
+	bestOurs := false
+	for _, c := range g.cics {
+		if !c.usable() {
+			continue
+		}
+		ours := m.Controls(dpc, c.cic)
+		// As Seize: ours first, the longest free; then theirs, the latest freed.
+		if best == nil || ours != bestOurs && ours || ours == bestOurs && (ours && c.freed.Before(best.freed) || !ours && c.freed.After(best.freed)) {
+			best, bestOurs = c, ours
+		}
+	}
+	if best == nil {
+		return 0, 0, false
+	}
+	best.busy = true
+	return dpc, best.cic, true
+}
+
+// GroupOf names the group of a circuit, "" if it is not ours.
+func (m *Manager) GroupOf(dpc uint32, cic uint16) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if c := m.circuit(dpc, cic); c != nil {
+		return c.group.name
+	}
+	return ""
+}
+
+// Send sends a call message on a circuit (the call layer's).
+func (m *Manager) Send(dpc uint32, cic uint16, msg *isup.Message) {
+	m.mu.Lock()
+	defer m.unlock()
+	m.send(dpc, cic, msg)
+}
+
+// Release sends rel on a busy circuit and waits for its RLC (Q.764 §2.3.1
+// a)): the REL is sent again every T1; when T5 runs out maintenance is
+// alerted, the REL stops and the circuit is reset (§2.9.6, table A.1). The
+// circuit is idle once the RLC arrives.
+func (m *Manager) Release(dpc uint32, cic uint16, rel *isup.Message) {
+	m.mu.Lock()
+	defer m.unlock()
+	c := m.circuit(dpc, cic)
+	if c == nil {
+		return
+	}
+	m.start(dpc, isup.REL, []*circuit{c}, rel, nil)
+}
+
+// Released tells whether we wait for the RLC of a circuit.
+func (m *Manager) Released(dpc uint32, cic uint16) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.procs[procKey{dpc, isup.REL, cic}] != nil
 }
 
 // Status of one group, for the API.

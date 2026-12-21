@@ -11,8 +11,9 @@
 // circuits, but has no calls yet: see Signalling.
 //
 // OPEN, not built:
-//   - calls through media gateways: H.248 gateways register and are kept
-//     (Media), but no contexts are made yet; MGCP is not built;
+//   - over circuits (ss7.go): continuity checks, ISUP messages without a
+//     SIP mapping, hanging-context detection; MGCP is not planned: TS 29.163
+//     and TS 29.332 use H.248 only;
 //   - SIP-I over SCTP (TS 29.231 §5.18 requires it on Nc): UDP and TCP only;
 //   - overlap signalling, number portability ("npdi", "rn"), carrier
 //     selection, local and service numbers, the PSTN XML body: network
@@ -210,7 +211,7 @@ func (x *MGCF) toTrunk(set *Settings, r *b2bua.Incoming) b2bua.Decision {
 	if code != 0 {
 		return no(code, why)
 	}
-	st := &call{trunk: t, set: set, out: true, number: num, caller: sipCaller(m), media: newMedia(x.rtp),
+	st := &call{trunk: t, set: set, out: true, number: num, caller: sipCaller(m), media: x.mediaFor(t),
 		icid: param(m.Get("P-Charging-Vector"), "icid-value"), origIOI: param(m.Get("P-Charging-Vector"), "orig-ioi"),
 		early: strings.Contains(strings.ToLower(m.Get("P-Early-Media")), "supported")}
 	st.init()
@@ -291,7 +292,7 @@ func (x *MGCF) fromTrunk(set *Settings, r *b2bua.Incoming) b2bua.Decision {
 		return no(code, why)
 	}
 	st := &call{trunk: t, set: set, number: num, iam: msg, caller: isupCaller(sipCaller(m), msg, set.CountryCode),
-		media: newMedia(x.rtp), icid: sip.NewTag(), origIOI: set.IOI}
+		media: x.mediaFor(t), icid: sip.NewTag(), origIOI: set.IOI}
 	st.init()
 	var targets []b2bua.Target
 	for _, u := range set.ICSCF {
@@ -301,6 +302,15 @@ func (x *MGCF) fromTrunk(set *Settings, r *b2bua.Incoming) b2bua.Decision {
 	return b2bua.Decision{Side: x.inside, Data: st, Targets: targets, OneDialog: true, // TS 29.235 §7.3.9.2
 		TryNext: func(code int) bool { return code == 408 || code == 500 || code == 504 },
 		Tried:   func(i, code int) { x.tried(set.ICSCF[i], code) }}
+}
+
+// mediaFor is rtpengine for a call, or nil: none, or a trunk over circuits,
+// whose media gateway is the IMS side's media end (TS 29.163 §9.2).
+func (x *MGCF) mediaFor(t *Trunk) *media {
+	if t.Circuits != "" {
+		return nil
+	}
+	return newMedia(x.rtp)
 }
 
 func (st *call) init() { st.answers, st.taken = map[string][]byte{}, map[string]bool{} }
