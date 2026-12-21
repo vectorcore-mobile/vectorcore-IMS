@@ -635,7 +635,14 @@ func TestCallCircuits(t *testing.T) {
 	if rels < 4 { // at 0 and every T1 (60 ms)
 		t.Fatalf("%d RELs before the reset", rels)
 	}
-	if a := r.alerts(); len(a) != 1 || !strings.Contains(a[0], "T5") {
+	// The alert reaches the user after the RSC is sent (Manager.unlock).
+	var a []string
+	for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if a = r.alerts(); len(a) > 0 {
+			break
+		}
+	}
+	if len(a) != 1 || !strings.Contains(a[0], "T5") {
 		t.Fatalf("alerts %v", a)
 	}
 	if r.m.Released(them, cic) || usable(r.m, cic) {
