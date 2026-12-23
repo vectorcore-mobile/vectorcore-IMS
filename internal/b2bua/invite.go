@@ -210,11 +210,15 @@ func (c *Call) bResponse(cl *txn.Client, r *sip.Message) {
 		return
 	}
 	switch {
-	case code == 100:
 	case code < 200:
+		// RFC 3261 §9.1 — a CANCEL waits for "a provisional response": a 100
+		// is one too (§7.2).
 		c.heard = true
 		if c.cancel {
 			c.sendCancel()
+			return
+		}
+		if code == 100 {
 			return
 		}
 		if p := c.pairFor(r); p != nil {
@@ -501,6 +505,18 @@ func (c *Call) sendCancel() {
 	c.made(c.cancelBy, cancel, c.bLeg)
 	_, _ = c.d.Side.Layer.Send(cancel, c.client.Dest(), c.d.Side.Timers, txn.Callbacks{
 		Response: func(*sip.Message) {}, Failed: func(error) {}})
+	// §9.1 — "If there is no final response for the original request in 64*T1
+	// seconds ... the client SHOULD then consider the original transaction
+	// cancelled and SHOULD destroy the client transaction". A provisional
+	// response does not stop this.
+	cl := c.client
+	c.cancelT = c.after(64*c.d.Side.Timers.T1, func() {
+		if c.client == cl {
+			cl.Destroy()
+			c.client = nil
+			c.giveUp()
+		}
+	})
 }
 
 // ackAndBye acknowledges a 2xx no one wants and ends that dialog.
@@ -522,11 +538,24 @@ func (c *Call) release(why string) {
 		c.final = true
 		// Local choice: 480 tells the caller nobody can be reached now.
 		c.reply(480, nil)
+		if c.client == nil || c.tx.Req.Method != "INVITE" {
+			c.end(why)
+			return
+		}
+		// The call lasts until the INVITE is over: a 2xx that crosses the
+		// CANCEL is still acknowledged and ended (§13.2.2.4), and a CANCEL
+		// that has to wait for a provisional response is still sent (§9.1).
+		c.why = why
+		for _, rt := range c.reliable {
+			rt.stop()
+		}
 		if c.heard {
 			c.sendCancel()
 		}
-		c.end(why)
 		return
+	}
+	if c.confirmed == nil && c.client != nil {
+		return // being ended already
 	}
 	if p := c.confirmed; p != nil && !c.sub {
 		// A subscription dialog has no BYE: it ends with its subscriptions.

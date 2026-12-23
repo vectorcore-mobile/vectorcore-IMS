@@ -263,9 +263,10 @@ func (e *Engine) cancel(s *Side, tx *txn.Server) {
 		return
 	}
 	tx.Reply(200)
+	// Mark first, then look: a call made in between sees the mark (start).
+	inv.CancelEarly()
 	c := e.find(s, inv.Req)
 	if c == nil {
-		inv.CancelEarly()
 		return
 	}
 	c.post(func() {
@@ -287,6 +288,7 @@ type Leg struct {
 	RemoteURI   string
 	localSeq    uint32
 	remoteSeq   uint32
+	remoteAt    uint64   // when the request with remoteSeq came (txn.Server.Arrival)
 	target      string   // remote target (Contact URI)
 	routeSet    []string // Route values, in the order they are sent
 	isA         bool
@@ -337,7 +339,8 @@ type Call struct {
 	client      *txn.Client
 	heard       bool // a provisional came from the current hop
 	waitT       *time.Timer
-	authDone    bool // credentials were sent for the current target
+	cancelT     *time.Timer // gives a cancelled INVITE up (sendCancel)
+	authDone    bool        // credentials were sent for the current target
 	bInvite     *sip.Message
 	pairs       []*pair
 	cancel      bool         // the A leg cancelled
@@ -357,6 +360,7 @@ type Call struct {
 	pendings    map[*pending]struct{} // requests inside a dialog being relayed
 	ackedA      bool
 	ended       bool
+	why         string               // why it was released, while its INVITE is still open
 	sub         bool                 // made by SUBSCRIBE or REFER: ends with its subscriptions (subscribe.go)
 	usages      map[string]time.Time // subscriptions of a sub call by eventKey, and when each expires
 	expT        *time.Timer
@@ -386,7 +390,8 @@ func (c *Call) Info() Info {
 }
 
 // Release ends the call from here: BYE on both legs once answered, a
-// CANCEL and 487 before (RFC 3261 §15). The role's Ended follows.
+// CANCEL and 480 before (RFC 3261 §15). The role's Ended follows, before the
+// answer only once the B leg's INVITE is over.
 func (c *Call) Release(why string) { c.post(func() { c.release(why) }) }
 
 func (e *Engine) newCall(s *Side, tx *txn.Server, d Decision) *Call {
@@ -440,8 +445,14 @@ func (c *Call) end(why string) {
 		return
 	}
 	c.ended = true
+	if c.why != "" {
+		why = c.why
+	}
 	if c.waitT != nil {
 		c.waitT.Stop()
+	}
+	if c.cancelT != nil {
+		c.cancelT.Stop()
 	}
 	if c.expT != nil {
 		c.expT.Stop()
