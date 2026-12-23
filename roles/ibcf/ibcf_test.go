@@ -673,7 +673,9 @@ func FuzzScreen(f *testing.F) {
 		}
 		screenOut(m.Clone())
 		screenIn(m.Clone(), false)
-		screenIn(m.Clone(), true)
+		c := m.Clone()
+		screenIn(c, true)
+		fromAsIdentity(c, 11)
 		if m.IsRequest() {
 			_ = telToSIP(m.RequestURI, "sip:[2001:db8::1]:5070")
 		}

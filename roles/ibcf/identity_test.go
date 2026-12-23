@@ -91,43 +91,145 @@ func TestOneIdentity(t *testing.T) {
 	}
 }
 
-func TestAcceptIdentityRefused(t *testing.T) {
-	if s := accepting(); s.Validate() != nil {
-		t.Error(s.Validate())
-	}
-	for name, change := range map[string]func(*Peer){
-		"trusted":   func(p *Peer) { p.Trusted = true },
-		"subscribe": func(p *Peer) { p.Subscribe = true },
+func TestIdentitySettingsRefused(t *testing.T) {
+	for setting, on := range map[string]func(*Peer){
+		"accept_identity":  func(p *Peer) { p.AcceptIdentity = true },
+		"from_as_identity": func(p *Peer) { p.FromAsIdentity = true },
 	} {
-		s := accepting()
-		change(&s.Peers[0])
-		if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "accept_identity") {
-			t.Errorf("%s: %v", name, err)
+		for name, change := range map[string]func(*Peer){
+			"alone":     nil,
+			"trusted":   func(p *Peer) { p.Trusted = true },
+			"subscribe": func(p *Peer) { p.Subscribe = true },
+		} {
+			s := settings()
+			on(&s.Peers[0])
+			if change == nil {
+				if err := s.Validate(); err != nil {
+					t.Errorf("%s alone: %v", setting, err)
+				}
+				continue
+			}
+			change(&s.Peers[0])
+			if err := s.Validate(); err == nil || !strings.Contains(err.Error(), setting) {
+				t.Errorf("%s with %s: %v", setting, name, err)
+			}
 		}
 	}
 }
 
-// The setting is read from the file, and off when left out.
-func TestAcceptIdentityConfig(t *testing.T) {
+// from_as_identity through the IBCF: a call from the peer, alone and with
+// accept_identity, and nothing in the answer to a call to it.
+func TestFromAsIdentity(t *testing.T) {
+	const from = `"Jane Doe" <sip:15557654321@10.0.0.20;user=phone>`
+	const copied = `"Jane Doe" <sip:+15557654321@10.0.0.20;user=phone>`
+	for _, c := range []struct {
+		name           string
+		copy, accept   bool
+		asserted, want string
+	}{
+		{"off", false, false, "", ""},
+		{"on", true, false, "", copied},
+		{"on, asserted one not accepted", true, false, labPhone, copied},
+		{"both, asserted one present", true, true, labPhone, labPhone},
+		{"both, only From", true, true, "", copied},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				set := settings()
+				set.Peers[0].FromAsIdentity, set.Peers[0].AcceptIdentity, set.Peers[0].AddPlus = c.copy, c.accept, 11
+				r := newRig(t, set)
+				defer r.e.Close()
+				extra := "Privacy: id\n"
+				if c.asserted != "" {
+					extra += "P-Asserted-Identity: " + c.asserted + "\n"
+				}
+				msg := request("INVITE", "sip:+15550001@10.0.0.2", "10.0.0.20:5060", extra, sdpOut)
+				send(r.carrier, outAddr, strings.Replace(msg, "From: <sip:+15550001@ims.example>", "From: "+from, 1))
+				inv := r.icscf1.expect("INVITE")
+				if ids, _ := inv.List("P-Asserted-Identity"); strings.Join(ids, ", ") != c.want {
+					t.Errorf("P-Asserted-Identity %q, want %q", ids, c.want)
+				}
+				if inv.Get("Privacy") != "id" || !strings.HasPrefix(inv.Get("From"), from+";tag=") {
+					t.Errorf("Privacy %q, From %s", inv.Get("Privacy"), inv.Get("From"))
+				}
+			})
+		})
+	}
+	synctest.Test(t, func(t *testing.T) {
+		set := settings()
+		set.Peers[0].FromAsIdentity = true
+		r := newRig(t, set)
+		defer r.e.Close()
+		send(r.bgcf, inAddr, request("INVITE", "tel:+15551234", "10.0.0.30:5060",
+			"Route: <sip:ibcf.ims.example;lr>, <sip:10.0.0.20:5060;transport=tcp;lr>\nPrivacy: id\n"+insideHeaders, sdpIn))
+		inv := r.carrier.expect("INVITE")
+		leaks(t, inv, "P-Asserted-Identity") // toward the peer: "id" is carried out
+		r.carrier.reply(outAddr, inv, 200, "", sdpOut)
+		leaks(t, r.bgcf.expect("200 INVITE"), "P-Asserted-Identity")
+	})
+}
+
+// Which From is copied, and into which messages.
+func TestFromAsIdentityCases(t *testing.T) {
+	for _, c := range []struct{ from, want string }{
+		{`"Jane" <sip:+1-555-765-4321@h:5070>;tag=1`, `"Jane" <sip:+15557654321@h:5070>`},
+		{`sip:+15557654321@h;tag=1`, `<sip:+15557654321@h>`},
+		{`<tel:+15557654321>;tag=1`, `<tel:+15557654321>`},
+		{`<sip:+15557654321;x=y:pw@h>;tag=1`, `<sip:+15557654321@h>`},
+		{`<sip:15557654321@h>;tag=1`, `<sip:+15557654321@h>`}, // add_plus_digits
+		{`<sip:5557654321@h>;tag=1`, ""},                      // 10 digits: not a global number
+		{`"Jane" <sip:1001@h>;tag=1`, ""},
+		{`"Jane" <sip:jane@h>;tag=1`, ""},
+		{`<sip:h>;tag=1`, ""},
+		{`<tel:15557654321;phone-context=+1>;tag=1`, ""},
+		{`"Anonymous" <sip:anonymous@anonymous.invalid>;tag=1`, ""}, // TS 23.003 §13.6
+		{`<sip:unavailable@unknown.invalid>;tag=1`, ""},             // §13.7
+		{`Anonymous <sip:+15557654321@h>;tag=1`, ""},
+	} {
+		m := &sip.Message{Method: "INVITE", RequestURI: "tel:+15550001"}
+		m.Add("From", c.from)
+		m.Add("To", "<tel:+15550001>")
+		inDialog, ack, response := m.Clone(), m.Clone(), m.Clone()
+		inDialog.Set("To", "<tel:+15550001>;tag=2")
+		ack.Method = "ACK"
+		response.Method, response.RequestURI, response.StatusCode = "", "", 200
+		for _, x := range []*sip.Message{inDialog, ack, response} {
+			if fromAsIdentity(x, 11); x.Count("P-Asserted-Identity") != 0 {
+				t.Errorf("%s: copied into %s", c.from, x.Bytes())
+			}
+		}
+		if fromAsIdentity(m, 11); m.Get("P-Asserted-Identity") != c.want {
+			t.Errorf("%s: %q, want %q", c.from, m.Get("P-Asserted-Identity"), c.want)
+		}
+	}
+}
+
+// The settings are read from the file, and off when left out.
+func TestIdentityConfig(t *testing.T) {
 	b, err := os.ReadFile("../../config/ibcf.example.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	const line = "    accept_identity: false\n"
-	if strings.Count(string(b), line) != 1 {
-		t.Fatal("the example has no accept_identity line")
-	}
-	for with, want := range map[string]bool{"": false, line: false, "    accept_identity: true\n": true} {
-		p := filepath.Join(t.TempDir(), "ibcf.yaml")
-		if err := os.WriteFile(p, []byte(strings.Replace(string(b), line, with, 1)), 0o600); err != nil {
-			t.Fatal(err)
+	for name, get := range map[string]func(Peer) bool{
+		"accept_identity":  func(p Peer) bool { return p.AcceptIdentity },
+		"from_as_identity": func(p Peer) bool { return p.FromAsIdentity },
+	} {
+		line := "    " + name + ": false\n"
+		if strings.Count(string(b), line) != 1 {
+			t.Fatalf("the example has no %s line", name)
 		}
-		var c Config
-		if err := config.Load(p, &c); err != nil {
-			t.Fatal(err)
-		}
-		if s, err := c.Settings(); err != nil || s.Peers[0].AcceptIdentity != want {
-			t.Errorf("%q: %v, %v", with, s.Peers[0].AcceptIdentity, err)
+		for with, want := range map[string]bool{"": false, line: false, "    " + name + ": true\n": true} {
+			p := filepath.Join(t.TempDir(), "ibcf.yaml")
+			if err := os.WriteFile(p, []byte(strings.Replace(string(b), line, with, 1)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var c Config
+			if err := config.Load(p, &c); err != nil {
+				t.Fatal(err)
+			}
+			if s, err := c.Settings(); err != nil || get(s.Peers[0]) != want {
+				t.Errorf("%q: %v, %v", with, s.Peers[0], err)
+			}
 		}
 	}
 }

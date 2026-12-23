@@ -66,6 +66,7 @@ type PeerConfig struct {
 	Refer     *bool    `yaml:"refer"`
 	Subscribe *bool    `yaml:"subscribe"`
 	Identity  *bool    `yaml:"accept_identity"`
+	FromAsID  *bool    `yaml:"from_as_identity"`
 	AddPlus   int      `yaml:"add_plus_digits"`
 	Auth      *struct {
 		User     string `yaml:"user"`
@@ -135,6 +136,7 @@ func (c *Config) Settings() (Settings, error) {
 		peer.Refer = p.Refer != nil && *p.Refer
 		peer.Subscribe = p.Subscribe != nil && *p.Subscribe
 		peer.AcceptIdentity = p.Identity != nil && *p.Identity // off unless set (operator decision 2026-12-23)
+		peer.FromAsIdentity = p.FromAsID != nil && *p.FromAsID // the same
 		peer.AddPlus = p.AddPlus
 		peer.Register = *p.Register
 		if peer.Register != (p.Registration != nil) {
@@ -262,7 +264,13 @@ type Peer struct {
 	// header fields "need not have the same boundaries". For a peer whose
 	// identities the operator relies on (operator decision 2026-12-23).
 	AcceptIdentity bool
-	// AddPlus: from an untrusted peer, a Request-URI number of exactly this
+	// FromAsIdentity: a new request from an untrusted peer that is left
+	// without P-Asserted-Identity gets one made of From (fromAsIdentity).
+	// The same local policy, for a peer that sends the caller only in From
+	// (operator decision 2026-12-23).
+	FromAsIdentity bool
+	// AddPlus: from an untrusted peer, a Request-URI number (and with
+	// FromAsIdentity a From number) of exactly this
 	// many digits without "+" is taken as a global number (entryURI); 0
 	// for none.
 	AddPlus int
@@ -346,6 +354,8 @@ func (s Settings) Validate() error {
 		bad(p.AddPlus < 0 || p.AddPlus > 15, where+": add_plus_digits must be 0 to 15")
 		bad(p.AddPlus != 0 && p.Trusted, where+": add_plus_digits is for an untrusted peer")
 		bad(p.AcceptIdentity && p.Trusted, where+": accept_identity is for an untrusted peer: a trusted one's identities are kept")
+		bad(p.FromAsIdentity && p.Trusted, where+": from_as_identity is for an untrusted peer")
+		bad(p.FromAsIdentity && p.Subscribe, where+": from_as_identity cannot go with subscribe: true, as accept_identity")
 		// TS 24.229 §5.4.2.1.1 1) — the S-CSCF gives a user's registration
 		// state to whom P-Asserted-Identity names as that user.
 		bad(p.AcceptIdentity && p.Subscribe, where+": accept_identity cannot go with subscribe: true: the peer could read a user's registration state by claiming their number")
