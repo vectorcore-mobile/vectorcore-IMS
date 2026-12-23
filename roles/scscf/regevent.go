@@ -48,6 +48,8 @@ type watch struct {
 	expires time.Time
 	timer   *time.Timer
 	done    bool
+	// sent is closed when the last NOTIFY made has been sent (sendNotify).
+	sent chan struct{}
 }
 
 // change is what an event did to one registration, for the next NOTIFY:
@@ -453,7 +455,7 @@ func (sub *subscriber) active() bool {
 
 // notifyFor builds the next NOTIFY of a subscription (§5.4.2.1.2 1) to 5)).
 // state is the Subscription-State; "" is active with the time left. Caller
-// holds sub.mu.
+// holds sub.mu and must pass the result to sendNotify: the next one waits for it.
 func (s *SCSCF) notifyFor(w *watch, changes []change, state string) *notifyReq {
 	w.localSeq++
 	if state == "" {
@@ -490,7 +492,9 @@ func (s *SCSCF) notifyFor(w *watch, changes []change, state string) *notifyReq {
 	m.Body = s.reginfo(w.sub, changes, w.version)
 	w.version++
 	m.Add("Content-Length", "0") // set from the body when sent
-	return &notifyReq{w: w, m: m, next: w.nextHop()}
+	q := &notifyReq{w: w, m: m, next: w.nextHop(), after: w.sent, sent: make(chan struct{})}
+	w.sent = q.sent
+	return q
 }
 
 // remoteURI is the subscriber's URI: the From of its SUBSCRIBE is the To of
@@ -513,14 +517,24 @@ type notifyReq struct {
 	w    *watch
 	m    *sip.Message
 	next string
+	// after is closed when the NOTIFY before on this subscription has been
+	// sent, nil for the first; sent when this one has.
+	after, sent chan struct{}
 }
 
-// sendNotify sends a NOTIFY. It must run without the subscriber locked: a
-// failure is handled at once, and that takes the lock.
+// sendNotify sends a NOTIFY, after the one made before it on the same
+// subscription: RFC 3261 §12.2.2 — one with a lower CSeq that comes later
+// "MUST be rejected with a 500". It does not wait for the answer. It must run
+// without the subscriber locked: a failure is handled at once, and that takes
+// the lock.
 func (s *SCSCF) sendNotify(q *notifyReq) {
 	if q == nil {
 		return
 	}
+	if q.after != nil {
+		<-q.after
+	}
+	defer close(q.sent)
 	s.Notifies.Add(1)
 	u, err := sip.ParseURI(q.next)
 	var dests []transport.Dest

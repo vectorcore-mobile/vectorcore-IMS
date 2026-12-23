@@ -276,3 +276,29 @@ func TestRegEventLifetime(t *testing.T) {
 		}
 	})
 }
+
+// RFC 3261 §12.2.2 — the NOTIFYs of a subscription go out in CSeq order, also
+// when the later one is ready first, and without waiting for an answer.
+func TestNotifyOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.registeredWatched()
+		r.requests()
+		var w *watch
+		for _, x := range r.s.watches {
+			w = x
+		}
+		w.sub.mu.Lock()
+		first, second := r.s.notifyFor(w, nil, ""), r.s.notifyFor(w, nil, "")
+		w.sub.mu.Unlock()
+		go r.s.sendNotify(second)
+		if got := r.requests(); len(got) != 0 {
+			t.Fatalf("%s sent before the one before it", got[0].m.Get("CSeq"))
+		}
+		go r.s.sendNotify(first)
+		got := r.requests()
+		if len(got) != 2 || got[0].m.Get("CSeq") != first.m.Get("CSeq") || got[1].m.Get("CSeq") != second.m.Get("CSeq") {
+			t.Fatalf("%d NOTIFYs, want the two in order", len(got))
+		}
+	})
+}
