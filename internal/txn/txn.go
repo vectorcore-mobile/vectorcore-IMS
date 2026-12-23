@@ -72,6 +72,8 @@ type Layer struct {
 	// Dropped counts messages discarded by this layer.
 	Dropped atomic.Uint64
 
+	arrivals atomic.Uint64
+
 	cfg  Config
 	tr   Sender
 	core Core

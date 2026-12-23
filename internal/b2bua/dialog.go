@@ -223,12 +223,16 @@ func (c *Call) inDialog(s *Side, tx *txn.Server) {
 		tx.Reply(400)
 		return
 	}
-	// RFC 3261 §12.2.2 — a CSeq lower than the last one is out of order.
-	if from.remoteSeq != 0 && n <= from.remoteSeq {
+	// RFC 3261 §12.2.2 — a CSeq lower than the last one is out of order: only
+	// when the request also came later. Requests reach us on goroutines of
+	// their own, where their order can be lost.
+	switch {
+	case from.remoteSeq == 0 || n > from.remoteSeq:
+		from.remoteSeq, from.remoteAt = n, tx.Arrival
+	case n == from.remoteSeq || tx.Arrival > from.remoteAt:
 		tx.Reply(500)
 		return
 	}
-	from.remoteSeq = n
 	switch m.Method {
 	case "BYE":
 		c.bye(tx, from, p, to)
@@ -389,6 +393,16 @@ func (c *Call) cancelPending(pd *pending) {
 	cancel := txn.CancelFor(pd.client.Request())
 	_, _ = pd.to.Side.Layer.Send(cancel, pd.client.Dest(), pd.to.Side.Timers, txn.Callbacks{
 		Response: func(*sip.Message) {}, Failed: func(error) {}})
+	// §9.1 — no final response 64*T1 later: given up. The dialog stays.
+	c.after(64*pd.to.Side.Timers.T1, func() {
+		if _, open := c.pendings[pd]; open {
+			pd.client.Destroy()
+			pd.answerd = true
+			delete(c.pendings, pd)
+			c.inviting[pd.pair] = false
+			pd.tx.Reply(487)
+		}
+	})
 }
 
 // cancelledReinvite: CANCEL for a re-INVITE we relayed. The re-INVITE gets
