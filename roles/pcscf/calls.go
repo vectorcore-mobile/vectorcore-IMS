@@ -69,11 +69,9 @@ func called(m *sip.Message) *callInfo {
 // (RFC 3325 §9.1), and neither it nor From when privacy is asked for (RFC 3323 §4.2).
 func caller(m *sip.Message) *callInfo {
 	c := &callInfo{started: time.Now()}
-	for _, v := range strings.FieldsFunc(m.Get("Privacy"), func(r rune) bool { return r == ';' || r == ',' }) {
-		if v = strings.ToLower(strings.TrimSpace(v)); v == "id" || v == "user" || v == "header" {
-			c.withheld = true
-			return c
-		}
+	if privacy(m, "id", "user", "header") {
+		c.withheld = true
+		return c
 	}
 	list, _ := m.List("P-Asserted-Identity")
 	for _, v := range append(list, m.Get("From")) {
