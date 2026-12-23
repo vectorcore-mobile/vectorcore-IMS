@@ -65,6 +65,7 @@ type PeerConfig struct {
 	TelToSIP  *bool    `yaml:"tel_to_sip"`
 	Refer     *bool    `yaml:"refer"`
 	Subscribe *bool    `yaml:"subscribe"`
+	Identity  *bool    `yaml:"accept_identity"`
 	AddPlus   int      `yaml:"add_plus_digits"`
 	Auth      *struct {
 		User     string `yaml:"user"`
@@ -133,6 +134,7 @@ func (c *Config) Settings() (Settings, error) {
 		// Off unless set (operator decision 2026-12-13).
 		peer.Refer = p.Refer != nil && *p.Refer
 		peer.Subscribe = p.Subscribe != nil && *p.Subscribe
+		peer.AcceptIdentity = p.Identity != nil && *p.Identity // off unless set (operator decision 2026-12-23)
 		peer.AddPlus = p.AddPlus
 		peer.Register = *p.Register
 		if peer.Register != (p.Registration != nil) {
@@ -253,6 +255,13 @@ type Peer struct {
 	// they get 403 (§5.10.1, local policy; operator decision 2026-12-13:
 	// off unless set). NOTIFY follows the subscription it belongs to.
 	Refer, Subscribe bool
+	// AcceptIdentity: P-Asserted-Identity from an untrusted peer is kept
+	// (screenIn). Local policy: TS 24.229 §5.10.6.2 — "The IBCF may add, or
+	// omit any P-Asserted-Identity header fields prior to forwarding SIP
+	// messages according to local policy"; §4.4.1 — the trust domains of the
+	// header fields "need not have the same boundaries". For a peer whose
+	// identities the operator relies on (operator decision 2026-12-23).
+	AcceptIdentity bool
 	// AddPlus: from an untrusted peer, a Request-URI number of exactly this
 	// many digits without "+" is taken as a global number (entryURI); 0
 	// for none.
@@ -336,6 +345,10 @@ func (s Settings) Validate() error {
 		// ITU-T E.164 §6 — at most 15 digits.
 		bad(p.AddPlus < 0 || p.AddPlus > 15, where+": add_plus_digits must be 0 to 15")
 		bad(p.AddPlus != 0 && p.Trusted, where+": add_plus_digits is for an untrusted peer")
+		bad(p.AcceptIdentity && p.Trusted, where+": accept_identity is for an untrusted peer: a trusted one's identities are kept")
+		// TS 24.229 §5.4.2.1.1 1) — the S-CSCF gives a user's registration
+		// state to whom P-Asserted-Identity names as that user.
+		bad(p.AcceptIdentity && p.Subscribe, where+": accept_identity cannot go with subscribe: true: the peer could read a user's registration state by claiming their number")
 		bad(p.Register != (p.Registration != nil), where+": registration is required with register: true, and only then")
 		if r := p.Registration; r != nil {
 			bad(p.Trusted, where+": register is for a peer outside the IM CN subsystem: not with trusted: true (TS 24.229 §5.10.5)")

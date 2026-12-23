@@ -385,7 +385,7 @@ func screen(p *Peer, out *sip.Message, toPeer bool) {
 		if toPeer {
 			screenOut(out)
 		} else {
-			screenIn(out)
+			screenIn(out, p.AcceptIdentity)
 		}
 	} else if !toPeer && !out.IsRequest() {
 		out.Del("P-Charging-Function-Addresses") // §5.10.3.2, response to an initial request
