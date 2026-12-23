@@ -790,7 +790,11 @@ func (p *PCSCF) startDialog(d *dialog, dec *proxy.Decision, routes func(*sip.Mes
 
 // subscribed keeps a subscription as long as the 2xx to SUBSCRIBE says.
 // RFC 6665 §4.1.2.4 — the last NOTIFY may come up to 64*T1 later (timer N).
+// §4.5.2 — a subscription inside a call expires on its own, without the call.
 func (p *PCSCF) subscribed(d *dialog, r *sip.Message) {
+	if d.call != nil {
+		return
+	}
 	_, method, err := r.CSeq()
 	if err != nil || method != "SUBSCRIBE" || r.StatusCode < 200 || r.StatusCode >= 300 {
 		return
@@ -876,8 +880,15 @@ func (p *PCSCF) subsequentFromUE(m *sip.Message, token string, reg *registration
 // after returns what to do when an in-dialog request has finished.
 func (p *PCSCF) after(m *sip.Message, d *dialog, far string) func() {
 	over := m.Method == "BYE" ||
-		// RFC 6665 §4.1.3 — the subscription is over.
-		m.Method == "NOTIFY" && strings.HasPrefix(strings.ToLower(m.Get("Subscription-State")), "terminated")
+		// RFC 6665 §4.4.1 — the last NOTIFY of a subscription ends its dialog,
+		// except when the dialog is shared (§4.5.2). A REFER in a call makes
+		// such a subscription (RFC 3515 §2.4.6, §2.4.7): the call goes on.
+		// OPEN: RFC 6665 §4.5.2 — a dialog lasts until every usage in it is
+		// over. Usages are not counted: a BYE ends a call's dialog although a
+		// subscription in it may still be open (its last NOTIFY then gets 481),
+		// and in a dialog made by SUBSCRIBE or REFER the first subscription to
+		// end ends it. Does any phone need more?
+		d.call == nil && m.Method == "NOTIFY" && strings.HasPrefix(strings.ToLower(m.Get("Subscription-State")), "terminated")
 	if !over {
 		return nil
 	}
