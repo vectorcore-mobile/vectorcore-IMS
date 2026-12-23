@@ -23,6 +23,7 @@
 | TS 29.513 | V17.14.0 (added 2026-12-07, N5) |
 | TS 29.571 | V17.13.0 (added 2026-12-07, N5 data types) |
 | TS 23.271 | V17.0.0 (added 2026-12-12, LRF: location QoS) |
+| TS 24.607 | V17.0.0 (added 2026-12-23, P-CSCF: withheld caller identity) |
 
 Implemented for Rx: TS 29.214 §4.4.1, §4.4.2, §4.4.4, §4.4.5, §4.4.6.1, §4.4.6.2, §4.4.6.3, §5.3, §5.5, §5.6 and Annex A.1, A.2.0, A.3, A.4 (TS 29.213 §B.1);
 TS 29.213 §6.2 (UDP media); TS 24.229 §5.2.7.2, §5.2.8.1 (release by the P-CSCF).

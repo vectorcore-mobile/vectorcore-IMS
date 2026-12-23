@@ -1,6 +1,7 @@
 package pcscf
 
 import (
+	"slices"
 	"strings"
 
 	"vectorcore-ims/internal/sip"
@@ -54,6 +55,36 @@ func toUE(m *sip.Message) {
 	m.Del("P-Charging-Vector")
 	m.Del("P-Media-Authorization")
 	m.Del("P-Asserted-Service") // §4.4.5, RFC 6050 §5.1.2 — never sent outside the trust domain
+	// TS 24.229 §4.4.2, RFC 3325 §7 — with Privacy "id" every P-Asserted-Identity
+	// value is removed for the phone, which is outside the trust domain, display
+	// name included (TS 23.228 §5.11.4.2 step 8). "id" itself stays in Privacy:
+	// the phone tells a withheld identity by it (TS 24.607 §4.5.2.12).
+	// TS 24.607 §4.5.2.9 — "header" asks for the same. The AS should have made it
+	// "id"; there may be no AS that does.
+	// No Privacy, or "none": the identity is sent (RFC 3325 §7).
+	// "user" alone is about what the user's own phone wrote, such as From
+	// (TS 24.607 §4.5.2.9); who wants "id" too must say so (RFC 3325 §9.3).
+	//
+	// OPEN: §4.4.4, RFC 7044 §10.1.2 — History-Info entries with Privacy
+	// "history" should be checked here too. Not done yet.
+	if privacy(m, "id", "header") {
+		m.Del("P-Asserted-Identity")
+	}
+}
+
+// privacy reports whether Privacy asks for one of the kinds (RFC 3323 §4.2).
+func privacy(m *sip.Message, kinds ...string) bool {
+	for _, h := range m.Headers {
+		if !strings.EqualFold(h.Name, "Privacy") {
+			continue
+		}
+		for _, v := range strings.FieldsFunc(h.Value, func(r rune) bool { return r == ';' || r == ',' }) {
+			if slices.Contains(kinds, strings.ToLower(strings.TrimSpace(v))) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func hasParam(v, name string) bool {
