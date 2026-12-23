@@ -92,6 +92,13 @@ peers:
     # A Refer-To crosses as sent; only the call IDs of a Replaces in it are translated.
     refer: false
     subscribe: false
+    # true: the caller's number and name in this peer's P-Asserted-Identity are kept; the
+    # rest is still removed. Only for a peer you rely on: it can show any number. Off when
+    # left out; not with trusted: true or subscribe: true.
+    accept_identity: false
+    # true: a call left without P-Asserted-Identity gets a copy of From, when that has a
+    # number with "+" or of add_plus_digits digits. The same limits apply.
+    from_as_identity: false
     # Answers the peer's digest challenges (401/407). Leave out when it trusts our address.
     # auth: {user: "trunk-user", password: "CHANGE-ME"}
     remove_headers: []  # more header fields removed both ways, e.g. [User-Agent, Server]

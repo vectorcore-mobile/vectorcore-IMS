@@ -795,6 +795,18 @@ ROLE_NOTES = {
         "P-Charging-Function-Addresses, P-Access-Network-Info, P-Served-User and the other trust-domain header fields of "
         "§4.4 are removed both ways; History-Info too toward the peer. Privacy: id, user and header requests are "
         "carried out toward an untrusted peer (RFC 3323). `remove_headers` removes more, both ways.",
+        "`accept_identity: true` keeps the P-Asserted-Identity an untrusted peer sends, number and name, at most one SIP and "
+        "one tel URI; the rest is still removed (TS 24.229 §5.10.6.2, local policy). Phones may show a caller's name only "
+        "from there, not from From. The peer can then show any number as the caller, so set it only for a peer you rely "
+        "on, such as your own PBX. A caller's Privacy `id` is kept, and the P-CSCF withholds the identity from the phone. "
+        "Off when left out; refused with `trusted: true` (not needed) and with `subscribe: true` (the peer could read a "
+        "user's registration state by claiming their number).",
+        "`from_as_identity: true` is for a peer that sends the caller only in From: a new request that has no "
+        "P-Asserted-Identity after the screening gets a copy of From, number and name (TS 24.229 §5.10.6.2, local policy). "
+        "One the peer sent is used instead when `accept_identity` is on too; with both on, From only fills the gap. Only a "
+        "number with + is copied, or one of exactly `add_plus_digits` digits, which gets the +; an anonymous or "
+        "unavailable caller is not. From can hold anything, so set it only for a peer that checks it. Off when left out; "
+        "refused with `trusted: true` and `subscribe: true`.",
         "With `rtpengine.enabled` every call's media goes through rtpengine (the TrGW). A peer's `codecs` are added to "
         "offers sent to it, `rtpengine.codecs` to offers sent inside; a call is transcoded only when the answer has none "
         "of the codecs first offered (§6.7.1.3, annex T.2).",

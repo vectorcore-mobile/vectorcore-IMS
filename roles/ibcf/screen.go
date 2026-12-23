@@ -64,16 +64,100 @@ func screenOut(m *sip.Message) {
 	uriParams(m)
 }
 
-// screenIn changes a message received from an untrusted peer.
-func screenIn(m *sip.Message) {
+// screenIn changes a message received from an untrusted peer. identity: its
+// asserted identity is accepted (Peer.AcceptIdentity).
+func screenIn(m *sip.Message, identity bool) {
 	for _, h := range boundary {
 		m.Del(h)
 	}
 	// RFC 3325 §5 — an asserted identity from an element not trusted is
-	// replaced or removed (§4.4.2).
-	m.Del("P-Asserted-Identity")
+	// replaced or removed (§4.4.2), unless the operator trusts it for this.
+	if identity {
+		oneIdentity(m)
+	} else {
+		m.Del("P-Asserted-Identity")
+	}
 	m.Del("P-Preferred-Identity") // RFC 3325 §6 hint for an authenticating proxy: none here
 	uriParams(m)
+}
+
+// oneIdentity leaves in P-Asserted-Identity the first SIP or SIPS URI and the
+// first tel URI: RFC 3325 §9.1 allows one value, or two of which one is each.
+// Display names stay. Privacy is not touched: "id" goes with the identity, and
+// the P-CSCF withholds it from the phone (§4.4.2).
+func oneIdentity(m *sip.Message) {
+	list, err := m.List("P-Asserted-Identity")
+	if err != nil {
+		m.Del("P-Asserted-Identity")
+		return
+	}
+	var keep []string
+	hasSIP, hasTel := false, false
+	for _, v := range list {
+		n, err := sip.ParseNameAddr(v)
+		if err != nil {
+			continue
+		}
+		scheme, _, _ := strings.Cut(n.URI, ":")
+		switch strings.ToLower(scheme) {
+		case "sip", "sips":
+			if !hasSIP {
+				hasSIP, keep = true, append(keep, v)
+			}
+		case "tel":
+			if !hasTel {
+				hasTel, keep = true, append(keep, v)
+			}
+		}
+	}
+	if len(keep) == 0 {
+		m.Del("P-Asserted-Identity")
+		return
+	}
+	m.SetList("P-Asserted-Identity", keep)
+}
+
+// fromAsIdentity copies From, name and number, to P-Asserted-Identity in a new
+// request from a peer that has none (Peer.FromAsIdentity). Local policy: TS
+// 24.229 §5.10.6.2 lets the IBCF add the header field; RFC 3325 §5 — one a
+// proxy adds holds at most one SIP or SIPS URI and one tel URI.
+//
+// Only a global number is copied: From is also where a peer says that there is
+// no identity to show (TS 23.003 §13.6 anonymous.invalid, §13.7
+// unknown.invalid). Privacy is not touched, as in oneIdentity.
+//
+// Not in a response, where From is our user, nor inside a dialog, where it
+// may be the called party's side as we named it.
+func fromAsIdentity(m *sip.Message, addPlus int) {
+	if !m.IsRequest() || m.Method == "ACK" || m.Method == "CANCEL" || m.Count("P-Asserted-Identity") > 0 {
+		return
+	}
+	if to, err := sip.ParseNameAddr(m.Get("To")); err != nil || to.Tag() != "" {
+		return
+	}
+	from, err := sip.ParseNameAddr(m.Get("From"))
+	if err != nil || strings.EqualFold(strings.Trim(from.Display, `" `), "anonymous") { // RFC 3323 §4.1.1.3
+		return
+	}
+	scheme, rest, _ := strings.Cut(from.URI, ":")
+	scheme = strings.ToLower(scheme)
+	user, host, hasHost := strings.Cut(rest, "@")
+	if hasHost != (scheme == "sip" || scheme == "sips") || !hasHost && scheme != "tel" {
+		return
+	}
+	number, params, _ := strings.Cut(user, ";")
+	if strings.Contains(strings.ToLower(params), "phone-context") {
+		return // RFC 3966 §5.1.5 — a local number
+	}
+	n := globalNumber(number, addPlus)
+	if n == "" {
+		return
+	}
+	id := sip.NameAddr{Display: from.Display, URI: scheme + ":" + n}
+	if hasHost {
+		id.URI += "@" + host
+	}
+	m.Add("P-Asserted-Identity", id.String())
 }
 
 // privacy is §5.10.8 for what the B2BUA does not already do: "header"

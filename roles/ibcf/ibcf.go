@@ -385,7 +385,10 @@ func screen(p *Peer, out *sip.Message, toPeer bool) {
 		if toPeer {
 			screenOut(out)
 		} else {
-			screenIn(out)
+			screenIn(out, p.AcceptIdentity)
+			if p.FromAsIdentity {
+				fromAsIdentity(out, p.AddPlus)
+			}
 		}
 	} else if !toPeer && !out.IsRequest() {
 		out.Del("P-Charging-Function-Addresses") // §5.10.3.2, response to an initial request
@@ -644,21 +647,29 @@ func (x *IBCF) entryURI(set *Settings, p *Peer, ruri string) (string, string) {
 	if err != nil || !u.IsSIP() || !u.HasUser || !x.hostIsUs(set, u) {
 		return "", ""
 	}
+	if n := globalNumber(u.User, p.AddPlus); n != "" {
+		return "tel:" + n, ""
+	}
+	return "", "Request-URI at our address is not a global number"
+}
+
+// globalNumber returns v as "+" and digits (RFC 3966 §5.1.4), "" if it is no
+// global number. Without "+" it is one only with exactly addPlus digits.
+func globalNumber(v string, addPlus int) string {
 	n := strings.Map(func(r rune) rune {
 		if strings.ContainsRune("-.()", r) {
 			return -1
 		}
 		return r
-	}, u.User)
+	}, v)
 	digits := strings.TrimPrefix(n, "+")
-	ok := digits != "" && len(digits) <= 15 && strings.Trim(digits, "0123456789") == ""
-	switch {
-	case ok && n != digits:
-		return "tel:" + n, ""
-	case ok && p.AddPlus != 0 && len(digits) == p.AddPlus:
-		return "tel:+" + digits, ""
+	if digits == "" || len(digits) > 15 || strings.Trim(digits, "0123456789") != "" {
+		return ""
 	}
-	return "", "Request-URI at our address is not a global number"
+	if n != digits || addPlus != 0 && len(digits) == addPlus {
+		return "+" + digits
+	}
+	return ""
 }
 
 // telToSIP turns tel:+15551234;x=y into sip:+15551234;x=y@host;user=phone
