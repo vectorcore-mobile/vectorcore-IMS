@@ -238,6 +238,20 @@ func (s *SCSCF) inDialog(m *sip.Message, legs []string) (reject int, onResponse 
 	}
 	method := m.Method
 	return 0, func(r *sip.Message, local bool) {
+		// RFC 3261 §15.1.1 — on 481, 408 or no response to its BYE the sender
+		// "MUST consider the session and the dialog terminated", so no other
+		// request follows. local: the 408 made here when nothing answered
+		// (§16.6 item 7); it is not sent on (RFC 4320 §4.2).
+		// TS 24.229 §5.4.5.2 asks for the deletion on a 2xx only and does not
+		// speak of these answers.
+		// OPEN: the 500 made here for a transport error (RFC 3261 §16.9) or a
+		// 503 leaves the dialog: §15.1.1 names neither. Is the session over?
+		if method == "BYE" && (r.StatusCode == 481 || r.StatusCode == 408) {
+			for _, h := range hits {
+				s.dialogGone(h.d, "BYE answered "+strconv.Itoa(r.StatusCode))
+			}
+			return
+		}
 		if local || r.StatusCode < 200 || r.StatusCode >= 300 {
 			return
 		}

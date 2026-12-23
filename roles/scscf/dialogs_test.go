@@ -6,6 +6,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"vectorcore-ims/internal/sip"
 )
 
 // callerSide is the next hop towards the caller: an entity that
@@ -92,27 +94,73 @@ func TestReleaseOnDeregistration(t *testing.T) {
 	})
 }
 
-// §5.4.5.2 — a BYE through us ends the dialog; nothing is released later.
+// callerBye is the caller's BYE in the call of established.
+func (r *rig) callerBye() *sip.Message {
+	bye := r.invite("sip:198.51.100.77:5060", "<sip:scscf.ims.example.net:6060;lr;leg=term>, <sip:term@pcscf.ims.example.net;lr>", "")
+	bye.Method = "BYE"
+	bye.Set("CSeq", "2 BYE")
+	id, from := r.lastCallID()
+	bye.Set("Call-ID", id)
+	bye.Set("From", from)
+	bye.Set("To", "<sip:+15550100@ims.example.net>;tag=as")
+	return bye
+}
+
+// §5.4.5.2 — a BYE through us ends the dialog on a 2xx. RFC 3261 §15.1.1 —
+// also on 481, 408 or no answer. Other failures leave it: after a 401 or 407
+// the BYE comes again.
 func TestDialogEndsByBYE(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r := newRig(t)
-		r.established("")
-		bye := r.invite("sip:198.51.100.77:5060", "<sip:scscf.ims.example.net:6060;lr;leg=term>, <sip:term@pcscf.ims.example.net;lr>", "")
-		bye.Method = "BYE"
-		bye.Set("CSeq", "2 BYE")
-		id, from := r.lastCallID()
-		bye.Set("Call-ID", id)
-		bye.Set("From", from)
-		bye.Set("To", "<sip:+15550100@ims.example.net>;tag=as")
-		fwd, _ := r.deliver(callerSide, bye)
-		if len(fwd) != 1 {
-			t.Fatalf("BYE forwarded %d", len(fwd))
-		}
-		r.answerAS(fwd[0], 200)
-		if r.dialogCount() != 0 {
-			t.Errorf("%d dialogs left", r.dialogCount())
-		}
-	})
+	for _, c := range []struct {
+		name       string
+		code, left int
+	}{{"200", 200, 0}, {"481", 481, 0}, {"408", 408, 0}, {"no answer", 0, 0}, {"407", 407, 1}, {"500", 500, 1}} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.established("")
+				fwd, _ := r.deliver(callerSide, r.callerBye())
+				if len(fwd) != 1 {
+					t.Fatalf("BYE forwarded %d", len(fwd))
+				}
+				if c.code != 0 {
+					r.answerAS(fwd[0], c.code)
+				} else {
+					time.Sleep(63 * r.s.cfg().Timers.T1)
+					synctest.Wait()
+					if r.dialogCount() != 1 {
+						t.Error("dialog gone before timer F")
+					}
+					time.Sleep(2 * r.s.cfg().Timers.T1)
+					synctest.Wait()
+				}
+				if n := r.dialogCount(); n != c.left {
+					t.Errorf("%d dialogs left, want %d", n, c.left)
+				}
+			})
+		})
+	}
+}
+
+// RFC 3261 §15.1.1 is about BYE: another request that gets 481 or 408 leaves
+// the dialog until its sender's BYE (§12.2.1.2).
+func TestDialogStaysAfterRefusedUpdate(t *testing.T) {
+	for _, code := range []int{481, 408} {
+		synctest.Test(t, func(t *testing.T) {
+			r := newRig(t)
+			r.established("")
+			upd := r.callerBye()
+			upd.Method = "UPDATE"
+			upd.Set("CSeq", "2 UPDATE")
+			fwd, _ := r.deliver(callerSide, upd)
+			if len(fwd) != 1 {
+				t.Fatalf("UPDATE forwarded %d", len(fwd))
+			}
+			r.answerAS(fwd[0], code)
+			if r.dialogCount() != 1 {
+				t.Errorf("dialog gone after UPDATE got %d", code)
+			}
+		})
+	}
 }
 
 // RFC 4028 §8 — the session timer runs out without a refresh.
