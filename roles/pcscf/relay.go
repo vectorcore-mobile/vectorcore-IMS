@@ -51,6 +51,16 @@ func encrypted(list []sdp.Media) bool {
 	return false
 }
 
+// noMedia reports whether every media line has port 0.
+func noMedia(list []sdp.Media) bool {
+	for _, m := range list {
+		if m.Port != 0 {
+			return false
+		}
+	}
+	return len(list) > 0
+}
+
 // UseRTPEngine turns the media server on. It must be called before the first message.
 func (p *PCSCF) UseRTPEngine(c *rtpengine.Client) error {
 	if p.cfg().RelayNoAnswer != rxContinue && p.cfg().RelayNoAnswer != rxReject {
@@ -93,6 +103,13 @@ func (p *PCSCF) relayed(d *dialog, m *sip.Message, answer, fromUE bool, offerer,
 	c.mu.Unlock()
 	if direct {
 		plain()
+		return before, nil
+	}
+	// TS 24.390 §4.5.2 — a USSD session has only media with port 0, in the offer
+	// and in the answer: "media resources are not requested". rtpengine refuses
+	// such an offer ("Error rewriting SDP", seen in the lab 2026-12-26). Media
+	// added later goes through the server as usual.
+	if noMedia(before) && !c.relay.Started() {
 		return before, nil
 	}
 	if !answer && encrypted(before) {
