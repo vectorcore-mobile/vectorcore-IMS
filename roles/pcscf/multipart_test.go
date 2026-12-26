@@ -117,3 +117,33 @@ func TestSessionPartLeftAlone(t *testing.T) {
 		}
 	}
 }
+
+// TS 24.390 §4.5.2 — a USSD session: the only media line has port 0 in the offer and
+// in the answer, so rtpengine is not asked.
+func TestNoMediaSkipsRelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, f, e := relayRig(t, rxReject, true)
+		e.fail = "offer" // rtpengine refuses a description without media
+		ussd := func(m *sip.Message) {
+			s := mediaRE.ReplaceAllString(string(m.Body), "m=audio 0")
+			m.Body = []byte("--b1\r\nContent-Type: application/sdp\r\n\r\n" + s +
+				"\r\n--b1\r\nContent-Type: application/vnd.3gpp.ussd+xml\r\n\r\n<ussd-data/>\r\n--b1--\r\n")
+			m.Set("Content-Type", "multipart/mixed;boundary=b1")
+		}
+		msgs, _, _ := load(t, "volte-iphone-mo-remote-bye.pcap")
+		first := msgs[19].Clone()
+		ussd(first)
+		inv := r.to(r.in(phone, "tcp", first), sAddr)
+		if inv == nil || inv.Method != "INVITE" || string(inv.Body) != string(first.Body) {
+			t.Fatalf("the INVITE did not go on unchanged: %v", inv)
+		}
+		ok := okFor(inv)
+		ussd(ok)
+		out := r.to(r.in(sAddr, "tcp", ok), phone)
+		if out == nil || out.StatusCode != 200 || string(out.Body) != string(ok.Body) {
+			t.Fatalf("the 200 did not go on unchanged: %v", out)
+		}
+		f.expect(t, 1, 0) // Rx is told as before: the media is removed
+		e.expect(t, "")
+	})
+}
