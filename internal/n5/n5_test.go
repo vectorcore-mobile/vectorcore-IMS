@@ -146,7 +146,7 @@ func TestCreateUpdateDelete(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 	asc := got[0].body["ascReqData"].(map[string]any)
-	if asc["ueIpv4"] != "10.0.0.5" || asc["dnn"] != "ims" || asc["suppFeat"] != "10" || asc["afAppId"] != r.AppID ||
+	if asc["ueIpv4"] != "10.0.0.5" || asc["dnn"] != "ims" || asc["suppFeat"] != "8000010" || asc["afAppId"] != r.AppID ||
 		!strings.HasPrefix(asc["notifUri"].(string), "http://192.0.2.50:7778/n5/") {
 		t.Fatalf("ascReqData %v", asc)
 	}
@@ -311,7 +311,7 @@ func TestTerminate(t *testing.T) {
 	if err := s.Authorize(Request{UE: ue, Signalling: true, Media: []Media{{Number: 0, Flows: []Flow{{Number: 1, Usage: "AF_SIGNALLING", Status: "ENABLED", SigProtocol: "SIP"}}}}}); err != nil {
 		t.Fatal(err)
 	}
-	if asc := f.requests()[0].body["ascReqData"].(map[string]any); asc["suppFeat"] != "50" {
+	if asc := f.requests()[0].body["ascReqData"].(map[string]any); asc["suppFeat"] != "8000050" {
 		t.Fatalf("suppFeat %v", asc["suppFeat"])
 	}
 	h := c.Handler()

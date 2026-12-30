@@ -121,7 +121,7 @@ func TestExampleConfig(t *testing.T) {
 		"no restoration":  strings.Replace(s, "  restoration: false", "", 1),
 		"no apn":          strings.Replace(strings.Replace(s, "restoration: false", "restoration: true", 1), "  apn: ims ", "  apn: \"\" ", 1),
 		"no guest limit":  strings.Replace(strings.Replace(s, "unregistered: false", "unregistered: true", 1), "  guest_call_limit: 2h", "", 1),
-		"no wait":         strings.Replace(s, "  release_wait: 0s", "", 1),
+		"no wait":         strings.Replace(s, "  release_wait: 5s", "", 1),
 		"no flood switch": strings.Replace(s, "  enabled: true\n  window: 2s", "  window: 2s", 1),
 		"no flood limit":  strings.Replace(s, "  limit: 16 ", "  limit: 0 ", 1),
 		"no flood window": strings.Replace(s, "  window: 2s ", "  window: 0s ", 1),

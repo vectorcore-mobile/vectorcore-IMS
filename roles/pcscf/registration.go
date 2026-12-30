@@ -277,9 +277,10 @@ type dialog struct {
 	media     *callMedia // set before the dialog is added; nil without Rx and rtpengine
 	cseq      uint32     // last CSeq sent by the phone
 	abort     func(code int, reason string)
-	lost      *time.Timer // the PCRF aborted the session
-	limit     *time.Timer // the longest call of a guest (Emergency.GuestLimit)
-	releasing bool        // we are ending the call
+	lost      *time.Timer            // the PCRF aborted the session
+	lostMedia map[uint32]*time.Timer // media without a bearer, by component number
+	limit     *time.Timer            // the longest call of a guest (Emergency.GuestLimit)
+	releasing bool                   // we are ending the call
 }
 
 type leg struct {
@@ -320,6 +321,9 @@ func (s *store) removeDialog(d *dialog, why string) {
 	}
 	if d.lost != nil {
 		d.lost.Stop()
+	}
+	for _, t := range d.lostMedia {
+		t.Stop()
 	}
 	if d.limit != nil {
 		d.limit.Stop()

@@ -131,9 +131,11 @@ func (p *PCSCF) newPolicySession(d *dialog) policySession {
 		return n5Session{p.n5.NewSession(func(cause string) { p.mediaLost(d, "N5 "+cause, p.cfg().N5ReleaseWait) })}
 	}
 	if p.rx != nil {
-		return rxSession{p.rx.NewSession(func(cause uint32) {
+		s := p.rx.NewSession(func(cause uint32) {
 			p.mediaLost(d, "Rx abort cause "+strconv.FormatUint(uint64(cause), 10), p.cfg().RxReleaseWait)
-		})}
+		})
+		s.OnEvent(func(e rx.Event) { p.mediaEvent(d, e) })
+		return rxSession{s}
 	}
 	return nil
 }

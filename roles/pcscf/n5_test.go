@@ -286,7 +286,7 @@ func TestN5Signalling(t *testing.T) {
 		f.expect(t, "POST")
 		p.expect(t, 0, 0)
 		asc := f.request(0).body["ascReqData"].(map[string]any)
-		if asc["suppFeat"] != "50" {
+		if asc["suppFeat"] != "8000050" {
 			t.Errorf("suppFeat %v", asc["suppFeat"])
 		}
 		sub := asc["medComponents"].(map[string]any)["0"].(map[string]any)["medSubComps"].(map[string]any)["1"].(map[string]any)

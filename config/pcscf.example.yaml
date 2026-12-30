@@ -68,7 +68,8 @@ rx:                        # tells the PCRF about calls, so that they get a voic
   enabled: true
   answer_timeout: 3s       # a call waits this long for the PCRF
   no_answer: reject        # reject or continue the call when no PCRF gives a decision
-  release_wait: 0s         # after the PCRF aborts a call, wait this long before hanging up
+  release_wait: 5s         # after the PCRF aborts a call or reports a lost bearer of one media, wait this long before hanging up;
+                           # with 0s a call that loses only its video ends at once
   registration: true       # also ask the PCRF to report when a phone's signalling bearer is lost
   retry_interval: 30s      # a call's end the PCRF did not confirm is sent again this often,
   retry_for: 10m           # for this long, so the PCRF can free the voice bearer; 0s: never

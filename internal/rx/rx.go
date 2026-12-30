@@ -45,6 +45,7 @@ const (
 	avpAFApplicationID  uint32 = 504
 	avpFlowDescription  uint32 = 507
 	avpFlowNumber       uint32 = 509
+	avpFlows            uint32 = 510
 	avpFlowStatus       uint32 = 511
 	avpFlowUsage        uint32 = 512
 	avpSpecificAction   uint32 = 513
@@ -60,6 +61,7 @@ const (
 	avpCodecData        uint32 = 524
 	avpServiceInfo      uint32 = 527
 	avpServiceURN       uint32 = 525
+	avpMediaStatus      uint32 = 549
 )
 
 const (
@@ -75,6 +77,9 @@ const (
 	// TS 29.214 table 5.4.1.2 — Feature-List-ID 2, bit 0: PCSCF-Restoration-Enhancement.
 	featureListRestoration uint32 = 2
 	featureRestoration     uint32 = 1 << 0
+	// TS 29.214 table 5.4.1.1 — Feature-List-ID 1, bit 0: Rel8.
+	featureListBase uint32 = 1
+	featureRel8     uint32 = 1 << 0
 	// TS 29.214 §5.3.22 — SEVERAL_DIALOGUES.
 	severalDialogues uint32 = 1
 	// TS 29.214 §5.3.12 — RTCP, AF_SIGNALLING.
@@ -88,6 +93,15 @@ const (
 const (
 	LossOfBearer    uint32 = 2
 	ReleaseOfBearer uint32 = 4
+	// FailedResources is INDICATION_OF_FAILED_RESOURCES_ALLOCATION. It needs the
+	// Rel8 feature.
+	FailedResources uint32 = 9
+)
+
+// Media-Component-Status values, TS 29.214 §5.3.48.
+const (
+	RulesActive   uint32 = 0
+	RulesInactive uint32 = 1
 )
 
 // Abort-Cause values, TS 29.214 §5.3.1.
@@ -136,6 +150,22 @@ type Request struct {
 	// ServiceURN is the service of an emergency call, such as "sos" or
 	// "sos.police", or "" (TS 29.214 A.1, §5.3.23).
 	ServiceURN string
+	// Events are the Specific-Actions to be told about for the whole session.
+	// They are sent until the server has accepted the session, not later.
+	Events []uint32
+}
+
+// Event is what the server reports in a RAR.
+type Event struct {
+	Actions []uint32 // Specific-Action
+	Flows   []AffectedFlows
+}
+
+// AffectedFlows is one Flows AVP (TS 29.214 §5.3.10).
+type AffectedFlows struct {
+	Media   uint32   // Media-Component-Number
+	Numbers []uint32 // Flow-Number; none means all flows of the component
+	Status  *uint32  // Media-Component-Status, or nil when not sent
 }
 
 // Sender sends a request and waits for its answer; diameter.Pool is one.
@@ -233,7 +263,7 @@ type Session struct {
 	c       *Client
 	id      string
 	aborted func(cause uint32)
-	event   func(actions []uint32)
+	event   func(Event)
 
 	// mu is held while a request waits for its answer.
 	// TS 29.214 §4.4.2, §4.4.4 — the next one is sent only after that.
@@ -254,7 +284,7 @@ func (c *Client) NewSession(aborted func(cause uint32)) *Session {
 
 // OnEvent sets what is called when the server reports events (RAR). It must be
 // called before the first request.
-func (s *Session) OnEvent(f func(actions []uint32)) { s.event = f }
+func (s *Session) OnEvent(f func(Event)) { s.event = f }
 
 func (s *Session) isEnded() bool {
 	s.state.Lock()
@@ -357,6 +387,20 @@ func (r Request) serviceAVPs() []*codec.AVP {
 	return list
 }
 
+// eventAVPs subscribes to Events. TS 29.214 §5.3.13 — such values "may only be
+// provided in the initial AA-Request". §5.4.1 — the features are in the first
+// request too, M not set, so that a Rel-7 PCRF still answers.
+func (r Request) eventAVPs() []*codec.AVP {
+	if len(r.Events) == 0 {
+		return nil
+	}
+	list := []*codec.AVP{features(featureListBase, featureRel8)}
+	for _, v := range r.Events {
+		list = append(list, u32(avpSpecificAction, gpp, v))
+	}
+	return list
+}
+
 func (r Request) avps() []*codec.AVP {
 	var list []*codec.AVP
 	if r.Signalling {
@@ -416,6 +460,11 @@ func (s *Session) Authorize(r Request) error {
 	// TS 29.213 §6.2 NOTE 7 — nothing needs to be sent again when unchanged.
 	if raw == s.last {
 		return nil
+	}
+	if s.last == "" {
+		// Until an answer has set the session up, every request may be the
+		// first one that the server sees.
+		list = append(list, r.eventAVPs()...)
 	}
 	m := s.base(cmdAA).Add(list...).Build()
 	first := !s.opened
@@ -565,18 +614,49 @@ func (c *Client) Handle(req *codec.Message) *codec.Message {
 		}
 		return ans.Build()
 	}
-	var actions []uint32
-	for _, a := range req.FindAVPs(avpSpecificAction, gpp) {
-		v, _ := a.Uint32()
-		actions = append(actions, v)
-	}
+	ev := readEvent(req)
 	if s != nil && s.event != nil {
-		c.log.Info("rx notification", "session", id, "actions", actions)
-		go s.event(actions) // TS 29.214 §4.4.6.3 — the answer goes first
+		c.log.Info("rx notification", "session", id, "actions", ev.Actions)
+		go s.event(ev) // TS 29.214 §4.4.6.3 — the answer goes first
 	} else {
-		c.log.Warn("rx notification ignored", "session", id, "known", s != nil, "actions", actions)
+		c.log.Warn("rx notification ignored", "session", id, "known", s != nil, "actions", ev.Actions)
 	}
 	return ans.Build()
+}
+
+// readEvent reads a RAR (TS 29.214 §5.6.3). What cannot be read is left out.
+func readEvent(m *codec.Message) (e Event) {
+	for _, a := range m.FindAVPs(avpSpecificAction, gpp) {
+		if v, err := a.Uint32(); err == nil {
+			e.Actions = append(e.Actions, v)
+		}
+	}
+	for _, a := range m.FindAVPs(avpFlows, gpp) {
+		list, err := codec.DecodeGrouped(a)
+		if err != nil {
+			continue
+		}
+		var f AffectedFlows
+		known := false
+		for _, x := range list {
+			v, err := x.Uint32()
+			if err != nil || x.VendorID != gpp {
+				continue
+			}
+			switch x.Code {
+			case avpMediaNumber:
+				f.Media, known = v, true
+			case avpFlowNumber:
+				f.Numbers = append(f.Numbers, v)
+			case avpMediaStatus:
+				f.Status = &v
+			}
+		}
+		if known { // §5.3.10 — Media-Component-Number is mandatory
+			e.Flows = append(e.Flows, f)
+		}
+	}
+	return e
 }
 
 // ErrNotSupported means the PCRF answered a restoration request without
