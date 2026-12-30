@@ -45,8 +45,8 @@ func (p *PCSCF) watchSignalling(reg *registration) {
 	var ps policySession
 	s = p.rx.NewSession(func(cause uint32) { p.signallingAborted(r, ps, cause) })
 	ps = rxSession{s}
-	s.OnEvent(func(actions []uint32) {
-		for _, a := range actions {
+	s.OnEvent(func(e rx.Event) {
+		for _, a := range e.Actions {
 			if a == rx.LossOfBearer || a == rx.ReleaseOfBearer {
 				p.signallingLost(r, ps, "reported by the PCRF")
 				return

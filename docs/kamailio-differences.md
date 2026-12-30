@@ -16,7 +16,7 @@
 | A cancelled or failed call closes its Rx session | Not seen | TS 29.214 §4.4.4 |
 | No Authorization-Lifetime, Session-Timeout, Reservation-Priority | Sends them | TS 29.214 §5.6.1: not in the AA-Request or optional |
 | Bandwidth only from b=AS | Fixed values when absent | TS 29.213 table 6.2.1 |
-| Calls: asks for no Specific-Action | Asks for seven | TS 29.214 §4.4.1: optional |
+| Calls: asks for two Specific-Actions, release of bearer (4) and failed resources (9) | Asks for seven | TS 29.214 §4.4.1: optional; §4.4.6.2 |
 | Know a phone by its IP address only | - (not compared) | TS 33.203 §N.2.1.1 NOTE 5 |
 | IPsec: list every suite we share with the phone, with q | One suite, chosen for the phone | docs/quirks.md |
 | IPsec: 4 associations per set | Tries to add 8 | TS 33.203 §7.1 |
@@ -56,7 +56,7 @@ Kamailio does N5 in its config script; we compared with that script, not with Ka
 | A failed N5 request for a registration leaves the registration alone | Answers the REGISTER with 412 | TS 29.214 A.4 / TS 29.514 §4.2.2.16: the registration does not depend on it |
 | Media components from the SDP: bandwidth from b=AS, filters from both SDPs, RTCP its own sub-component, codecs from the SDP | Fixed 5000/3000 Kbps, `from any` filters, fixed codec text, `qosReference` | TS 29.513 §7.2.3, table 7.2.3-1 |
 | medComponents and medSubComps keyed by medCompN and fNum | Keyed "0", "1" | TS 29.514 §5.6.2.3, §5.6.2.7 |
-| suppFeat names what we use: IMS_SBI, and ProvAFsignalFlow for signalling | "2" or "4" | TS 29.514 §5.8 |
+| suppFeat names what we use: IMS_SBI, PatchCorrection, and ProvAFsignalFlow for signalling | "2" or "4" | TS 29.514 §5.8 |
 | No evSubsc (QOS_NOTIF, ANI_REPORT not asked for) | Asks for both | TS 29.514 §4.2.2.2: optional; not used yet |
 | Updates as merge patches with only what changed; removed media as null | — | TS 29.514 §4.2.3.2 |
 | One notifUri per session; the PCF's "terminate" ends that session | One notifUri for all | TS 29.514 §4.2.5.3 |

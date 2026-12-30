@@ -2,6 +2,7 @@ package pcscf
 
 import (
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -117,7 +118,18 @@ func (p *PCSCF) negotiated(d *dialog, tag string, offer, answer []sdp.Media, off
 	c.mu.Lock()
 	list, skipped := mediaFor(offer, answer, offerFromUE, c.both)
 	c.answers[tag] = list
+	now := c.answers
+	if final { // the other far sides no longer count
+		now = map[string][]rx.Media{tag: list}
+	}
+	var gone []uint32
+	for _, m := range list {
+		if m.Status == rx.Removed && !inUse(now, m.Number) {
+			gone = append(gone, m.Number)
+		}
+	}
 	c.mu.Unlock()
+	p.mediaRemoved(d, gone)
 	if len(skipped) > 0 {
 		p.log.Warn("media left out of Rx", "call_id", d.callID, "why", skipped)
 	}
@@ -135,7 +147,9 @@ func (p *PCSCF) authorize(d *dialog, tag string, final bool) error {
 	} else if len(c.answers) > 1 {
 		c.several = true // A.3.1
 	}
-	r := rx.Request{UE: d.reg.place.ueAddr(), AppID: c.appID, Media: list, Several: c.several, ServiceURN: service(d.emergency)}
+	r := rx.Request{UE: d.reg.place.ueAddr(), AppID: c.appID, Media: list, Several: c.several, ServiceURN: service(d.emergency),
+		// TS 29.214 §4.4.1, §5.3.13 — tell us when a bearer fails or ends.
+		Events: []uint32{rx.ReleaseOfBearer, rx.FailedResources}}
 	c.mu.Unlock()
 	if len(list) == 0 || c.session == nil {
 		return nil
@@ -307,6 +321,96 @@ func (p *PCSCF) mediaLost(d *dialog, cause string, wait time.Duration) {
 	p.log.Warn("media resources lost", "call_id", d.callID, "cause", cause)
 	// TS 24.229 §5.2.8.1.1, §5.2.8.1.2 — an operator defined time.
 	d.lost = time.AfterFunc(wait, func() { p.release(d) })
+}
+
+// inUse reports whether a media component is negotiated with any far side.
+func inUse(answers map[string][]rx.Media, n uint32) bool {
+	for _, list := range answers {
+		for _, m := range list {
+			if m.Number == n && m.Status != rx.Removed {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// mediaEvent handles a report that some media of a call has no bearer
+// (TS 29.214 §4.4.6.2; when all of it is affected an abort comes instead). The
+// Rx session goes on.
+//
+// TS 24.229 §5.2.8.1.1, §5.2.8.1.2 1) — the call is released unless the media is
+// removed within an operator defined time.
+func (p *PCSCF) mediaEvent(d *dialog, e rx.Event) {
+	released, failed := slices.Contains(e.Actions, rx.ReleaseOfBearer), slices.Contains(e.Actions, rx.FailedResources)
+	if !released && !failed {
+		return
+	}
+	if len(e.Flows) == 0 {
+		// §4.4.6.2 — the RAR "shall include the affected IP Flows".
+		p.log.Warn("bearer report names no media, ignored", "call_id", d.callID, "actions", e.Actions)
+		return
+	}
+	for _, f := range e.Flows {
+		d.media.mu.Lock()
+		used := inUse(d.media.answers, f.Media)
+		d.media.mu.Unlock()
+		if !used {
+			continue // removed meanwhile
+		}
+		if !released {
+			// §5.3.48 — a change failed, but the rules from before still work.
+			if f.Status != nil && *f.Status == rx.RulesActive {
+				p.log.Warn("media change got no resources, the old ones stay", "call_id", d.callID, "media", f.Media)
+				continue
+			}
+			// Without a status §5.3.48 takes the media as inactive. The VectorCore
+			// PCRF sends none, also when the old bearer still works, so an answered
+			// call is left alone. Operator decision 2026-12-30.
+			if f.Status == nil && p.store.isAnswered(d) {
+				p.log.Warn("resources failed in an answered call, status not given: call goes on", "call_id", d.callID, "media", f.Media)
+				continue
+			}
+		}
+		p.bearerLost(d, f.Media, p.cfg().RxReleaseWait)
+	}
+}
+
+// bearerLost releases the call after wait, unless mediaRemoved comes first.
+func (p *PCSCF) bearerLost(d *dialog, n uint32, wait time.Duration) {
+	p.store.mu.Lock()
+	defer p.store.mu.Unlock()
+	if d.removed || d.releasing || d.lostMedia[n] != nil {
+		return
+	}
+	p.log.Warn("bearer of one media lost", "call_id", d.callID, "media", n, "wait", wait)
+	if d.lostMedia == nil {
+		d.lostMedia = map[uint32]*time.Timer{}
+	}
+	var t *time.Timer
+	t = time.AfterFunc(wait, func() {
+		p.store.mu.Lock()
+		still := d.lostMedia[n] == t
+		p.store.mu.Unlock()
+		if still {
+			p.release(d)
+		}
+	})
+	d.lostMedia[n] = t
+}
+
+// mediaRemoved takes note of media that an answer has removed (port 0). An offer
+// alone does not count: the other side may refuse it.
+func (p *PCSCF) mediaRemoved(d *dialog, list []uint32) {
+	p.store.mu.Lock()
+	defer p.store.mu.Unlock()
+	for _, n := range list {
+		if t := d.lostMedia[n]; t != nil {
+			t.Stop()
+			delete(d.lostMedia, n)
+			p.log.Info("media without a bearer was removed, call goes on", "call_id", d.callID, "media", n)
+		}
+	}
 }
 
 // release ends a call from here (TS 24.229 §5.2.8.1).

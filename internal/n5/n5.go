@@ -45,6 +45,7 @@ const serviceName = "npcf-policyauthorization"
 const (
 	FeatIMSSBI           = 5
 	FeatProvAFsignalFlow = 7
+	FeatPatchCorrection  = 28
 )
 
 // features encodes SupportedFeatures (TS 29.571 table 5.2.2-1): hexadecimal,
@@ -329,10 +330,13 @@ func (s *Session) createBody(r Request, comps map[string]map[string]any) map[str
 		"notifUri": s.notifURI(),
 		// §5.8 — the features we support. IMS_SBI for sipForkInd and servUrn,
 		// ProvAFsignalFlow for the signalling flows of §4.2.2.16.
-		"suppFeat": features(FeatIMSSBI),
+		// PatchCorrection because updates use PATCH (§4.2.3.2): without it
+		// they are only sure to work between some products (table 5.8-1). A PCF
+		// that does not support it still gets the PATCH: there is no other way.
+		"suppFeat": features(FeatIMSSBI, FeatPatchCorrection),
 	}
 	if r.Signalling {
-		asc["suppFeat"] = features(FeatIMSSBI, FeatProvAFsignalFlow)
+		asc["suppFeat"] = features(FeatIMSSBI, FeatProvAFsignalFlow, FeatPatchCorrection)
 	}
 	// §4.2.2.2 — the UE address for session binding.
 	if a := r.UE.Unmap(); a.Is4() {
