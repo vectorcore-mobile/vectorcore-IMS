@@ -85,6 +85,13 @@ n5:                        # VoNR: tells the PCF about calls of phones on 5G (TS
   enabled: false
   pcf: "http://192.0.2.80:7777"  # the PCF's apiRoot; "" lets the SCP find one
   scp: ""                  # the SCP's apiRoot, e.g. http://192.0.2.81:7777; "" sends straight to the PCF
+  # For https:// in pcf or scp, which then need the name in the server's certificate, not its
+  # address. The files are read at the start only. All three may be left out.
+  tls_ca_file: ""          # CAs (PEM) that sign the PCF's or SCP's certificate; "" or left out: the CAs of the system
+  # Our certificate (PEM), for a PCF or SCP that asks for one; "" or left out: none. It must be for
+  # the NF type in nf_type (RFC 9310 extension, TS 33.310 6.1.3c.3). See README.md.
+  tls_cert_file: ""
+  tls_key_file: ""         # its private key (PEM); only we should be able to read it
   nf_type: PCSCF           # our NF type towards the PCF and SCP (TS 29.510): PCSCF or AF
   listen: 192.0.2.50:7778  # where the PCF reaches us (HTTP/2 without TLS)
   notify_uri: "http://192.0.2.50:7778/n5"  # the address the PCF is given for that

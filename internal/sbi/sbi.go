@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -40,6 +41,13 @@ type Config struct {
 	Timeout time.Duration
 	// MaxBody is the largest answer body read.
 	MaxBody int64
+	// CAFile has the CAs (PEM) that sign the certificates of "https" servers;
+	// "" for the CAs of the system.
+	CAFile string
+	// CertFile and KeyFile are our client certificate, with any intermediate
+	// CAs after it, and its key (PEM); both "" for none. The certificate must be
+	// for NFType.
+	CertFile, KeyFile string
 }
 
 // Validate reports every problem at once.
@@ -55,6 +63,9 @@ func (c Config) Validate() error {
 	}
 	if c.Timeout <= 0 || c.MaxBody <= 0 {
 		errs = append(errs, errors.New("timeout and body limit must be positive"))
+	}
+	if (c.CertFile == "") != (c.KeyFile == "") {
+		errs = append(errs, errors.New("client certificate and key must be set together"))
 	}
 	return errors.Join(errs...)
 }
@@ -77,21 +88,30 @@ func APIRoot(s string) (string, error) {
 type Client struct {
 	cfg  Config
 	http *http.Client
+	// certHint says why no client certificate was sent on the last TLS
+	// connection although the server asked for one; "" otherwise.
+	certHint atomic.Value
 }
 
-// New creates a Client.
+// New creates a Client. It reads the certificate files.
 func New(cfg Config) (*Client, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("sbi: %w", err)
 	}
 	cfg.SCP = strings.TrimRight(cfg.SCP, "/")
+	c := &Client{cfg: cfg}
+	tc, err := c.tlsConfig()
+	if err != nil {
+		return nil, fmt.Errorf("sbi: %w", err)
+	}
 	var p http.Protocols
 	p.SetHTTP2(true)
 	p.SetUnencryptedHTTP2(true) // "http" URIs: prior knowledge, no HTTP/1.1 upgrade
-	tr := &http.Transport{Protocols: &p, ForceAttemptHTTP2: true, ResponseHeaderTimeout: cfg.Timeout, IdleConnTimeout: 90 * time.Second}
-	return &Client{cfg: cfg, http: &http.Client{Transport: tr, Timeout: cfg.Timeout,
+	tr := &http.Transport{Protocols: &p, ForceAttemptHTTP2: true, TLSClientConfig: tc, ResponseHeaderTimeout: cfg.Timeout, IdleConnTimeout: 90 * time.Second}
+	c.http = &http.Client{Transport: tr, Timeout: cfg.Timeout,
 		// TS 29.500 §6.10.9 — redirects are not followed here; the caller sees them.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return c, nil
 }
 
 // Request is one request. Target is the absolute URI of the resource at the
@@ -144,12 +164,12 @@ func (c *Client) Do(ctx context.Context, r Request) (*Response, error) {
 	req.Header.Set("User-Agent", c.cfg.NFType+"-"+c.cfg.Name)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, c.explain(target, err)
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, c.cfg.MaxBody+1))
 	if err != nil {
-		return nil, err
+		return nil, c.explain(target, err)
 	}
 	if int64(len(b)) > c.cfg.MaxBody {
 		return nil, fmt.Errorf("sbi: answer body over %d bytes", c.cfg.MaxBody)
