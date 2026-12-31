@@ -77,6 +77,10 @@ only one on, every phone uses it.
 - `n5.pcf` is the PCF's address (for the VectorCore HSS, its 5GC SBI port, 7777 by default).
   With `n5.scp` set, requests go through that SCP instead (TS 29.500 §6.10); leave `n5.pcf`
   empty to let the SCP find a PCF.
+- For TLS, use `https://` in `n5.pcf` (or `n5.scp`) with the name in the server's certificate, and
+  set `n5.tls_ca_file` to its CA. A PCF or SCP that asks for a client certificate, such as the
+  VectorCore HSS with `5gc.sbi.tls_client_ca_file`, also needs `n5.tls_cert_file` and
+  `n5.tls_key_file` ([how to make one](#client-certificate-for-n5)).
 - The PCF reaches the P-CSCF on `n5.listen` (HTTP/2 without TLS) at `n5.notify_uri`, to end a
   session when the phone's PDU session ends.
 - `n5.registration` also sends each phone's signalling flows (TS 29.514 §4.2.2.16), so the
@@ -84,6 +88,30 @@ only one on, every phone uses it.
 - The I-CSCF and S-CSCF need nothing for VoNR: Cx to the HSS stays Diameter.
 - Not done yet: TLS on the callback server, OAuth2 tokens, NRF registration, event notifications
   from the PCF, and P-CSCF restoration over N5. See [docs/quirks.md](docs/quirks.md).
+
+### Client certificate for N5
+
+The certificate must have our NF type (`n5.nf_type`) in the extension of RFC 9310, or the P-CSCF
+does not start: a PCF would refuse every call. The rest follows TS 33.310 table 6.1.3c.3-1. With
+OpenSSL and the CA of the core:
+
+```sh
+cat > pcscf.ext <<'EOF'
+keyUsage = critical, digitalSignature
+extendedKeyUsage = clientAuth, serverAuth
+subjectAltName = critical, DNS:pcscf.example.net
+authorityKeyIdentifier = keyid
+crlDistributionPoints = URI:http://pki.example.net/ca.crl
+1.3.6.1.5.5.7.1.34 = ASN1:SEQUENCE:types
+[types]
+a = IA5STRING:PCSCF
+EOF
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out pcscf.key
+openssl req -new -key pcscf.key -subj "/C=US/O=5gc.mnc001.mcc001.3gppnetwork.org" -out pcscf.csr
+openssl x509 -req -in pcscf.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 365 -extfile pcscf.ext -out pcscf.crt
+```
+
+A new certificate is used after a restart. The P-CSCF does not check CRLs.
 
 ## Management
 

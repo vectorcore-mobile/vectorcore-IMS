@@ -22,6 +22,8 @@
 | TS 29.510 | V17.16.0 (added 2026-12-07, NF types only) |
 | TS 29.513 | V17.14.0 (added 2026-12-07, N5) |
 | TS 29.571 | V17.13.0 (added 2026-12-07, N5 data types) |
+| TS 33.501 | V17.16.0 (added 2026-12-31, N5: TLS) |
+| TS 33.310 | V17.9.0 (added 2026-12-31, N5: certificate profile) |
 | TS 23.271 | V17.0.0 (added 2026-12-12, LRF: location QoS) |
 | TS 24.607 | V17.0.0 (added 2026-12-23, P-CSCF: withheld caller identity) |
 | TS 24.390 | V17.0.0 (added 2026-12-26, P-CSCF: USSD sessions have no media) |
@@ -32,7 +34,8 @@ TS 29.213 §6.2 (UDP media); TS 24.229 §5.2.7.2, §5.2.8.1 (release by the P-CS
 Implemented for N5 (VoNR): TS 29.514 §4.2.2.2, §4.2.2.16, §4.2.2.18, §4.2.3.2, §4.2.3.16,
 §4.2.4.2, §4.2.5.3, §5.8; TS 29.513 §7.2.3 (SDP to media components); TS 29.500 §5.2.1, §5.2.3.2.7,
 §6.10.2.4, §6.10.2.5, §6.10.3.2 (HTTP/2, SCP routing and discovery headers); TS 29.571 (BitRate,
-SupportedFeatures, ProblemDetails) (`internal/sbi`, `internal/n5`, `roles/pcscf/n5.go`).
+SupportedFeatures, ProblemDetails); TS 33.501 §13.1.0, TS 33.310 §6.1.3c.3, TS 33.210 §6.2, RFC 9310 §3
+(TLS with a client certificate) (`internal/sbi`, `internal/n5`, `roles/pcscf/n5.go`).
 
 IPsec: TS 33.203 §7.1, §7.2, §7.4, Annex H and I; TS 24.229 §5.2.2.2; RFC 3329 (`internal/secagree`, `internal/xfrm/transport.go`, `roles/pcscf/ipsec.go`).
 

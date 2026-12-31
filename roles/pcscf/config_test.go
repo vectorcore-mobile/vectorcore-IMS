@@ -3,6 +3,7 @@ package pcscf
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -168,6 +169,52 @@ func TestSCSCFRestorationConfig(t *testing.T) {
 	for _, v := range []string{"32s", "-1s"} {
 		if _, err := load(func(l string) string { return strings.Replace(l, "timeout: 4s", "timeout: "+v, 1) }); err == nil {
 			t.Errorf("scscf_timeout %s accepted", v)
+		}
+	}
+}
+
+// n5.tls_* may be left out; a bad one is found when the file is read.
+func TestN5TLSConfig(t *testing.T) {
+	b, err := os.ReadFile("../../config/pcscf.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, n5, _ := strings.Cut(string(b), "\nn5:")
+	n5, _, _ = strings.Cut(n5, "\nnat:")
+	load := func(edit func(string) string) error {
+		y := strings.Replace(string(b), n5, edit(strings.Replace(n5, "enabled: false", "enabled: true", 1)), 1)
+		p := filepath.Join(t.TempDir(), "c.yaml")
+		if err := os.WriteFile(p, []byte(y), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return config.Load(p, &Config{})
+	}
+	set := func(name string) func(string) string {
+		return func(s string) string { return strings.Replace(s, name+`: ""`, name+`: /nonexistent`, 1) }
+	}
+	for name, c := range map[string]struct {
+		edit func(string) string
+		err  string
+	}{
+		"empty": {func(s string) string { return s }, ""},
+		"left out": {func(s string) string {
+			for _, k := range []string{"tls_ca_file", "tls_cert_file", "tls_key_file"} {
+				s = strings.Replace(s, k+`: ""`, "", 1)
+			}
+			return s
+		}, ""},
+		"no CA file":        {set("tls_ca_file"), "CA file"},
+		"certificate alone": {set("tls_cert_file"), "n5.tls_cert_file and n5.tls_key_file"},
+		"key alone":         {set("tls_key_file"), "n5.tls_cert_file and n5.tls_key_file"},
+	} {
+		err := load(c.edit)
+		if c.err == "" && err != nil || c.err != "" && (err == nil || !strings.Contains(err.Error(), c.err)) {
+			t.Errorf("%s: got %v, want %q", name, err, c.err)
+		}
+	}
+	for _, k := range []string{"n5.tls_ca_file", "n5.tls_cert_file", "n5.tls_key_file"} {
+		if !slices.Contains(RestartPaths, k) {
+			t.Errorf("%s: not in RestartPaths", k)
 		}
 	}
 }

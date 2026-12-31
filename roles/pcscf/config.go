@@ -82,6 +82,9 @@ type Config struct {
 		Enabled       *bool            `yaml:"enabled"`
 		PCF           string           `yaml:"pcf"`
 		SCP           string           `yaml:"scp"`
+		TLSCAFile     string           `yaml:"tls_ca_file"`
+		TLSCertFile   string           `yaml:"tls_cert_file"`
+		TLSKeyFile    string           `yaml:"tls_key_file"`
 		NFType        string           `yaml:"nf_type" enum:"PCSCF,AF"`
 		Listen        string           `yaml:"listen"`
 		NotifyURI     string           `yaml:"notify_uri"`
@@ -144,7 +147,7 @@ type Config struct {
 // registration watching, and the rtpengine connection and codecs.
 var RestartPaths = append(slices.Clone(config.CommonRestart), "ims.host", "ims.dns_server", "ims.dns_timeout", "ipsec",
 	"rx.enabled", "rx.answer_timeout", "rx.registration", "rx.retry_interval", "rx.retry_for", "rx.restoration", "rx.apn",
-	"n5.enabled", "n5.pcf", "n5.scp", "n5.nf_type", "n5.listen", "n5.notify_uri", "n5.dnn", "n5.answer_timeout",
+	"n5.enabled", "n5.pcf", "n5.scp", "n5.tls_ca_file", "n5.tls_cert_file", "n5.tls_key_file", "n5.nf_type", "n5.listen", "n5.notify_uri", "n5.dnn", "n5.answer_timeout",
 	"n5.registration", "n5.retry_interval", "n5.retry_for",
 	"rtpengine.enabled", "rtpengine.servers", "rtpengine.timeout", "rtpengine.retransmit", "rtpengine.ping_interval",
 	"rtpengine.transcoding", "rtpengine.codecs")
@@ -197,7 +200,8 @@ func (c *Config) N5Enabled() bool { return c.N5.Enabled != nil && *c.N5.Enabled 
 // SBIConfig returns the settings of the HTTP/2 client towards the PCF or SCP.
 func (c *Config) SBIConfig(version string) sbi.Config {
 	return sbi.Config{SCP: c.N5.SCP, NFType: c.N5.NFType, Name: "VectorCore-P-CSCF-" + version,
-		Timeout: time.Duration(c.N5.AnswerTimeout), MaxBody: maxSBIBody}
+		Timeout: time.Duration(c.N5.AnswerTimeout), MaxBody: maxSBIBody,
+		CAFile: c.N5.TLSCAFile, CertFile: c.N5.TLSCertFile, KeyFile: c.N5.TLSKeyFile}
 }
 
 // maxSBIBody is the largest answer read from a PCF. An AppSessionContext with
@@ -222,6 +226,11 @@ func (c *Config) NewN5(version string, log *slog.Logger) (*n5.Client, error) {
 	s, err := sbi.New(c.SBIConfig(version))
 	if err != nil {
 		return nil, err
+	}
+	if f := c.N5.TLSKeyFile; f != "" {
+		if mode, exposed := sbi.KeyFileExposed(f); exposed {
+			log.Warn("n5.tls_key_file can be read by other users", "file", f, "mode", mode.String())
+		}
 	}
 	return n5.New(c.N5Config(), s, log)
 }
@@ -503,7 +512,9 @@ func (c *Config) validateN5() error {
 	if x.AnswerTimeout <= 0 || x.AnswerTimeout >= 64*c.Transactions.T1 {
 		errs = append(errs, errors.New("n5.answer_timeout must be positive and less than 64 times transactions.t1"))
 	}
-	if _, err := c.NewN5("", slog.New(slog.DiscardHandler)); err != nil {
+	if (x.TLSCertFile == "") != (x.TLSKeyFile == "") {
+		errs = append(errs, errors.New("n5.tls_cert_file and n5.tls_key_file must be set together"))
+	} else if _, err := c.NewN5("", slog.New(slog.DiscardHandler)); err != nil {
 		errs = append(errs, fmt.Errorf("n5: %w", err))
 	}
 	return errors.Join(errs...)

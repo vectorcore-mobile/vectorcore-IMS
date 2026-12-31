@@ -387,14 +387,16 @@ func FuzzFeatures(f *testing.F) {
 // TestInterop runs against a real PCF when N5_INTEROP_PCF names its apiRoot,
 // e.g. the VectorCore HSS's PCF on loopback with its n5sim tool playing the
 // SMF for N5_INTEROP_UE. N5_INTEROP_LISTEN is where the PCF reaches us
-// (host:port on loopback). Not run otherwise.
+// (host:port on loopback). For an https PCF, N5_INTEROP_CA names its CA, and
+// N5_INTEROP_CERT and N5_INTEROP_KEY our client certificate. Not run otherwise.
 func TestInterop(t *testing.T) {
 	root, ueAddr, listen := os.Getenv("N5_INTEROP_PCF"), os.Getenv("N5_INTEROP_UE"), os.Getenv("N5_INTEROP_LISTEN")
 	if root == "" || ueAddr == "" || listen == "" {
 		t.Skip("N5_INTEROP_PCF, N5_INTEROP_UE and N5_INTEROP_LISTEN not set")
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	sc, err := sbi.New(sbi.Config{NFType: "PCSCF", Name: "interop", Timeout: 3 * time.Second, MaxBody: 1 << 20})
+	sc, err := sbi.New(sbi.Config{NFType: "PCSCF", Name: "interop", Timeout: 3 * time.Second, MaxBody: 1 << 20,
+		CAFile: os.Getenv("N5_INTEROP_CA"), CertFile: os.Getenv("N5_INTEROP_CERT"), KeyFile: os.Getenv("N5_INTEROP_KEY")})
 	if err != nil {
 		t.Fatal(err)
 	}
