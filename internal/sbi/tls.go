@@ -8,7 +8,9 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -117,20 +119,86 @@ var idPeNFType = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 1, 34}
 // §6.1.6.3.3. Checked at the start, because a producer that does not allow the
 // type answers 403, which looks like a refusal of the call itself.
 func checkNFType(cert *x509.Certificate, want string) error {
+	types, err := nfTypes(cert)
+	if err != nil {
+		return err
+	}
+	if len(types) == 0 {
+		return fmt.Errorf("has no NF type extension (RFC 9310), want one with %s", want)
+	}
+	if !slices.Contains(types, want) {
+		return fmt.Errorf("is for the NF type %s, want %s", strings.Join(types, ", "), want)
+	}
+	return nil
+}
+
+// nfTypes returns the NF types in a certificate, none without the extension.
+func nfTypes(cert *x509.Certificate) ([]string, error) {
 	for _, e := range cert.Extensions {
 		if !e.Id.Equal(idPeNFType) {
 			continue
 		}
 		var types []string
 		if rest, err := asn1.Unmarshal(e.Value, &types); err != nil || len(rest) > 0 {
-			return errors.New("the NF type extension (RFC 9310) cannot be read")
+			return nil, errors.New("the NF type extension (RFC 9310) cannot be read")
 		}
-		if !slices.Contains(types, want) {
-			return fmt.Errorf("is for the NF type %s, want %s", strings.Join(types, ", "), want)
-		}
-		return nil
+		return types, nil
 	}
-	return fmt.Errorf("has no NF type extension (RFC 9310), want one with %s", want)
+	return nil, nil
+}
+
+// ServerTLS returns the TLS setup of a server that others reach as host. It
+// has the certificate and key of the client side, and asks every client for a
+// certificate of the CAs in caFile, which is required: the CAs of the system
+// sign for anyone.
+//
+// TS 33.501 §13.1.0 — mutually authenticated TLS, with server-side
+// certificates. TS 33.210 §6.2 — TLS 1.2 or later.
+func ServerTLS(certFile, keyFile, caFile, host string) (*tls.Config, error) {
+	if certFile == "" || keyFile == "" || caFile == "" {
+		return nil, errors.New("server TLS needs a certificate, its key and a CA file")
+	}
+	pool, err := loadCAs(caFile)
+	if err != nil {
+		return nil, fmt.Errorf("CA file: %w", err)
+	}
+	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("server certificate: %w", err)
+	}
+	// Clients would refuse these; found here at the start instead of at the
+	// first request to us.
+	if err := cert.Leaf.VerifyHostname(host); err != nil {
+		return nil, fmt.Errorf("server certificate %s: %w", certFile, err)
+	}
+	// TS 33.310 table 6.1.3c.3-1 — id-kp-serverAuth for TLS servers.
+	if !slices.Contains(cert.Leaf.ExtKeyUsage, x509.ExtKeyUsageServerAuth) {
+		return nil, fmt.Errorf("server certificate %s: extendedKeyUsage has no serverAuth", certFile)
+	}
+	return &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}, ClientCAs: pool, ClientAuth: tls.RequireAndVerifyClientCert}, nil
+}
+
+// RequireNFType lets only requests through whose client certificate has one of
+// the NF types. It is for a server with ServerTLS.
+//
+// TS 33.501 §13.1.0 — "The identities in the end entity certificates shall be
+// used for authentication and policy checks."
+func RequireNFType(h http.Handler, log *slog.Logger, allowed ...string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
+			WriteProblem(w, http.StatusForbidden, "", "a client certificate is required")
+			return
+		}
+		cert := r.TLS.VerifiedChains[0][0]
+		types, err := nfTypes(cert)
+		if err != nil || !slices.ContainsFunc(types, func(t string) bool { return slices.Contains(allowed, t) }) {
+			log.Warn("sbi request refused: NF type of the client certificate", "from", r.RemoteAddr, "types", types, "want", allowed,
+				"certificate", cert.Subject.String(), "err", err)
+			WriteProblem(w, http.StatusForbidden, "", "the NF type in the client certificate may not use this")
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
 // KeyFileExposed reports whether other users can read a private key file, and

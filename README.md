@@ -81,12 +81,16 @@ only one on, every phone uses it.
   set `n5.tls_ca_file` to its CA. A PCF or SCP that asks for a client certificate, such as the
   VectorCore HSS with `5gc.sbi.tls_client_ca_file`, also needs `n5.tls_cert_file` and
   `n5.tls_key_file` ([how to make one](#client-certificate-for-n5)).
-- The PCF reaches the P-CSCF on `n5.listen` (HTTP/2 without TLS) at `n5.notify_uri`, to end a
-  session when the phone's PDU session ends.
+- The PCF reaches the P-CSCF on `n5.listen` at `n5.notify_uri`, to end a session when the
+  phone's PDU session ends. With `https://` and a name in our certificate there, this uses TLS too:
+  it needs all three `n5.tls_*` files, and only a caller with a certificate from `n5.tls_ca_file` for
+  the NF type `PCF` or `SCP` is answered. The VectorCore HSS then needs `tls_ca_file`,
+  `tls_cert_file` and `tls_key_file` in `5gc.sbi.client`. With `http://`, keep `n5.listen` on a
+  protected network: whoever reaches it and knows the name of a session can end it.
 - `n5.registration` also sends each phone's signalling flows (TS 29.514 §4.2.2.16), so the
   P-CSCF hears when its PDU session ends.
 - The I-CSCF and S-CSCF need nothing for VoNR: Cx to the HSS stays Diameter.
-- Not done yet: TLS on the callback server, OAuth2 tokens, NRF registration, event notifications
+- Not done yet: OAuth2 tokens, NRF registration, event notifications
   from the PCF, and P-CSCF restoration over N5. See [docs/quirks.md](docs/quirks.md).
 
 ### Client certificate for N5

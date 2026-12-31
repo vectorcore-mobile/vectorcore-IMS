@@ -203,7 +203,13 @@ func TestN5TLSConfig(t *testing.T) {
 			}
 			return s
 		}, ""},
-		"no CA file":        {set("tls_ca_file"), "CA file"},
+		"no CA file": {set("tls_ca_file"), "CA file"},
+		"https callbacks without files": {func(s string) string {
+			return strings.Replace(s, `notify_uri: "http:`, `notify_uri: "https:`, 1)
+		}, "needs n5.tls_ca_file"},
+		"callbacks without a scheme": {func(s string) string {
+			return strings.Replace(s, `notify_uri: "http://`, `notify_uri: "`, 1)
+		}, "http:// or https://"},
 		"certificate alone": {set("tls_cert_file"), "n5.tls_cert_file and n5.tls_key_file"},
 		"key alone":         {set("tls_key_file"), "n5.tls_cert_file and n5.tls_key_file"},
 	} {

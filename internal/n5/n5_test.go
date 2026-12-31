@@ -3,9 +3,11 @@ package n5
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -388,24 +390,39 @@ func FuzzFeatures(f *testing.F) {
 // e.g. the VectorCore HSS's PCF on loopback with its n5sim tool playing the
 // SMF for N5_INTEROP_UE. N5_INTEROP_LISTEN is where the PCF reaches us
 // (host:port on loopback). For an https PCF, N5_INTEROP_CA names its CA, and
-// N5_INTEROP_CERT and N5_INTEROP_KEY our client certificate. Not run otherwise.
+// N5_INTEROP_CERT and N5_INTEROP_KEY our client certificate. With
+// N5_INTEROP_NOTIFY_HOST, our name in that certificate, the callbacks use TLS
+// too. Not run otherwise.
 func TestInterop(t *testing.T) {
 	root, ueAddr, listen := os.Getenv("N5_INTEROP_PCF"), os.Getenv("N5_INTEROP_UE"), os.Getenv("N5_INTEROP_LISTEN")
 	if root == "" || ueAddr == "" || listen == "" {
 		t.Skip("N5_INTEROP_PCF, N5_INTEROP_UE and N5_INTEROP_LISTEN not set")
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	base, host := "http://"+listen, os.Getenv("N5_INTEROP_NOTIFY_HOST")
+	if host != "" {
+		_, port, _ := net.SplitHostPort(listen)
+		base = "https://" + net.JoinHostPort(host, port)
+	}
 	sc, err := sbi.New(sbi.Config{NFType: "PCSCF", Name: "interop", Timeout: 3 * time.Second, MaxBody: 1 << 20,
 		CAFile: os.Getenv("N5_INTEROP_CA"), CertFile: os.Getenv("N5_INTEROP_CERT"), KeyFile: os.Getenv("N5_INTEROP_KEY")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := New(Config{PCF: root, DNN: "ims", NotifyBase: "http://" + listen + "/n5", AnswerTimeout: 3 * time.Second,
+	c, err := New(Config{PCF: root, DNN: "ims", NotifyBase: base + "/n5", AnswerTimeout: 3 * time.Second,
 		RetryInterval: time.Second, RetryFor: 5 * time.Second}, sc, log)
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, err := sbi.Serve(listen, c.Handler(), 3*time.Second, log)
+	h := c.Handler()
+	var tc *tls.Config
+	if host != "" {
+		if tc, err = sbi.ServerTLS(os.Getenv("N5_INTEROP_CERT"), os.Getenv("N5_INTEROP_KEY"), os.Getenv("N5_INTEROP_CA"), host); err != nil {
+			t.Fatal(err)
+		}
+		h = sbi.RequireNFType(h, log, "PCF")
+	}
+	srv, err := sbi.Serve(listen, h, tc, 3*time.Second, log)
 	if err != nil {
 		t.Fatal(err)
 	}

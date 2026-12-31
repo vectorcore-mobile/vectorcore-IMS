@@ -65,10 +65,9 @@ there is no flag and no device capture. Local interop test against the VectorCor
 2026-12-07, `TestInterop` in `internal/n5/n5_test.go` (needs `N5_INTEROP_*`, see the test).
 No capture with Open5GS or real 5G phones yet.
 
-- **No TLS on our callback server.** `n5.listen` speaks HTTP/2 without TLS only (requests to
-  the PCF may use `https://`). Departs from: TS 33.501 §13.1 (NFs support TLS on the SBI);
-  TS 29.500 §5.2.1. Both the HSS PCF and Open5GS use `http://` by default. Keep N5 on a
-  protected network.
+- **TLS on N5 is optional.** With `http://` in `n5.pcf`, `n5.scp` or `n5.notify_uri` that direction
+  has no TLS. Departs from: TS 33.501 §13.1.0, unless the network is protected by other means.
+  The HSS PCF and Open5GS use `http://` by default. Without TLS keep N5 on a protected network.
 - **No OAuth2 access tokens.** Requests carry no `Authorization` header. Departs from:
   TS 33.501 §13.4.1, TS 29.500 §6.7.3, when the PCF demands tokens. The HSS PCF has OAuth2 off
   by default (`oauth2_enabled: false`); Open5GS does not demand tokens by default.
