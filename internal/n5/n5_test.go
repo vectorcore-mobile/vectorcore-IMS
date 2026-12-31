@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -353,6 +354,78 @@ func TestTerminate(t *testing.T) {
 }
 
 // The callback server over HTTP/2, as the PCF would reach it.
+// The PCF asks for the end of a session before it has answered the create (the
+// PDU session ended while it waited for the SMF).
+func TestTerminateBeforeAnswer(t *testing.T) {
+	for name, a := range map[string]struct {
+		answers []answer
+		deleted bool
+	}{
+		"then 201":       {nil, true},
+		"then 500":       {[]answer{{status: 500, body: `{"cause":"PDU_SESSION_NOT_AVAILABLE"}`}}, false},
+		"then no answer": {[]answer{{status: 201, delay: 500 * time.Millisecond}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakePCF{}
+			f.queue(a.answers...)
+			var c *Client
+			codes := make(chan int, 1)
+			pcf := h2c(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == collection {
+					b, _ := io.ReadAll(r.Body)
+					var body struct {
+						AscReqData struct {
+							NotifURI string `json:"notifUri"`
+						} `json:"ascReqData"`
+					}
+					_ = json.Unmarshal(b, &body)
+					rec := httptest.NewRecorder()
+					c.Handler().ServeHTTP(rec, httptest.NewRequest("POST", body.AscReqData.NotifURI+"/terminate", strings.NewReader(`{"termCause":"PDU_SESSION_TERMINATION","resUri":"x"}`)))
+					codes <- rec.Code
+					r.Body = io.NopCloser(bytes.NewReader(b))
+				}
+				f.ServeHTTP(w, r)
+			}))
+			sc, err := sbi.New(sbi.Config{NFType: "PCSCF", Name: "test", Timeout: time.Second, MaxBody: 1 << 16})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, err = New(Config{PCF: pcf.URL, NotifyBase: "http://192.0.2.50:7778/n5", AnswerTimeout: 300 * time.Millisecond}, sc, slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := c.NewSession(func(string) { t.Error("told a second time") })
+			err = s.Authorize(Request{UE: ue, Media: []Media{audio("30000")}})
+			var no *Refused
+			if !errors.As(err, &no) || no.Cause != "PDU_SESSION_TERMINATION" {
+				t.Errorf("Authorize: %v", err)
+			}
+			if code := <-codes; code != 204 {
+				t.Errorf("terminate: %d", code)
+			}
+			c.Wait(context.Background())
+			if c.Open() != 0 {
+				t.Errorf("%d sessions left", c.Open())
+			}
+			if got := f.requests(); (len(got) == 2 && got[1].path == collection+"/1/delete") != a.deleted {
+				t.Errorf("requests %+v", got)
+			}
+		})
+	}
+}
+
+// A session whose create failed is not kept.
+func TestFailedCreateNotKept(t *testing.T) {
+	c, f, _ := setup(t, 0)
+	f.queue(answer{status: 503})
+	if err := c.NewSession(nil).Authorize(Request{UE: ue, Media: []Media{audio("30000")}}); err != ErrNoAnswer {
+		t.Fatal(err)
+	}
+	if c.Open() != 0 {
+		t.Errorf("%d sessions left", c.Open())
+	}
+}
+
 func TestTerminateOverHTTP2(t *testing.T) {
 	c, _, _ := setup(t, 0)
 	srv := h2c(t, c.Handler())
