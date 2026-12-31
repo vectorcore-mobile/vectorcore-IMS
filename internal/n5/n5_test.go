@@ -3,9 +3,12 @@ package n5
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -351,6 +354,78 @@ func TestTerminate(t *testing.T) {
 }
 
 // The callback server over HTTP/2, as the PCF would reach it.
+// The PCF asks for the end of a session before it has answered the create (the
+// PDU session ended while it waited for the SMF).
+func TestTerminateBeforeAnswer(t *testing.T) {
+	for name, a := range map[string]struct {
+		answers []answer
+		deleted bool
+	}{
+		"then 201":       {nil, true},
+		"then 500":       {[]answer{{status: 500, body: `{"cause":"PDU_SESSION_NOT_AVAILABLE"}`}}, false},
+		"then no answer": {[]answer{{status: 201, delay: 500 * time.Millisecond}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakePCF{}
+			f.queue(a.answers...)
+			var c *Client
+			codes := make(chan int, 1)
+			pcf := h2c(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == collection {
+					b, _ := io.ReadAll(r.Body)
+					var body struct {
+						AscReqData struct {
+							NotifURI string `json:"notifUri"`
+						} `json:"ascReqData"`
+					}
+					_ = json.Unmarshal(b, &body)
+					rec := httptest.NewRecorder()
+					c.Handler().ServeHTTP(rec, httptest.NewRequest("POST", body.AscReqData.NotifURI+"/terminate", strings.NewReader(`{"termCause":"PDU_SESSION_TERMINATION","resUri":"x"}`)))
+					codes <- rec.Code
+					r.Body = io.NopCloser(bytes.NewReader(b))
+				}
+				f.ServeHTTP(w, r)
+			}))
+			sc, err := sbi.New(sbi.Config{NFType: "PCSCF", Name: "test", Timeout: time.Second, MaxBody: 1 << 16})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, err = New(Config{PCF: pcf.URL, NotifyBase: "http://192.0.2.50:7778/n5", AnswerTimeout: 300 * time.Millisecond}, sc, slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := c.NewSession(func(string) { t.Error("told a second time") })
+			err = s.Authorize(Request{UE: ue, Media: []Media{audio("30000")}})
+			var no *Refused
+			if !errors.As(err, &no) || no.Cause != "PDU_SESSION_TERMINATION" {
+				t.Errorf("Authorize: %v", err)
+			}
+			if code := <-codes; code != 204 {
+				t.Errorf("terminate: %d", code)
+			}
+			c.Wait(context.Background())
+			if c.Open() != 0 {
+				t.Errorf("%d sessions left", c.Open())
+			}
+			if got := f.requests(); (len(got) == 2 && got[1].path == collection+"/1/delete") != a.deleted {
+				t.Errorf("requests %+v", got)
+			}
+		})
+	}
+}
+
+// A session whose create failed is not kept.
+func TestFailedCreateNotKept(t *testing.T) {
+	c, f, _ := setup(t, 0)
+	f.queue(answer{status: 503})
+	if err := c.NewSession(nil).Authorize(Request{UE: ue, Media: []Media{audio("30000")}}); err != ErrNoAnswer {
+		t.Fatal(err)
+	}
+	if c.Open() != 0 {
+		t.Errorf("%d sessions left", c.Open())
+	}
+}
+
 func TestTerminateOverHTTP2(t *testing.T) {
 	c, _, _ := setup(t, 0)
 	srv := h2c(t, c.Handler())
@@ -388,24 +463,39 @@ func FuzzFeatures(f *testing.F) {
 // e.g. the VectorCore HSS's PCF on loopback with its n5sim tool playing the
 // SMF for N5_INTEROP_UE. N5_INTEROP_LISTEN is where the PCF reaches us
 // (host:port on loopback). For an https PCF, N5_INTEROP_CA names its CA, and
-// N5_INTEROP_CERT and N5_INTEROP_KEY our client certificate. Not run otherwise.
+// N5_INTEROP_CERT and N5_INTEROP_KEY our client certificate. With
+// N5_INTEROP_NOTIFY_HOST, our name in that certificate, the callbacks use TLS
+// too. Not run otherwise.
 func TestInterop(t *testing.T) {
 	root, ueAddr, listen := os.Getenv("N5_INTEROP_PCF"), os.Getenv("N5_INTEROP_UE"), os.Getenv("N5_INTEROP_LISTEN")
 	if root == "" || ueAddr == "" || listen == "" {
 		t.Skip("N5_INTEROP_PCF, N5_INTEROP_UE and N5_INTEROP_LISTEN not set")
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	base, host := "http://"+listen, os.Getenv("N5_INTEROP_NOTIFY_HOST")
+	if host != "" {
+		_, port, _ := net.SplitHostPort(listen)
+		base = "https://" + net.JoinHostPort(host, port)
+	}
 	sc, err := sbi.New(sbi.Config{NFType: "PCSCF", Name: "interop", Timeout: 3 * time.Second, MaxBody: 1 << 20,
 		CAFile: os.Getenv("N5_INTEROP_CA"), CertFile: os.Getenv("N5_INTEROP_CERT"), KeyFile: os.Getenv("N5_INTEROP_KEY")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := New(Config{PCF: root, DNN: "ims", NotifyBase: "http://" + listen + "/n5", AnswerTimeout: 3 * time.Second,
+	c, err := New(Config{PCF: root, DNN: "ims", NotifyBase: base + "/n5", AnswerTimeout: 3 * time.Second,
 		RetryInterval: time.Second, RetryFor: 5 * time.Second}, sc, log)
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, err := sbi.Serve(listen, c.Handler(), 3*time.Second, log)
+	h := c.Handler()
+	var tc *tls.Config
+	if host != "" {
+		if tc, err = sbi.ServerTLS(os.Getenv("N5_INTEROP_CERT"), os.Getenv("N5_INTEROP_KEY"), os.Getenv("N5_INTEROP_CA"), host); err != nil {
+			t.Fatal(err)
+		}
+		h = sbi.RequireNFType(h, log, "PCF")
+	}
+	srv, err := sbi.Serve(listen, h, tc, 3*time.Second, log)
 	if err != nil {
 		t.Fatal(err)
 	}

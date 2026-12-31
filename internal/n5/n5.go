@@ -155,7 +155,9 @@ func (c Config) Validate() error {
 
 // Refused means that the PCF said no: Status is the HTTP status, Cause the
 // "cause" of the problem details, such as REQUESTED_SERVICE_NOT_AUTHORIZED or
-// PDU_SESSION_NOT_AVAILABLE (§5.7).
+// PDU_SESSION_NOT_AVAILABLE (§5.7). Status is 0 when the PCF asked for the end
+// of the session before it answered the create; Cause is then the termination
+// cause (§4.2.5.3).
 type Refused struct {
 	Status int
 	Cause  string
@@ -234,13 +236,16 @@ type Session struct {
 	several  bool                      // sipForkInd SEVERAL_DIALOGUES was sent
 	feats    string                    // suppFeat of the answer to the create
 
-	state sync.Mutex
-	ended bool
+	state    sync.Mutex
+	ended    bool
+	creating bool   // the create waits for its answer
+	early    string // termination cause that came while creating
 }
 
 // NewSession creates a session; nothing is sent yet. terminated is called when
 // the PCF asks for the session to end (§4.2.5.3) with the termination cause;
-// the session is then deleted already.
+// the session is then deleted already. It is not called when the request comes
+// before the answer to the create: Authorize returns *Refused then.
 func (c *Client) NewSession(terminated func(cause string)) *Session {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
@@ -251,6 +256,38 @@ func (s *Session) isEnded() bool {
 	s.state.Lock()
 	defer s.state.Unlock()
 	return s.ended
+}
+
+// beginCreate makes the session known to Handler. The PCF may ask for its end
+// as soon as it has the create, before we have the answer: the PDU session can
+// end while the PCF still waits for the SMF.
+func (s *Session) beginCreate() {
+	s.state.Lock()
+	s.creating = true
+	s.state.Unlock()
+	s.c.mu.Lock()
+	s.c.sessions[s.name] = s
+	s.c.mu.Unlock()
+}
+
+// endCreate returns the cause of a termination request that came since
+// beginCreate, or "".
+func (s *Session) endCreate() string {
+	s.state.Lock()
+	defer s.state.Unlock()
+	s.creating = false
+	return s.early
+}
+
+// terminatedEarly keeps the cause for endCreate and returns true if the create
+// has no answer yet.
+func (s *Session) terminatedEarly(cause string) bool {
+	s.state.Lock()
+	defer s.state.Unlock()
+	if s.creating {
+		s.early = cause
+	}
+	return s.creating
 }
 
 func (s *Session) notifURI() string { return s.c.cfg.NotifyBase + "/" + s.name }
@@ -452,7 +489,7 @@ func outcome(resp *sbi.Response) error {
 
 // Authorize creates the session at the PCF, or updates it with what changed.
 // It returns nil, *Refused, ErrNoAnswer or ErrEnded.
-func (s *Session) Authorize(r Request) error {
+func (s *Session) Authorize(r Request) (err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.isEnded() {
@@ -475,6 +512,18 @@ func (s *Session) Authorize(r Request) error {
 		b, _ := json.Marshal(body)
 		// §4.2.3.2 — PATCH with a merge patch (§5.3.3.3.2).
 		req = sbi.Request{Method: http.MethodPatch, Target: s.resource, ContentType: "application/merge-patch+json", Body: b}
+	}
+	if first {
+		s.beginCreate()
+		defer func() {
+			if cause := s.endCreate(); cause != "" {
+				// §4.2.5.3 — the session is over before it began. End, called by
+				// Handler, deletes it.
+				err = &Refused{Cause: cause}
+			} else if err != nil {
+				s.c.forget(s)
+			}
+		}()
 	}
 	s.c.Requests.Add(1)
 	resp, err := s.do(req)
@@ -510,9 +559,6 @@ func (s *Session) Authorize(r Request) error {
 		}
 		_ = json.Unmarshal(resp.Body, &asc)
 		s.feats = asc.AscRespData.SuppFeat
-		s.c.mu.Lock()
-		s.c.sessions[s.name] = s
-		s.c.mu.Unlock()
 	}
 	s.sent = comps
 	s.several = r.Several
@@ -618,9 +664,10 @@ func (c *Client) Handler() http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 		c.Terminations.Add(1)
 		c.log.Warn("n5 session terminated by the PCF", "session", name, "cause", info.TermCause)
+		early := s.terminatedEarly(info.TermCause)
 		// §4.2.5.3 — the PCF expects the delete (§4.2.4.2) that follows.
 		s.End()
-		if s.terminated != nil {
+		if !early && s.terminated != nil {
 			go s.terminated(info.TermCause)
 		}
 	})

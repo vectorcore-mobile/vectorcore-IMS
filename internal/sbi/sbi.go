@@ -15,6 +15,7 @@ package sbi
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -293,21 +294,25 @@ func WriteProblem(w http.ResponseWriter, status int, cause, detail string) {
 	_ = json.NewEncoder(w).Encode(Problem{Status: status, Cause: cause, Detail: detail})
 }
 
-// Serve answers requests to h on addr with HTTP/2 without TLS (prior
-// knowledge) until the server is shut down. readTimeout bounds the reading of
-// one request.
-func Serve(addr string, h http.Handler, readTimeout time.Duration, log *slog.Logger) (*http.Server, error) {
+// Serve answers requests to h on addr with HTTP/2 until the server is shut
+// down: over TLS with tc (ServerTLS), or without it (prior knowledge) when tc
+// is nil. readTimeout bounds the reading of one request.
+func Serve(addr string, h http.Handler, tc *tls.Config, readTimeout time.Duration, log *slog.Logger) (*http.Server, error) {
 	var p http.Protocols
 	p.SetHTTP2(true)
-	p.SetUnencryptedHTTP2(true)
-	srv := &http.Server{Addr: addr, Handler: h, Protocols: &p, ReadHeaderTimeout: readTimeout, ReadTimeout: readTimeout,
+	p.SetUnencryptedHTTP2(tc == nil)
+	srv := &http.Server{Addr: addr, Handler: h, Protocols: &p, TLSConfig: tc, ReadHeaderTimeout: readTimeout, ReadTimeout: readTimeout,
 		ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn)}
 	l, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("sbi: %w", err)
 	}
+	serve := srv.Serve
+	if tc != nil {
+		serve = func(l net.Listener) error { return srv.ServeTLS(l, "", "") }
+	}
 	go func() {
-		if err := srv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("sbi server stopped", "addr", addr, "err", err)
 		}
 	}()

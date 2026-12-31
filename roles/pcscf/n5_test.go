@@ -29,6 +29,7 @@ type pcf struct {
 	cause  string // problem cause with an error status
 	next   int
 	c      *n5.Client
+	early  string // termination cause sent before a create is answered
 }
 
 type pcfRequest struct {
@@ -42,6 +43,10 @@ func (f *pcf) Do(ctx context.Context, r sbi.Request) (*sbi.Response, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.got = append(f.got, pcfRequest{r.Method, r.Target, body})
+	if asc, ok := body["ascReqData"].(map[string]any); ok && f.early != "" {
+		path := strings.TrimPrefix(asc["notifUri"].(string), "http://192.0.2.50:7778")
+		f.c.Handler().ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", path+"/terminate", strings.NewReader(`{"termCause":"`+f.early+`","resUri":"x"}`)))
+	}
 	h := http.Header{}
 	switch {
 	case strings.HasSuffix(r.Target, "/delete"):
@@ -251,6 +256,26 @@ func TestN5Refused(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The PDU session ends before the PCF has answered the create (TS 29.514
+// §4.2.5.3): the call is refused and not kept, whatever n5.no_answer says.
+func TestN5TerminatedBeforeAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, f, _ := n5Rig(t, nil, nrPANI, true)
+		inv := outgoing(r)
+		f.mu.Lock()
+		f.early = "PDU_SESSION_TERMINATION"
+		f.mu.Unlock()
+		if got := r.to(r.in(sAddr, "tcp", okFor(inv)), phone).StatusCode; got != 500 {
+			t.Errorf("%d to the phone, want 500", got)
+		}
+		synctest.Wait()
+		f.expect(t, "POST DELETE")
+		if n := f.c.Open(); n != 0 {
+			t.Errorf("%d sessions left", n)
+		}
+	})
 }
 
 // The PCF ends the call's session (TS 29.514 §4.2.5.3): the call is released

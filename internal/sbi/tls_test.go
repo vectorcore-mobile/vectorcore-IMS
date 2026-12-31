@@ -12,7 +12,9 @@ import (
 	"encoding/pem"
 	"io"
 	"log"
+	"log/slog"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -196,5 +198,97 @@ func TestKeyFileExposed(t *testing.T) {
 		if _, got := KeyFileExposed(p); got != want {
 			t.Errorf("%v: got %v", mode, got)
 		}
+	}
+}
+
+// TS 33.501 §13.1.0 — the callback server: who calls is decided by the
+// certificate, its CA first and then its NF type.
+func TestServeTLS(t *testing.T) {
+	ca, other := newCA(t, "core"), newCA(t, "other")
+	files := func(ca testCA, types ...string) (string, string) {
+		c, k := ca.issue(t, types)
+		return write(t, c), write(t, k)
+	}
+	caFile := write(t, ca.pem)
+	cf, kf := files(ca, "PCSCF")
+	tc, err := ServerTLS(cf, kf, caFile, "localhost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	quiet := slog.New(slog.DiscardHandler)
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, r.Proto) })
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	_ = l.Close()
+	srv, err := Serve(addr, RequireNFType(h, quiet, "PCF", "SCP"), tc, time.Second, quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	_, port, _ := net.SplitHostPort(addr)
+	for _, c := range []struct {
+		name   string
+		ca     testCA
+		typ    string // "" for no certificate, "-" for one without NF types
+		scheme string
+		status int // 0: no answer
+	}{
+		{"PCF", ca, "PCF", "https", 200},
+		{"SCP", ca, "SCP", "https", 200},
+		{"SMF", ca, "SMF", "https", 403},
+		{"no NF type", ca, "-", "https", 403},
+		{"no certificate", ca, "", "https", 0},
+		{"PCF of another CA", other, "PCF", "https", 0},
+		{"without TLS", ca, "", "http", 0},
+	} {
+		cfg := &tls.Config{RootCAs: tc.ClientCAs}
+		if c.typ != "" {
+			var types []string
+			if c.typ != "-" {
+				types = []string{c.typ}
+			}
+			ce, ke := c.ca.issue(t, types)
+			pair, err := tls.X509KeyPair(ce, ke)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Certificates = []tls.Certificate{pair}
+		}
+		var p http.Protocols
+		p.SetHTTP2(true)
+		p.SetUnencryptedHTTP2(true)
+		tr := &http.Transport{Protocols: &p, TLSClientConfig: cfg}
+		resp, err := (&http.Client{Transport: tr, Timeout: 5 * time.Second}).Get(c.scheme + "://localhost:" + port + "/")
+		status := 0
+		if err == nil {
+			status = resp.StatusCode
+			if status == 200 && resp.Proto != "HTTP/2.0" {
+				t.Errorf("%s: %s", c.name, resp.Proto)
+			}
+			_ = resp.Body.Close()
+		}
+		tr.CloseIdleConnections()
+		if status != c.status {
+			t.Errorf("%s: got %d %v, want %d", c.name, status, err, c.status)
+		}
+	}
+	for name, e := range map[string]struct{ cert, key, ca, host, err string }{
+		"no CA file":  {cf, kf, "", "localhost", "needs a certificate"},
+		"other name":  {cf, kf, caFile, "pcscf.example.net", "not pcscf.example.net"},
+		"address":     {cf, kf, caFile, "192.0.2.50", "192.0.2.50"},
+		"missing key": {cf, "/nonexistent", caFile, "localhost", "no such file"},
+	} {
+		if _, err := ServerTLS(e.cert, e.key, e.ca, e.host); err == nil || !strings.Contains(err.Error(), e.err) {
+			t.Errorf("%s: got %v, want %q", name, err, e.err)
+		}
+	}
+	der, key := sign(t, &x509.Certificate{DNSNames: []string{"localhost"}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, ca.cert, ca.key)
+	kb, _ := x509.MarshalPKCS8PrivateKey(key)
+	co, ko := write(t, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), write(t, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: kb}))
+	if _, err := ServerTLS(co, ko, caFile, "localhost"); err == nil || !strings.Contains(err.Error(), "serverAuth") {
+		t.Errorf("client only: got %v", err)
 	}
 }

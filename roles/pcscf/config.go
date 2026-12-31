@@ -3,10 +3,13 @@ package pcscf
 
 import (
 	"cmp"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -233,6 +236,31 @@ func (c *Config) NewN5(version string, log *slog.Logger) (*n5.Client, error) {
 		}
 	}
 	return n5.New(c.N5Config(), s, log)
+}
+
+// ServeN5 answers the PCF's callbacks on n5.listen, over TLS when
+// n5.notify_uri is https.
+//
+// TS 33.501 §13.1.0 — the caller's certificate says who it is: the PCF, or
+// with indirect communication the SCP in between (§13.3.2.2).
+func (c *Config) ServeN5(h http.Handler, log *slog.Logger) (*http.Server, error) {
+	tc, err := c.n5ServerTLS()
+	if err != nil {
+		return nil, err
+	}
+	if tc != nil {
+		h = sbi.RequireNFType(h, log, "PCF", "SCP")
+	}
+	return sbi.Serve(c.N5.Listen, h, tc, time.Duration(c.N5.AnswerTimeout), log)
+}
+
+// n5ServerTLS returns the TLS setup of the callback server, nil for none.
+func (c *Config) n5ServerTLS() (*tls.Config, error) {
+	u, err := url.Parse(c.N5.NotifyURI)
+	if err != nil || u.Scheme != "https" {
+		return nil, err
+	}
+	return sbi.ServerTLS(c.N5.TLSCertFile, c.N5.TLSKeyFile, c.N5.TLSCAFile, u.Hostname())
 }
 
 // PeerConfigs returns the Diameter peers, in order of preference.
@@ -486,9 +514,16 @@ func (c *Config) validateN5() error {
 	if _, err := netip.ParseAddrPort(x.Listen); err != nil {
 		errs = append(errs, fmt.Errorf("n5.listen: %w", err))
 	}
-	// Our callback server speaks HTTP/2 without TLS only.
-	if !strings.HasPrefix(x.NotifyURI, "http://") {
-		errs = append(errs, errors.New("n5.notify_uri must start with http://"))
+	switch {
+	case strings.HasPrefix(x.NotifyURI, "http://"):
+	case !strings.HasPrefix(x.NotifyURI, "https://"):
+		errs = append(errs, errors.New("n5.notify_uri must start with http:// or https://"))
+	case x.TLSCAFile == "" || x.TLSCertFile == "" || x.TLSKeyFile == "":
+		errs = append(errs, errors.New("n5.notify_uri with https:// needs n5.tls_ca_file, n5.tls_cert_file and n5.tls_key_file"))
+	default:
+		if _, err := c.n5ServerTLS(); err != nil {
+			errs = append(errs, fmt.Errorf("n5.notify_uri: %w", err))
+		}
 	}
 	if x.DNN == nil {
 		errs = append(errs, errors.New(`n5.dnn is required ("" to leave it out)`))

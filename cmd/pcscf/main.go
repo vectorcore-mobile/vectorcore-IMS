@@ -23,7 +23,6 @@ import (
 	"vectorcore-ims/internal/proxy"
 	"vectorcore-ims/internal/rtpengine"
 	"vectorcore-ims/internal/rx"
-	"vectorcore-ims/internal/sbi"
 	"vectorcore-ims/internal/siplog"
 	"vectorcore-ims/internal/transport"
 	"vectorcore-ims/internal/txn"
@@ -157,7 +156,7 @@ func run(path string, debug bool) error {
 			err = core.UseN5(n5Client)
 		}
 		if err == nil {
-			n5Server, err = sbi.Serve(cfg.N5.Listen, n5Client.Handler(), time.Duration(cfg.N5.AnswerTimeout), log)
+			n5Server, err = cfg.ServeN5(n5Client.Handler(), log)
 		}
 		if err != nil {
 			closeSIP()

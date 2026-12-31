@@ -683,7 +683,7 @@ ROLE_NOTES = {
         "Open `server_port` and the client ports towards the phones.",
         "With both `rx` and `n5` on, a phone whose REGISTER carries `P-Access-Network-Info: 3GPP-NR-...` uses N5 and "
         "every other phone Rx. With only one on, every phone uses it.",
-        "`n5` departs from the spec in places (no TLS on the callback server, no OAuth2, signalling flows without ports): "
+        "`n5` departs from the spec in places (TLS is optional, no OAuth2, signalling flows without ports): "
         "see docs/quirks.md.",
         "`rtpengine.servers` is rtpengine's listen-ng address. The control port has no login: let only the P-CSCF reach it.",
         "`emergency.unregistered: true` lets anyone who can reach the P-CSCF call the E-CSCF; it needs `guest_call_limit`.",
